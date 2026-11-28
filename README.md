@@ -22,11 +22,12 @@
 
 ### 当前进展
 
-CLI M0–M5、工作台 G0–G11、Harness M0–M10、N 阶段（Batch 1–3）与上下文三项优化，以及 **Harness Phase 1–3a、Web Compose 7 开关透传、Harbor 原生评测与 Batch 1 离线工程修复** 均已完成实现、验收并合入主线（**676+ 项离线回归全绿**）。已完成基准实测与工程闭环如下：
+CLI M0–M5、工作台 G0–G11、Harness M0–M10、N 阶段（Batch 1–3）与上下文三项优化，以及 **Harness Phase 1–3a、Web Compose 7 开关透传、Harbor 原生评测、Batch 1 离线修复与 Fresh-Context Adversarial Critic Phase 1** 均已合入主线（最新全量离线回归 **`721` 项通过**，Critic 专项补强后 **`47` 项定向回归全绿**）。已完成基准实测与工程闭环如下：
 - **Terminal-Bench 4.1 评测与工程闭环**（`terminal-minimal` 单 `bash` · DeepSeek Flash `max` · 512k）：
   - **多容器/高难专项与 A/B 基线**：5 题纯 CPU 冒烟官方通过 **`2/5（40.0%）`**（`kv-live-surgery` `6/6`、`payments-pipeline-fix` `3/3`，WAL 实报缓存 **`97.58%`**，标准价 `$3.094`）；在与 19 题子集不重叠的 4 道多容器/专项题中原始通过 **`2/4（50.0%）`**，优于同基座 Claude Code（`30.0%`，6/20）与 Ante（`25.0%`，1/4）。`completion_evidence_reminder` 4-Trial 开关对照成功拦截并修复 `vf2-speedup-networkx` 2 个交卷前必挂缺陷至 **`60/60`**（缓存 **`97.97%`**）。
   - **19 题公开标准子集首轮基线与旁路审计抓虫（`0b2480c`，2026-11-27–28）**：按第三方 `fast-agent` 19 题纯 CPU 单容器子集严格原样实测，`19/19` 零异常、零 OOM、零超时出分，首轮单次 `pass@1` 基线 **`5/19（26.3%）`**（Claude Code `5/5` 稳定题 **`4/4（100%）`** 全过、`mvcc-lsm-compaction` 反超 Ante；实报缓存 **`95.38%`**，美元标准价 `$10.48` / 谷期重算 ~¥34.92）。旁路只读 `PrefixCacheAuditor` 精准定位首轮隐性缺陷：单 `bash` 模式下 `RepairController.notes` 永久驻留导致 **`1,200` 次前缀分叉**，持久化工具消息存在 **`55%` 重复字节冗余**。
   - **Batch 1 工程修复与 7 近失 + 1 哨兵定点回归（`5bb1a4d`，2026-11-28）**：合入单事务 `terminal-minimal` 工具消息去重投影、一次性 `model_note` 诊断、摘要审计与可切换 `v1/v2` 指纹后，在 7 道首轮近失题 + 1 道哨兵 `mvcc` 上验证 **`3/8`**（近失翻盘 **`2/7`**：`production-planning` `20/20`、`wal-recovery-ordering` `97/97`；哨兵 `15/15` 零回归）。底座实测实现前缀分叉 **`397 → 0`**、工具消息单次均重 **`-57.4%`**、上下文压缩 **`5 → 2`**、未缓存输入 **`-64.9%`**、Prefix Cache 命中率 **`96.82% → 98.90%`**（多题达 `99.2%–99.4%`），在多跑 `+98` 次模型调用下标准价总费反降 **`-11.7%`**。
+  - **Fresh-Context Adversarial Critic Phase 1 与 `shadow` 诊断（`f13b194` / `0206fc2` / `dcbd9e6`，2026-11-28–29）**：新增零历史 `FreshContextCriticAgent`（单收据 `submit_critique` 校验、包级 `site-packages` 摘要探针、严格 `critic_batch_comparison_valid`、`limited`/`shared` 预算与三段式截止收尾）。真实容器预检 3/3 通过，两轮 `shadow` 实测 `valid=True`、`0` 脏写、`0` 前缀偏移；`shared + shadow` 在 `session-window-debug` 上主动交卷并精准定位全部 3 条官方失败根因（耗时 `611.5s` / `$0.1318`，缓存 `97.8%`），待收紧 `blocking` 判据后切入 `active` 翻盘验证。
   - **透明双口径汇总**：在 `fast-agent` 19 题公开子集上，跨两轮提交累计已有 **`7/19`** 道不同题目取得官方 `reward=1.0`（含 4 题非重叠多容器专项的 23 题并集累计 **`9/23`**；明确标注为**跨两轮迭代的累计解出数，不等同于同提交单次 `pass@1`**，首轮单次分母保持 `5/19` 独立不混算）。当前按路线 A 固化收益归档，后续按需在 `5bb1a4d` 谷期重跑完整 19 题刷新单次基线（预计 ~¥28–¥32），详见 [TB 4.1 23 题档案](docs/TB4.1Subset23.md) 与 [TB 4.1 评测与优化报告](docs/TerminalBench4.1Eval.md)。
 - **SWE-bench Lite `dev` 全量 23 题（已收官归档）**（`full` · DeepSeek Flash Thinking High · 200k）：23/23 产出合法补丁，原始通过 **9/23（39.1%）**，剔除 8 题上游镜像损坏后有效通过 **9/15（60.0%）**，Prefix Cache 86.67%、闲时均摊 **¥0.20 / 题**；不再推进 `test` 300 题。
 

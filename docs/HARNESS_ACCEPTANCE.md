@@ -1,6 +1,6 @@
 # Harness 实施与验收记录
 
-本文汇总从 M0–M10 源码审计、统一评测契约、安全沙箱与实验看板，到 **N 阶段（Batch 1–3）与上下文优化**，再到 **Phase 1–4 长程容错与 Terminal-Bench 4.1 演进**（至 `5bb1a4d`）的实施与验收记录。各阶段测试数据按执行批次保留，历史审计以当时的代码和部署为准。
+本文汇总从 M0–M10 源码审计、统一评测契约、安全沙箱与实验看板，到 **N 阶段（Batch 1–3）与上下文优化**，再到 **Phase 1–4 长程容错与 Terminal-Bench 4.1 演进**（至 `dcbd9e6`）的实施与验收记录。各阶段测试数据按执行批次保留，历史审计以当时的代码和部署为准。
 
 | 阶段 | 主要交付 |
 | --- | --- |
@@ -9,11 +9,11 @@
 | [M5–M8（2026-11-21）](#m5-m8-沙箱与修复工具2026-11-21) | 容器沙箱、受控开发工具、Python 导航与修复控制。 |
 | [M9–M10（2026-11-21 ~ 11-22）](#m9-m10-补丁暂存与实验看板2026-11-21--11-22) | 补丁暂存、任务证据、预算提示、实验看板与正式评测预注册。 |
 | [N 阶段（Batch 1–3）与上下文优化（2026-11-23 ~ 11-24）](#n-阶段-batch-1-3-与上下文优化验收2026-11-23--11-24) | 流水线度量、多块编辑、跨文件补丁与成组撤销、保序只读并发、增量快照、缓存导航、只读探索 Sub-agent、实测 Token 校准与粘性前缀检查点。 |
-| [Phase 1–4 与 Terminal-Bench 4.1 演进（2026-11-24 ~ 11-28）](#phase-14-与-terminal-bench-41-演进验收2026-11-24--11-28) | SWE-bench `dev` 23 题收官归档；CRLF 与 `run_linter` 修复；`long_horizon` 与流式容错；Harbor `0.25.0` 原生适配与 `terminal-minimal` 5 题冒烟；Web Compose 7 开关透传；严苛 `TrialLock` / v2 溯源 / `ctrf.json`；`fast-agent` 19 题首轮基线（`5/19`）；Batch 1 工具消息去重投影 + 一次性 `model_note` + `v1/v2` 指纹及 7+1 定点回归实测（`3/8`，缓存 `98.90%`、`0` 前缀偏移、`-64.9%` 未缓存输入）。 |
+| [Phase 1–4 与 Terminal-Bench 4.1 演进（2026-11-24 ~ 11-29）](#phase-14-与-terminal-bench-41-演进验收2026-11-24--11-29) | SWE-bench `dev` 23 题收官归档；CRLF 与 `run_linter` 修复；`long_horizon` 与流式容错；Harbor `0.25.0` 原生适配与 `terminal-minimal` 5 题冒烟；Web Compose 7 开关透传；严苛 `TrialLock` / v2 溯源 / `ctrf.json`；`fast-agent` 19 题首轮基线（`5/19`）；Batch 1 工程修复与 7+1 实测（`3/8`，缓存 `98.90%`、`0` 前缀偏移）；Fresh-Context Adversarial Critic Phase 1、共享父预算三段式收尾与两轮 `shadow` 实测诊断。 |
 
 ## 当前实现进度核对
 
-2026-11-28 核对基于当前工作区主线 `5bb1a4d`（已完成 M0–M10、N 阶段 Batch 1–3、上下文三项优化、**Phase 1–3a、Web Compose 7 开关透传、TB 4.1 5 题冒烟、19 题公开子集首轮基线 `5/19 (26.3%)`，以及 Batch 1 离线工程修复——`terminal-minimal` 单事务工具去重投影、一次性 `model_note`、`PrefixCacheAuditor` 摘要化、`v1/v2` 可切换提醒与完整配置指纹——并在 7 近失 + 1 哨兵实测中验证 `3/8`、`98.90%` 缓存、`0` 修复分叉与 `-64.9%` 未缓存输入**）。SWE-bench Lite 已于 `dev` 23 题收官归档，不再推进 `test` 300 题。 [M0–M12 历史总方案](archive/05_HARNESS_IMPROVEMENT_PLAN_2026-11-21.md) · [N 阶段规划归档](archive/06_HARNESS_N_STAGE_PLAN.md) · [Phase 1–4 演进路线图](StellarWeaver_Harness_Roadmap.md) · [当前架构](ARCHITECTURE.md)
+2026-11-29 核对基于当前主线 `dcbd9e6`（在 `5bb1a4d` 基础上新增 **Fresh-Context Adversarial Critic Phase 1、跨根包级摘要探针与 `shared` 共享父预算三段式收尾**，721 项离线全量 + 47 项 Critic/TB4.1 专项回归均通过，已完成真实 Docker 容器探针预检与两轮 `shadow` 诊断实跑）。SWE-bench Lite 已于 `dev` 23 题收官归档，不再推进 `test` 300 题。 [M0–M12 历史总方案](archive/05_HARNESS_IMPROVEMENT_PLAN_2026-11-21.md) · [N 阶段规划归档](archive/06_HARNESS_N_STAGE_PLAN.md) · [Phase 1–4 演进路线图](StellarWeaver_Harness_Roadmap.md) · [当前架构](ARCHITECTURE.md)
 
 | 架构层 | 已接入能力 | 实现范围与待验收项 |
 | --- | --- | --- |
@@ -242,7 +242,7 @@ uv run --locked --offline pytest -q tests/integration/test_harness_m58.py
 | **上下文三项优化** | 实测 Token 动态校准（`calibrated_context_budget`）、粘性压缩前缀检查点（`sticky_context_checkpoint`）、最新工具全文保护（`protect_fresh_tool_output`）。 | 25 轮连续读文件夹具：首次压缩前真实输入 48,544 → 141,772 token，压缩次数 23 → 4，估算误差中位数 +260% → +8%，压缩后连续 3 次请求前缀逐字节一致 3/3；服务端超限 70% 回退仅重试一次不重放工具；全量 586 通过、0 失败。 | [test_context_pipeline.py](../tests/integration/test_context_pipeline.py) |
 | **子 Agent 并发与工具链完善** | 子 Agent 3 路滑动并发、独立计账、静默流式与无 Thinking 收尾总结（含 `length` 草稿抢救）、DeepSeek Thinking 输出上限提升至 16,384；工作台展示启动任务描述、`exploration.tool` 具体工具名与连续模型请求折叠；SWE-bench `run --harness-profile baseline\|full` 与可配冻结预算；`run_tests` 细粒度 `selector`/`keyword`、`run_python_snippet` 断网复现及 `git_log`/`git_show`。 | 5 子任务并发夹具实测 Web 峰值并发严格 3 路、强制预算模式 1 路、12 次 `request_index` 全部唯一、每子任务计账独立且输出保序；`length` 截断草稿与宽观察保留通过；`run_tests` 过滤、`run_python_snippet` 与 `git_log`/`git_show` 离线回归 58 项全通过；全量离线回归 609+ 通过。 | [test_harness_n_batch3.py](../tests/integration/test_harness_n_batch3.py) · [test_development_tools.py](../tests/unit/test_development_tools.py) · [test_git.py](../tests/unit/test_git.py) · [test_swebench_batch.py](../tests/integration/test_swebench_batch.py) |
 
-## Phase 1–4 与 Terminal-Bench 4.1 演进验收（2026-11-24 ~ 11-28）
+## Phase 1–4 与 Terminal-Bench 4.1 演进验收（2026-11-24 ~ 11-29）
 
 在 N 阶段完成后，围绕长程终端任务、官方评测实跑、Web 环境配置同步与严格遥测溯源分批推进并合入 `master`，关键历史提交与验收证据如下：
 
@@ -261,8 +261,10 @@ uv run --locked --offline pytest -q tests/integration/test_harness_m58.py
 | 2026-11-27 `0b2480c` | `fast19` 开跑前 4 项加固 | ① 作业级根锁分母校验（`absent`/空 `trials`/缺身份拦截 + `summarize_harbor_job()`）；② Docker 内存 `preflight` / `run` 安全入口（含摘要锁定 `FAST19_RESOURCE_MANIFEST`）；③ `normalize_error_text()` 报错去噪 + `RepairController` 补 `data["command"]`；④ 只读旁路 [cache_audit.py](../src/stellarweaver/context/cache_audit.py)（`cache.prefix_diverged`）。 | 新增 [test_tb41_preflight_and_audit.py](../tests/unit/test_tb41_preflight_and_audit.py)，联合 `phase2`/`phase3`/`telemetry` 回归全绿；本机 Docker 调至 `9.48 GB`（`9.71 GiB`）后 `preflight fast19` 19/19 通过、`ab-reminder` 4-trial 归档汇总复算一致。 | [terminal_bench.py](../src/stellarweaver/evals/terminal_bench.py) |
 | 2026-11-28 `c4643b2` | TB 4.1 `fast19` 首轮基线与 Batch 1 离线修复 | 归档 `fast-agent` 19 题首轮实测（`5/19 = 26.3%`，实报缓存 `95.38%`，谷期重算估计 `¥34.92`）；落地 `terminal-minimal` 单事务工具去重投影、一次性 `model_note`、`PrefixCacheAuditor` 摘要化、压缩器单/双流与恢复闭环，以及 `v1/v2` 可切换提醒与完整配置指纹。 | 全套离线回归（678+ 通过）、`ruff`、`mypy`（100 文件）与单事务/恢复/压缩/`v1-v2` 指纹单测全部通过。 | [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md#L111) |
 | 2026-11-28 `5bb1a4d` | 精炼 `v2` 提醒与 7 近失 + 1 哨兵联合回归 | 基于独立配置 [harbor-tb41-nearmiss7-v2.yaml](../deploy/harbor-tb41-nearmiss7-v2.yaml) 重跑 7 道首轮近失题与 1 题回归哨兵 `mvcc-lsm-compaction`，按四维证据逐题审计并按路线 A 归档收口。 | **3/8**（近失翻盘 **2/7**：`production-planning` `20/20`、`wal-recovery-ordering` `97/97`；哨兵 `15/15` 零回归），前缀偏移 **`397 → 0`**、工具均重 `-57.4%`、压缩 `5 → 2`、未缓存输入 **`-64.9%`**、缓存 **`98.90%`**、总标准价 **`-11.7%`**；冻结提醒调优并跳过无收益 `v1` 补跑。 | [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md#L191) |
+| 2026-11-28–29 `f13b194` / `0206fc2` / `dcbd9e6` | Fresh-Context Adversarial Critic Phase 1、包级摘要探针与共享预算改造 | 新增零历史 [critic.py](../src/stellarweaver/runtime/critic.py)（单收据校验、`submit_critique`、三态审计/清理拦截）、包目录级 `site-packages` 摘要探针、`critic_batch_comparison_valid` 严格根锁与官方评分/配置一致性边界、`shared` 共享父预算模式、探索/总结/清理三段截止与 `active` 动态父预留。 | 721 项离线全量 + [test_fresh_context_critic.py](../tests/unit/test_fresh_context_critic.py) 专项 47 项与 `ruff`/`mypy` 全绿；3 个真实 TB 4.1 容器探针预检 3/3 通过（`vpp` 39,360 文件压至 282 项/`1.91s`）；两轮 `shadow` 诊断确认 `valid=True` 与 `0` 脏写，`shared + shadow` 在 `session-window-debug` 上独立精准命中全部 3 条失败根因（待收紧 `blocking` 判据后进 `active` 验证）。 | [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md#L242) |
 
 ## 后续验证
 
-- **Terminal-Bench 4.1 路线 A 收口**：按需在干净提交 `5bb1a4d` 的谷期运行 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 刷新完整 19 题主基线（受益于工具去重降耗，预计谷期总费 ~¥28–¥32），仍与 4 题多容器专项及 7+1 回归独立汇报，详见 [TB4.1Subset23.md](TB4.1Subset23.md) 与 [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md)。
+- **Fresh-Context Critic `blocking` 口径微调与 `active` 翻盘验证**：收紧 `CRITIC_SYSTEM_PROMPT` 对数据静默丢失/设计不变量违背的 `blocking` 判定并屏蔽 `/tmp` 遗留脚本锚定后，在 `shared + active` 下先跑 `session-window-debug` 单题，再扩展至 `7 近失 + 1 哨兵`。
+- **Terminal-Bench 4.1 路线 A 基线刷新（按需）**：在谷期运行 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 刷新完整 19 题主基线，仍与 4 题多容器专项及 7+1 回归独立汇报，详见 [TB4.1Subset23.md](TB4.1Subset23.md) 与 [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md)。
 - **评测后延迟特性与工作台演进**：`ArchiveRead` 分页回查、`fork_agent` 父前缀共享子代理、工作台托管后台 Shell 与受控记忆，以及 `N6-a` 线程历史轮次分叉、IDE 交付闭环、Web MCP/OIDC 与外部安全套件评测，见 [ROADMAP.md](ROADMAP.md#评测完成后的延迟实现项post-eval-backlog)。

@@ -1,6 +1,6 @@
 # 后续路线图
 
-当前交互与执行主链路已完成 CLI M0–M5、工作台 G0–G11、Harness M0–M10、**N 阶段（Batch 1–3）与上下文三项优化**，以及 **Harness Phase 1–3a、Web Compose 开关同步、TB 4.1 19 题首轮基线（`5/19 = 26.3%`）、Batch 1 工具去重投影与一次性修复反馈（`c4643b2`/`5bb1a4d`）及 7+1 定点回归验证（`3/8`，缓存 `98.90%`、`0` 前缀偏移、`-64.9%` 未缓存输入）**。 [当前实现与验收](HARNESS_ACCEPTANCE.md#当前实现进度核对) · [历史开发进度](archive/PROGRESS.md)
+当前交互与执行主链路已完成 CLI M0–M5、工作台 G0–G11、Harness M0–M10、**N 阶段（Batch 1–3）与上下文三项优化**，以及 **Harness Phase 1–3a、Web Compose 开关同步、TB 4.1 19 题首轮基线（`5/19 = 26.3%`）、Batch 1 工程降耗回归（`3/8`，缓存 `98.90%`、`0` 前缀偏移、`-64.9%` 未缓存输入）及 Fresh-Context Adversarial Critic Phase 1（`f13b194` / `0206fc2` / `dcbd9e6`）与 `shadow` 诊断实测**。 [当前实现与验收](HARNESS_ACCEPTANCE.md#当前实现进度核对) · [历史开发进度](archive/PROGRESS.md)
 
 ## 评测基准已完成里程碑与下一步计划
 
@@ -9,7 +9,7 @@
 | **已归档** | SWE-bench Lite `dev` 23 题全量收官 | **已收官存档**：完成 6 仓库分批 `full` 实跑与官方评分，23/23 产出合法补丁（原始 **9/23 = 39.1%**，剔除 8 题上游镜像腐化后 **9/15 = 60.0%**，均摊 ¥0.20/题）。因官方镜像依赖腐化与私有白盒测试过拟合，**不再推进 `test` 300 题或进一步消融**；完整归因与历史记录已归档至 [SWEBenchLiteEval.md](SWEBenchLiteEval.md)。 |
 | **已完成** | Phase 1–3a、TB 4.1 冒烟与 A/B、19 题首轮基线及 Batch 1 工程降耗回归 | **已完成**：完成 5 题冒烟 **2/5**、4-trial `completion_evidence_reminder` A/B（`vf2` 修至 `60/60`）与 `fast-agent` 19 题公开子集首轮单次 `pass@1` 基线 **`5/19 (26.3%)`**（`19/19` 零异常、谷期估计 `¥34.92`）。随后落地 Batch 1 离线修复（`terminal-minimal` 单事务工具去重投影、一次性 `model_note`、`PrefixCacheAuditor` 摘要化与 `v1/v2` 指纹），经 **7 近失 + 1 哨兵** 实测验证 **`3/8`**（近失 `2/7` 翻盘、哨兵 `15/15` 零回归、前缀偏移 `397 → 0`、工具消息均重 `-57.4%`、压缩 `5 → 2`、未缓存输入 **`-64.9%`**、缓存 **`98.90%`**、总费 **`-11.7%`**；两轮跨提交累计 **`7/19`** 独立解出、23 题并集 **`9/23`**，明确非单次 `pass@1`），并冻结提醒文案调优（停止无收益 `v1` 补跑）。详见 [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md) 与 [TB4.1Subset23.md](TB4.1Subset23.md)。 |
 | **下一步 · P0（路线 A）** | 按需在 `5bb1a4d` 谷期刷新 **TB 4.1 `fast-agent` 19 题**主基线 | 38 个预拉镜像与 `delete: false` 本地环境已就绪。按需在夜间谷期用 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 重跑 19 题获取更新后总分（受益于 `-64.9%` 未缓存输入，预计谷期总费压至 **~¥28–¥32**），仍与 4 题专项及 7+1 回归分开独立汇报。 |
-| **可选 · P1** | 无锚定新鲜上下文审校（Fresh-Context Critique）或长程窗口消融 | 若后续冲击 `45%+` 梯队，依托 `fork_agent` 或独立只读评审绕开同会话确认偏误；如需进一步压降长程复读费用，再单测 `telecom` / `photonic` 的压缩阈值。 |
+| **进行中 · P1** | Fresh-Context Adversarial Critic 判据校准与 `active` 翻盘验证 | **Phase 1 + `shared` 共享预算已合入（`dcbd9e6`）**：完成容器包级探针预检与 `limited`/`shared + shadow` 诊断（`valid=True`、`0` 脏写、`session-window-debug` 独立定位全部 3 条失败根因，但降级为 `warning`）。下一步微调 `CRITIC_SYSTEM_PROMPT` 的 `blocking` 判据并屏蔽 `/tmp` 遗留脚本锚定，开展 `shared + active` 实测；长程降本可选再测 `telecom` / `photonic` 压缩阈值。 |
 | **可选 · P2** | Terminal-Bench 4.1 63 题无 GPU 全量复核（按需） | 待 19 题新基线稳态后按预算决定是否扩展至 63 题无 GPU 全量跑榜。 |
 
 评测体系配置参数与命令行参考见 [EVALUATION.md](EVALUATION.md)，23 题档案与同模型标杆见 [TB4.1Subset23.md](TB4.1Subset23.md)。

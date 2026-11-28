@@ -80,7 +80,10 @@ flowchart LR
 | `agents[].name` | `stellarweaver.evals.terminal_bench:StellarWeaverHarborAgent` | Harbor 动态加载的 Agent 类入口。 |
 | `agents[].model_name` | `deepseek/deepseek-flash` | 传入 Harbor 模型标识；`_strip_provider_prefix()` 会剥离前缀映射为 `model="deepseek-flash"`（DeepSeek-V4.1-Flash-1017）。 |
 | `agents[].kwargs.reasoning_effort` | `max`（可选 `low \| high \| max`） | 对齐 Harbor Hub 上同模型高分基线的思考强度。 |
-| `agents[].kwargs.completion_evidence_reminder` | `true` / `false`（默认 `false`） | **交卷前通用复核提醒开关**。开启后，当模型首次准备无工具交卷且剩余预算充足时，最多追加 1 条仅引用公开题面的通用复核提示，让模型用原任务剩余预算补测并修掉漏网 Bug；压缩时由 `protect_initial_user` 保护初始题面不丢失，并按事件 `seq` 统计 `CancelledError`-safe 的 `post_reminder_*` 增量耗时与调用数。 |
+| `agents[].kwargs.completion_evidence_reminder` | `true` / `false`（默认 `false`） | **交卷前通用复核提醒开关**。开启后，当模型首次准备无工具交卷且剩余预算充足时，最多追加 1 条仅引用公开题面的通用复核提示，让模型用原任务剩余预算补测并修掉漏网 Bug；压缩时由 `protect_initial_user` 保护初始题面不丢失，并按事件 `seq` 统计 `CancelledError`-safe 的 `post_reminder_*` 增量耗时与调用数。与 `fresh_context_critic` **严格互斥**。 |
+| `agents[].kwargs.fresh_context_critic` | `true` / `false`（默认 `false`） | **独立新鲜上下文对抗审校开关**。开启后派生零历史 `FreshContextCriticAgent` 对候选交付执行反例核验，并执行前后跨根目录审计与 `/tmp/.sw_critic_*` 清理。 |
+| `agents[].kwargs.fresh_context_critic_mode` | `shadow`（默认） \| `active` | `shadow` 只旁路记录裁决不回传父 Agent；`active` 在工作区 `unchanged` 且 `cleanup_ok=True` 时将带收据的 `fail` 报告交回父 Agent 补修（异常状态强制拦截）。 |
+| `agents[].kwargs.fresh_context_critic_budget_mode` | `limited`（默认） \| `shared` | `limited` 启用 Critic 5 项独立上限（`12 / 18 / 300s / 2M / 120K`）；`shared` 取消独立硬上限、统一受父预算池约束并分三段截止（探索 / 总结 / 清理审计），`shared + active` 动态预留父级补修额度。 |
 | `agents[].kwargs.stream` | `true`（默认 `true`） | 控制是否启用流式传输与流式断连精细计账。 |
 | `agents[].kwargs.env_file` | 可选 `.env` 路径 | 指定凭证文件；不传时依次回退 `extra_env`、`cwd/.env` 与 `DEEPSEEK_API_KEY`。 |
 | `PYTHONUTF8=1` | 必备环境变量 | 避免 Windows 中文编码导致 Harbor / Verifier 读写日志或补丁时抛 `UnicodeDecodeError`。 |
@@ -121,7 +124,8 @@ flowchart LR
    - **只读前缀分歧审计（[cache_audit.py](../src/stellarweaver/context/cache_audit.py)）**：`PrefixCacheAuditor` 在每次主循环请求发出前旁路对比 `model`、`tools` 与消息前缀（计划压缩轮不误报）；一旦发现非预期改写即记录 `cache.prefix_diverged` 事件（含首处分歧段、字符偏移与前后样本）并汇总为 `unexpected_prefix_divergences`（纯只读观测，零改写请求）。
    - **报错去噪归一化与 `bash` 主体区分（[loop.py](../src/stellarweaver/runtime/loop.py)、[repair.py](../src/stellarweaver/runtime/repair.py)）**：`normalize_error_text()` 仅在内部重复失败签名判定时剥离十六进制地址（`0x...`）、时间戳、临时路径、PID 与小数耗时，避免同错因噪声漏触发 `3/6` 软引导/熔断；`RepairController` 同步识别 `data["command"]` 区分不同 `bash` 命令。
 5. **`verification_status` 语义**：命令去重键 `[tool_name, argv ?? command, cwd]` 修复 `bash` 键碰撞问题；`terminal-minimal` 模式下普通 `bash` 不再把任意 `exit_code=0` 判为已验证（无显式 `CompletionProof` 时如实记为 `not_run`）。
-6. **计价口径（`_estimate_deepseek_cost_usd`）**：按 DeepSeek API 公开标准价折算美元（命中 `$0.006/1M`、未命中 `$0.30/1M`、输出 `$1.20/1M`）；工作日 `18:00–次日 09:00`、`12:00–14:00` 与周末/法定节假日谷期实际账单享受 **50% 折扣**。
+6. **Critic 批次对照有效性校验（`critic_batch_comparison_valid`）**：Critic 组另输出独立的批次对照判定，不改动官方 `passed` / `resolved_rate` 与计划分母；仅当作业根 `lock.json` 有效（单题目录直接汇总强制为 `False`）、全批每道计划题均有 `agent/trial-report.json` 与有效官方 `result.json`（`reward_valid=True`，有效 `reward=0.0` 仍按失败计入）、冻结清单与实跑 `critic_enabled` / `critic_mode` / `critic_budget_mode` 完全一致，且全批均干净完成审校（`unchanged` + `cleanup_ok=True`，无 `skipped`/`cancelled`/`not_run`/`mutated`/`unverified`）时才返回 `True`。
+7. **计价口径（`_estimate_deepseek_cost_usd`）**：按 DeepSeek API 公开标准价折算美元（命中 `$0.006/1M`、未命中 `$0.30/1M`、输出 `$1.20/1M`）；工作日 `18:00–次日 09:00`、`12:00–14:00` 与周末/法定节假日谷期实际账单享受 **50% 折扣**。
 
 ### 5. Docker 内存预检、安全启动与离线汇总命令
 
