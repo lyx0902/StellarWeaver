@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -124,6 +125,7 @@ def register_terminal_tools(
     *,
     default_env: dict[str, str] | None = None,
     description: str | None = None,
+    remaining_seconds: Callable[[], float] | None = None,
 ) -> None:
     """Register the container-only `bash` tool for `terminal-minimal` benchmark runs."""
     if registry.policy.preset != "benchmark" or not registry.policy.allow_terminal_container:
@@ -147,6 +149,15 @@ def register_terminal_tools(
         output_limit = int(getattr(context.execution, "max_output_bytes_per_stream", 131_072))
 
         async def execute() -> JSONDict:
+            effective_timeout = timeout
+            wait_timeout = float(timeout + 15)
+            if remaining_seconds is not None:
+                # Leave time for the executor to unwind before the caller's exploration cutoff.
+                seconds = remaining_seconds()
+                effective_timeout = min(timeout, int(seconds - 2))
+                if effective_timeout < 1:
+                    raise ToolError("CRITIC_GATHER_DEADLINE", "No time remains to start this command.")
+                wait_timeout = min(effective_timeout + 15, seconds - 1)
             timed_out = False
             exec_error: str | None = None
             result = TerminalExecResult()
@@ -156,9 +167,9 @@ def register_terminal_tools(
                         args.command,
                         cwd=args.cwd,
                         env=dict(base_env),
-                        timeout_sec=timeout,
+                        timeout_sec=effective_timeout,
                     ),
-                    timeout=timeout + 15,
+                    timeout=wait_timeout,
                 )
                 result = _coerce_exec_result(raw)
                 timed_out = result.timed_out
@@ -166,7 +177,7 @@ def register_terminal_tools(
                 timed_out = True
                 result = TerminalExecResult(
                     stdout="",
-                    stderr=f"Command timed out after {timeout}s inside container.",
+                    stderr=f"Command timed out after {effective_timeout}s inside container.",
                     return_code=-1,
                     timed_out=True,
                 )
@@ -175,7 +186,7 @@ def register_terminal_tools(
                     timed_out = True
                     result = TerminalExecResult(
                         stdout="",
-                        stderr=str(exc) or f"Command timed out after {timeout}s inside container.",
+                        stderr=str(exc) or f"Command timed out after {effective_timeout}s inside container.",
                         return_code=-1,
                         timed_out=True,
                     )

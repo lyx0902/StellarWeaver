@@ -43,9 +43,11 @@ from stellarweaver.evals.terminal_bench import (
 from stellarweaver.policy import PolicyEngine
 from stellarweaver.providers.base import ProviderError
 from stellarweaver.providers.fake import FakeModel
+from stellarweaver.runtime import critic as critic_runtime
 from stellarweaver.runtime.critic import (
     _CONTAINER_PRE_PROBE_SCRIPT,
     CRITIC_SCHEMA_VERSION,
+    CRITIC_SHARED_HANDOFF_MAX_CHARS,
     PARENT_RESERVE_MODEL_CALLS,
     SubmitCritiqueArgs,
     _build_post_probe_script,
@@ -196,6 +198,13 @@ def test_harbor_mutual_exclusion_and_manifest_fingerprints(tmp_path: Path) -> No
             fresh_context_critic_mode="invalid",
         )
 
+    with pytest.raises(ValueError, match="fresh_context_critic_budget_mode"):
+        StellarWeaverHarborAgent(
+            logs_dir=tmp_path / "bad_budget_mode",
+            fresh_context_critic=True,
+            fresh_context_critic_budget_mode="invalid",
+        )
+
     baseline = StellarWeaverHarborAgent(logs_dir=tmp_path / "base", stream=False)
     critic_agent = StellarWeaverHarborAgent(
         logs_dir=tmp_path / "critic",
@@ -205,8 +214,126 @@ def test_harbor_mutual_exclusion_and_manifest_fingerprints(tmp_path: Path) -> No
     )
     assert critic_agent.config.harness.fresh_context_critic is True
     assert critic_agent.config.harness.fresh_context_critic_mode == "shadow"
+    assert critic_agent.config.harness.fresh_context_critic_budget_mode == "limited"
     assert critic_agent.config.harness.fresh_context_critic_max_model_calls == 10
     assert baseline.config.harness.fresh_context_critic is False
+
+
+@pytest.mark.parametrize("stop", ["deadline", "parent_calls"])
+async def test_shared_shadow_finalizes_verified_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str,
+) -> None:
+    if stop == "deadline":
+        # Shorten the real seven-minute-plus window without replacing either timeout handler.
+        work_deadline = critic_runtime._critic_work_deadline
+
+        def short_deadline(parent, reserve, started):
+            return min(work_deadline(parent, reserve, started), started + 5.0)
+
+        monkeypatch.setattr(critic_runtime, "_critic_work_deadline", short_deadline)
+        monkeypatch.setattr(critic_runtime, "CRITIC_MIN_WALL_SECONDS", 4.0)
+
+    public_task = "Idle input must not suppress output. The minimal example must yield sum=7."
+    finding = {
+        "id": "missing-output",
+        "severity": "blocking",
+        "requirement": "Idle input must not suppress output",
+        "expected": "sum=7",
+        "observed_excerpt": "observed sum=0",
+        "observed_exit_code": 1,
+        "location": "app/calc.py",
+        "minimal_fix_direction": "Retain pending input until output is emitted",
+        "evidence_call_ids": ["idle-case"],
+    }
+    fallback = _submit_critique_call("unused", status="fail", findings=[finding]).arguments_json
+    gather_requests = 0
+    finalize_requests = []
+    stopped_request = asyncio.Event()
+
+    async def respond(request: ModelRequest) -> AssistantReply:
+        nonlocal gather_requests
+        if not request.tools:
+            finalize_requests.append(request)
+            return AssistantReply(fallback, usage=_usage(500, 0, 30))
+        if "adversarial completion critic" not in request.messages[0].content:
+            return AssistantReply("Parent finished", usage=_usage(400, 0, 20))
+        gather_requests += 1
+        if gather_requests == 3:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped_request.set()
+            raise AssertionError("exploration request should time out")
+        call = (
+            ToolCall("inspect", "bash", '{"command":"ls"}') if gather_requests == 1 else
+            ToolCall("idle-case", "bash", '{"command":"python idle_probe.py"}')
+        )
+        return AssistantReply("", (call,), "tool_calls", usage=_usage(600, 200, 25))
+
+    model = FakeModel(callback=respond)
+    env = _MockContainerEnv([
+        TerminalExecResult(stdout="app\n", return_code=0),
+        TerminalExecResult(stdout="observed sum=0\n", return_code=1),
+    ])
+    agent = StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "logs",
+        config=AppConfig(
+            limits=LimitsConfig(max_model_calls=5 if stop == "deadline" else 4, max_wall_seconds=900),
+        ),
+        provider=model,
+        stream=False,
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="SHARED",
+        fresh_context_critic_max_model_calls=2,
+        fresh_context_critic_max_tool_calls=1,
+    )
+    report = await agent.run(public_task, env)
+
+    assert stopped_request.is_set() is (stop == "deadline")
+    assert len(finalize_requests) == 1
+    finalize = finalize_requests[0]
+    assert finalize.disable_thinking and not finalize.tools
+    assert "observed_exit_code" in finalize.messages[0].content
+    assert public_task in finalize.messages[-1].content
+    assert ("critic_gather_deadline" if stop == "deadline" else "critic_max_model_calls") in finalize.messages[-1].content
+    assert "[call_id=idle-case] exit_code=1" in finalize.messages[-1].content
+    assert "sum=0" in finalize.messages[-1].content
+    assert report["critic_budget_mode"] == "shared"
+    assert report["critic_verdicts"] == ["fail"]
+    expected_stop = "critic_gather_deadline" if stop == "deadline" else "critic_max_model_calls"
+    assert report["critic_stop_reasons"] == [f"fallback_verified:{expected_stop}"]
+    assert report["critic_comparison_valid"] is True
+    assert report["critic_blocking_findings"] == 1
+    assert report["critic_model_calls"] == 3
+    assert report["critic_failed_model_calls"] == int(stop == "deadline")
+    assert report["critic_tool_calls"] == 2
+    assert report["critic_prefix_divergences"] == 0
+    assert report["critic_context_resets"] == 1
+    assert report["outcome"]["model_calls"] == len(model.requests) == (5 if stop == "deadline" else 4)
+    assert report["outcome"]["final_text"] == "Parent finished"
+    assert report["outcome"]["tool_calls"] == 2
+    assert len(env.cleanup_commands) == len(env.post_probe_commands) == 1
+    if stop == "deadline":
+        assert all(0 < cmd["timeout_sec"] < 60 for cmd in env.bash_commands)
+
+
+async def test_critic_budget_mode_changes_harbor_config_sha256(tmp_path: Path) -> None:
+    config = AppConfig(limits=LimitsConfig(max_model_calls=1, max_wall_seconds=900))
+    manifests = []
+    for mode in ("limited", "shared"):
+        logs = tmp_path / mode
+        await StellarWeaverHarborAgent(
+            logs_dir=logs, config=config, provider=FakeModel([AssistantReply("Done")]),
+            stream=False, fresh_context_critic=True, fresh_context_critic_budget_mode=mode,
+        ).run("Public example", _MockContainerEnv())
+        manifest = json.loads((logs / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["harness"]["fresh_context_critic_budget_mode"] == mode
+        manifests.append(manifest)
+    limited, shared = manifests
+    assert limited["config_sha256"] != shared["config_sha256"]
+    assert limited["system_prompt_sha256"] == shared["system_prompt_sha256"]
+    assert limited["tools_sha256"] == shared["tools_sha256"]
 
 
 async def test_critic_pass_zero_parent_perturbation_and_pre_intervention_parity(
@@ -821,7 +948,11 @@ async def test_budget_reserves_after_retry_and_cancellation_cleanup(
             max_input_tokens_total=1_000_000,
             max_output_tokens_total=100_000,
         ),
-        harness=terminal_minimal_harness(fresh_context_critic=True, fresh_context_critic_max_model_calls=6),
+        harness=terminal_minimal_harness(
+            fresh_context_critic=True,
+            fresh_context_critic_mode="active",
+            fresh_context_critic_max_model_calls=6,
+        ),
     )
     env_tight = _MockContainerEnv()
     agent_tight = StellarWeaverHarborAgent(
@@ -1936,3 +2067,292 @@ def test_summarizing_single_critic_trial_does_not_verify_batch(tmp_path: Path) -
     assert trial["summary"]["critic_batch_comparison_valid"] is False
     assert "use the Harbor job directory" in trial["markdown"]
     assert summarize_harbor_job(tmp_path)["summary"]["critic_batch_comparison_valid"] is True
+
+
+@pytest.mark.parametrize(
+    ("receipt_mode", "manifest_mode", "validation"),
+    [("shared", "shared", "matched"), ("limited", "shared", "mismatch"),
+     (None, None, "mismatch"), ("invalid", "shared", "unverified")],
+)
+def test_critic_shared_budget_mode_must_match_frozen_lock(
+    tmp_path: Path, receipt_mode: str | None, manifest_mode: str | None, validation: str,
+) -> None:
+    lock_entry = _critic_lock_entry(
+        "terminal-bench/t0", "sha256:" + "0" * 64, fresh_context_critic=True,
+    )
+    lock_entry["agent"]["kwargs"]["fresh_context_critic_budget_mode"] = "shared"
+    (tmp_path / "lock.json").write_text(json.dumps({"trials": [lock_entry]}), encoding="utf-8")
+    _write_harbor_critic_trial(
+        tmp_path, "t0__1", task_name="terminal-bench/t0", reward=1.0, lock_entry=lock_entry,
+    )
+    agent_dir = tmp_path / "t0__1" / "agent"
+    report_path = agent_dir / "trial-report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if receipt_mode is not None:
+        report["critic_budget_mode"] = receipt_mode
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    harness = {"fresh_context_critic": True, "fresh_context_critic_mode": "shadow"}
+    if manifest_mode is not None:
+        harness["fresh_context_critic_budget_mode"] = manifest_mode
+    (agent_dir / "manifest.json").write_text(json.dumps({"harness": harness}), encoding="utf-8")
+
+    job = summarize_harbor_job(tmp_path)
+    trial = job["trials"][0]
+    assert trial["critic_expected_budget_mode"] == "shared"
+    assert trial["critic_config_mismatch"] is (validation == "mismatch")
+    assert trial["critic_config_unverified"] is (validation == "unverified")
+    assert job["summary"]["critic_batch_comparison_valid"] is (validation == "matched")
+    assert job["summary"]["passed"] == 1
+
+
+async def test_shared_active_dynamic_reserve_handoff_skip_and_mutation_block(
+    tmp_path: Path,
+) -> None:
+    # 1. shared + active tight dynamic budget: Critic stops before eating parent's repair
+    #    context + bounded handoff allowance, and parent executes post-Critic repair cleanly.
+    public_task = "Solve task carefully. " + ("spec detail " * 250)
+    finding = {
+        "id": "F-shared",
+        "severity": "blocking",
+        "requirement": "Exact result required (" + ("spec clause " * 60) + ")",
+        "expected": "sum=7 (" + ("expected detail " * 50) + ")",
+        "observed_excerpt": "observed sum=0",
+        "observed_exit_code": 1,
+        "location": "app/calc.py:12",
+        "minimal_fix_direction": "Fix accumulator (" + ("extra context " * 55) + ")",
+        "evidence_call_ids": ["c_bash_1"],
+    }
+    long_summary = "Defect confirmed: " + ("long explanation " * 90)
+    model_calls_log: list[str] = []
+    seen_handoff_msgs: list[str] = []
+
+    def make_shared_active_cb() -> Any:
+        def cb(request: ModelRequest) -> AssistantReply:
+            if not request.tools:
+                model_calls_log.append("critic_finalize")
+                return AssistantReply(
+                    _submit_critique_call(
+                        "unused", status="fail", summary=long_summary, findings=[finding]
+                    ).arguments_json,
+                    usage=_usage(450, 0, 25),
+                )
+            is_critic = any(
+                "adversarial completion critic" in m.content
+                for m in request.messages
+                if m.role == "system"
+            )
+            if not is_critic:
+                handoff_matches = [
+                    m.content
+                    for m in request.messages
+                    if m.role == "user" and "[Fresh-Context Adversarial Critic Report" in m.content
+                ]
+                if not handoff_matches:
+                    model_calls_log.append("parent_initial")
+                    return AssistantReply(
+                        "Parent initial draft " + ("notes " * 120),
+                        stop_reason="stop",
+                        usage=_usage(900, 200, 120),
+                    )
+                seen_handoff_msgs.extend(handoff_matches)
+                model_calls_log.append("parent_post_critic")
+                return AssistantReply("Parent fixed the defect", stop_reason="stop", usage=_usage(1400, 800, 40))
+            critic_n = sum(1 for tag in model_calls_log if tag == "critic_gather")
+            model_calls_log.append("critic_gather")
+            if critic_n == 0:
+                return AssistantReply(
+                    "",
+                    (ToolCall("c_bash_1", "bash", '{"command":"pytest -q"}'),),
+                    "tool_calls",
+                    usage=_usage(14_000, 0, 25),
+                )
+            return AssistantReply(
+                "",
+                (ToolCall("c_bash_2", "bash", '{"command":"echo extra"}'),),
+                "tool_calls",
+                usage=_usage(1500, 0, 25),
+            )
+
+        return cb
+
+    # Parent needs ~4.5k + bounded handoff reserve (~21.7k) = ~26.2k; Critic initial prompt is ~10k.
+    # Give 49_000 total input budget so parent_initial (900) + critic gather #1 (14_000) +
+    # critic finalize (~4.6k) + parent repair reserve (~26.2k) fit, while critic gather #2
+    # hits parent_reserve_input_tokens cleanly without starving post-Critic parent repair.
+    tight_shared_cfg = AppConfig(
+        model=ModelConfig(max_output_tokens=1024),
+        limits=LimitsConfig(
+            max_model_calls=20,
+            max_tool_calls=30,
+            max_wall_seconds=900,
+            max_input_tokens_total=49_000,
+            max_output_tokens_total=4096,
+        ),
+        harness=terminal_minimal_harness(
+            fresh_context_critic=True,
+            fresh_context_critic_mode="active",
+            fresh_context_critic_budget_mode="shared",
+        ),
+    )
+    large_bash_out = "observed sum=0\n" + ("log line padding " * 850)
+    rep_ok = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "shared_active_ok",
+        config=tight_shared_cfg,
+        provider=FakeModel(make_shared_active_cb()),
+        stream=False,
+    ).run(public_task, _MockContainerEnv([TerminalExecResult(large_bash_out, "", 1), TerminalExecResult("extra\n", "", 0)]))
+    assert "parent_post_critic" in model_calls_log
+    assert rep_ok["critic_mode"] == "active"
+    assert rep_ok["critic_budget_mode"] == "shared"
+    assert rep_ok["critic_run_state"] == "completed"
+    assert rep_ok["critic_verdicts"] == ["fail"]
+    assert rep_ok["critic_stop_reasons"] == ["fallback_verified:parent_reserve_input_tokens"]
+    assert rep_ok["critic_comparison_valid"] is True
+    assert rep_ok["post_critic_parent_model_calls"] >= 1
+    assert rep_ok["outcome"]["final_text"] == "Parent fixed the defect"
+
+    # Verify bounded handoff message sent to parent stays within CRITIC_SHARED_HANDOFF_MAX_CHARS
+    # and no critic.handoff_skipped event occurred.
+    import sqlite3
+
+    with sqlite3.connect(str(tmp_path / "shared_active_ok" / rep_ok["session_db_relpath"])) as conn:
+        ev_types = [json.loads(r[0])["type"] for r in conn.execute("SELECT event_json FROM events ORDER BY seq")]
+    assert len(seen_handoff_msgs) == 1
+    assert len(seen_handoff_msgs[0]) <= CRITIC_SHARED_HANDOFF_MAX_CHARS
+    assert "critic.handoff_injected" in ev_types
+    assert "critic.handoff_skipped" not in ev_types
+
+    # 2. Insufficient parent input/output for dynamic repair reserve skips cleanly under shared + active
+    too_tight_cfg = AppConfig(
+        model=ModelConfig(max_output_tokens=2048),
+        limits=LimitsConfig(
+            max_model_calls=20,
+            max_tool_calls=30,
+            max_wall_seconds=900,
+            max_input_tokens_total=18_000,
+            max_output_tokens_total=2500,
+        ),
+        harness=terminal_minimal_harness(
+            fresh_context_critic=True,
+            fresh_context_critic_mode="active",
+            fresh_context_critic_budget_mode="shared",
+        ),
+    )
+    skip_env = _MockContainerEnv()
+    rep_skip = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "shared_active_skip",
+        config=too_tight_cfg,
+        provider=FakeModel([AssistantReply("Parent only", stop_reason="stop", usage=_usage(800, 0, 100))]),
+        stream=False,
+    ).run(public_task, skip_env)
+    assert rep_skip["critic_run_state"] == "skipped"
+    assert rep_skip["post_critic_parent_model_calls"] == 0
+    assert skip_env.post_probe_commands == []
+    assert skip_env.bash_commands == []
+
+    # 3. Workspace mutation under shared + active still blocks active handoff
+    mut_env = _MockContainerEnv(
+        [TerminalExecResult("observed sum=0\n", "", 1)],
+        pre_snapshot={"/app/calc.py": [10, 100, 100, "h1"]},
+        post_snapshot={"/app/calc.py": [20, 200, 200, "h2"]},
+    )
+    model_calls_log.clear()
+    rep_mut = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "shared_active_mut",
+        config=AppConfig(
+            model=ModelConfig(max_output_tokens=1024),
+            limits=LimitsConfig(max_model_calls=20, max_tool_calls=30, max_wall_seconds=900),
+            harness=terminal_minimal_harness(
+                fresh_context_critic=True,
+                fresh_context_critic_mode="active",
+                fresh_context_critic_budget_mode="shared",
+            ),
+        ),
+        provider=FakeModel(
+            [
+                AssistantReply("Parent claim", stop_reason="stop", usage=_usage(300, 0, 20)),
+                AssistantReply("", (ToolCall("c_bash_1", "bash", '{"command":"pytest -q"}'),), "tool_calls", usage=_usage(400, 0, 20)),
+                AssistantReply("", (_submit_critique_call("cs1", status="fail", summary="Defect", findings=[finding]),), "tool_calls", usage=_usage(450, 0, 20)),
+            ]
+        ),
+        stream=False,
+    ).run("Short task", mut_env)
+    assert rep_mut["post_critic_parent_model_calls"] == 0
+    assert rep_mut["critic_handoff_blocked_reasons"] == ["workspace_mutated"]
+    assert rep_mut["critic_comparison_valid"] is False
+
+
+async def test_critic_gather_deadline_tool_error_immediately_enters_finalize(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Ensure when bash hits CRITIC_GATHER_DEADLINE (<3s before gather_deadline), Critic skips any extra
+    # doomed gather model call and immediately runs _finalize() with prior executed bash evidence.
+    work_deadline = critic_runtime._critic_work_deadline
+    now = critic_runtime.monotonic()
+    target_gather_deadline = now + 4.8
+
+    # Set total deadline so finalize_window (~1.5s) puts gather_deadline right around target_gather_deadline,
+    # and advance monotonic inside _MockContainerEnv after bash #1 so bash #2 hits CRITIC_GATHER_DEADLINE.
+    def short_deadline(parent: Any, reserve: Any, started: float) -> float:
+        return min(work_deadline(parent, reserve, started), started + 6.5)
+
+    monkeypatch.setattr(critic_runtime, "_critic_work_deadline", short_deadline)
+    monkeypatch.setattr(critic_runtime, "CRITIC_MIN_WALL_SECONDS", 4.0)
+
+    gather_calls = 0
+    finalize_calls = 0
+    finding = {
+        "id": "F-gd",
+        "severity": "blocking",
+        "requirement": "Must match",
+        "expected": "sum=7",
+        "observed_excerpt": "observed sum=0",
+        "observed_exit_code": 1,
+        "location": "app/calc.py",
+        "minimal_fix_direction": "Fix calc",
+        "evidence_call_ids": ["gd1"],
+    }
+
+    class _ClockAdvancingEnv(_MockContainerEnv):
+        async def exec(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None, timeout_sec: int | None = None) -> TerminalExecResult:
+            res = await super().exec(command, cwd=cwd, env=env, timeout_sec=timeout_sec)
+            if "probe1" in command:
+                await asyncio.sleep(2.4)
+            return res
+
+    def cb(request: ModelRequest) -> AssistantReply:
+        nonlocal gather_calls, finalize_calls
+        if not request.tools:
+            finalize_calls += 1
+            return AssistantReply(
+                _submit_critique_call("unused", status="fail", findings=[finding]).arguments_json,
+                usage=_usage(300, 0, 20),
+            )
+        if not any("adversarial completion critic" in m.content for m in request.messages if m.role == "system"):
+            return AssistantReply("Parent done", stop_reason="stop", usage=_usage(200, 0, 15))
+        gather_calls += 1
+        cmd = "python probe1.py" if gather_calls == 1 else "python probe2.py"
+        cid = "gd1" if gather_calls == 1 else "gd2"
+        return AssistantReply(
+            "",
+            (ToolCall(cid, "bash", json.dumps({"command": cmd})),),
+            "tool_calls",
+            usage=_usage(350, 0, 20),
+        )
+
+    _ = target_gather_deadline
+    report = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "gd_logs",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=10, max_wall_seconds=900)),
+        provider=FakeModel(cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="shared",
+        stream=False,
+    ).run("Public requirement", _ClockAdvancingEnv([TerminalExecResult("observed sum=0\n", "", 1)]))
+    assert gather_calls == 2
+    assert finalize_calls == 1
+    assert report["critic_verdicts"] == ["fail"]
+    assert report["critic_stop_reasons"] == ["fallback_verified:critic_gather_deadline"]
+    assert report["critic_failed_model_calls"] == 0

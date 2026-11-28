@@ -28,6 +28,7 @@ from stellarweaver.cli import build_provider
 from stellarweaver.config import (
     AppConfig,
     CompletionEvidenceReminderVersion,
+    FreshContextCriticBudgetMode,
     FreshContextCriticMode,
     HarnessConfig,
     get_api_key,
@@ -256,6 +257,15 @@ def _parse_critic_mode(value: str) -> FreshContextCriticMode:
             f"Invalid fresh_context_critic_mode: {value!r} (expected 'active' or 'shadow')"
         )
     return cast(FreshContextCriticMode, normalized)
+
+
+def _parse_critic_budget_mode(value: str) -> FreshContextCriticBudgetMode:
+    normalized = value.strip().lower()
+    if normalized not in {"limited", "shared"}:
+        raise ValueError(
+            f"Invalid fresh_context_critic_budget_mode: {value!r} (expected 'limited' or 'shared')"
+        )
+    return cast(FreshContextCriticBudgetMode, normalized)
 
 
 def _parse_reminder_version(value: str) -> CompletionEvidenceReminderVersion:
@@ -550,6 +560,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         completion_evidence_reminder_version: str | None = None,
         fresh_context_critic: bool | str | None = None,
         fresh_context_critic_mode: str | None = None,
+        fresh_context_critic_budget_mode: str | None = None,
         fresh_context_critic_max_rounds: int | str | None = None,
         fresh_context_critic_max_model_calls: int | str | None = None,
         fresh_context_critic_max_tool_calls: int | str | None = None,
@@ -602,6 +613,10 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         if fresh_context_critic_mode is not None:
             harness_updates["fresh_context_critic_mode"] = _parse_critic_mode(
                 fresh_context_critic_mode
+            )
+        if fresh_context_critic_budget_mode is not None:
+            harness_updates["fresh_context_critic_budget_mode"] = _parse_critic_budget_mode(
+                fresh_context_critic_budget_mode
             )
         for field_name, raw_val in (
             ("fresh_context_critic_max_rounds", fresh_context_critic_max_rounds),
@@ -859,9 +874,15 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                 if agent.harness_config.fresh_context_critic
                 else None
             ),
+            "critic_budget_mode": (
+                agent.harness_config.fresh_context_critic_budget_mode
+                if agent.harness_config.fresh_context_critic
+                else None
+            ),
             "critic_run_state": critic_run_state,
             "critic_rounds": len(critic_completed_events),
             "critic_verdicts": [e.payload.get("status") for e in critic_completed_events],
+            "critic_stop_reasons": [e.payload.get("stop_reason") for e in critic_completed_events],
             "critic_blocking_findings": sum(
                 int(e.payload.get("blocking_findings", 0) or 0)
                 for e in critic_completed_events
@@ -880,6 +901,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             "critic_prefix_divergences": sum(
                 1 for e in run_events if e.type == "critic.prefix_diverged"
             ),
+            "critic_context_resets": sum(1 for e in run_events if e.type == "critic.context_reset"),
             "critic_compactions": sum(
                 1 for e in run_events if e.type == "critic.compacted"
             ),
@@ -1495,31 +1517,35 @@ def _extract_fields_from_disk_trial(
 class _CriticSettings:
     enabled: bool | None
     mode: FreshContextCriticMode | None = None
+    budget_mode: FreshContextCriticBudgetMode | None = None
 
     def conflicts_with(self, other: _CriticSettings) -> bool:
         if self.enabled is None or other.enabled is None:
             return False
-        return self.enabled != other.enabled or (
-            self.enabled
-            and self.mode is not None
-            and other.mode is not None
-            and self.mode != other.mode
+        if self.enabled != other.enabled or not self.enabled:
+            return self.enabled != other.enabled
+        return any(
+            left is not None and right is not None and left != right
+            for left, right in ((self.mode, other.mode), (self.budget_mode, other.budget_mode))
         )
 
 
-def _critic_settings(enabled: Any, mode: Any) -> _CriticSettings:
+def _critic_settings(enabled: Any, mode: Any, budget_mode: Any) -> _CriticSettings:
     if not isinstance(enabled, (bool, str)):
         return _CriticSettings(None)
     try:
         is_enabled = _parse_bool_flag(enabled)
     except ValueError:
         return _CriticSettings(None)
-    if is_enabled and isinstance(mode, str):
-        try:
-            return _CriticSettings(True, _parse_critic_mode(mode))
-        except ValueError:
-            return _CriticSettings(True)
-    return _CriticSettings(is_enabled)
+    if not is_enabled:
+        return _CriticSettings(False)
+    parsed_mode: FreshContextCriticMode | None = None
+    parsed_budget: FreshContextCriticBudgetMode | None = None
+    if isinstance(mode, str) and mode.strip().lower() in {"active", "shadow"}:
+        parsed_mode = _parse_critic_mode(mode)
+    if isinstance(budget_mode, str) and budget_mode.strip().lower() in {"limited", "shared"}:
+        parsed_budget = _parse_critic_budget_mode(budget_mode)
+    return _CriticSettings(True, parsed_mode, parsed_budget)
 
 
 def _locked_critic_settings(entry: JSONDict) -> _CriticSettings:
@@ -1527,6 +1553,7 @@ def _locked_critic_settings(entry: JSONDict) -> _CriticSettings:
     return _critic_settings(
         kwargs.get("fresh_context_critic", False),
         kwargs.get("fresh_context_critic_mode", HarnessConfig().fresh_context_critic_mode),
+        kwargs.get("fresh_context_critic_budget_mode", "limited"),
     )
 
 
@@ -1560,13 +1587,26 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
     receipt_status = "present" if result_present and report_present else "partial"
     harness = _as_dict(agent_manifest.get("harness"))
     manifest_critic = _critic_settings(
-        harness.get("fresh_context_critic"), harness.get("fresh_context_critic_mode")
+        harness.get("fresh_context_critic"), harness.get("fresh_context_critic_mode"),
+        harness.get("fresh_context_critic_budget_mode"),
     )
-    report_critic = _critic_settings(agent_report.get("critic_enabled"), agent_report.get("critic_mode"))
+    report_critic = _critic_settings(
+        agent_report.get("critic_enabled"), agent_report.get("critic_mode"),
+        agent_report.get("critic_budget_mode"),
+    )
     actual_enabled = (
         report_critic.enabled if report_critic.enabled is not None else manifest_critic.enabled
     )
     actual_mode = (report_critic.mode or manifest_critic.mode) if actual_enabled else None
+    actual_budget = (report_critic.budget_mode or manifest_critic.budget_mode) if actual_enabled else None
+    invalid_budget = actual_enabled is True and (
+        ("critic_budget_mode" in agent_report and report_critic.budget_mode is None)
+        or ("fresh_context_critic_budget_mode" in harness and manifest_critic.budget_mode is None)
+    )
+    if actual_enabled and actual_budget is None and not invalid_budget:
+        # Both artifacts predate the setting, so the only historical mode was limited.
+        actual_budget = "limited"
+    observed_critic = _CriticSettings(actual_enabled, actual_mode, actual_budget)
     result_config = _as_dict(result_data.get("config"))
     result_critic = (
         _locked_critic_settings(result_config) if result_config.get("agent") else _CriticSettings(None)
@@ -1599,11 +1639,14 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
         "receipt_status": receipt_status,
         "critic_enabled": actual_enabled,
         "critic_mode": actual_mode,
+        "critic_budget_mode": actual_budget,
         "critic_requested": result_critic.enabled is True or trial_critic.enabled is True,
         "critic_config_mismatch": (
             manifest_critic.conflicts_with(report_critic)
-            or result_critic.conflicts_with(_CriticSettings(actual_enabled, actual_mode))
+            or result_critic.conflicts_with(observed_critic)
+            or trial_critic.conflicts_with(observed_critic)
         ),
+        "critic_config_unverified": invalid_budget,
     }
     if agent_manifest and "code_sha" not in merged:
         merged["code_sha"] = agent_manifest.get("code_sha")
@@ -1655,6 +1698,7 @@ def _build_missing_planned_report(
         "receipt_status": "missing_receipt",
         "critic_expected": critic_plan.enabled,
         "critic_expected_mode": critic_plan.mode,
+        "critic_expected_budget_mode": critic_plan.budget_mode,
         "job_pending_trials": job_pending_trials,
         "outcome": {"input_tokens": 0, "output_tokens": 0},
         "usage_accounting_version": 2,
@@ -1930,13 +1974,20 @@ def collect_harbor_job_reports(job_dir: Path) -> list[JSONDict]:
             report["job_pending_trials"] = job_pending_trials
             report["critic_expected"] = critic_plan.enabled
             report["critic_expected_mode"] = critic_plan.mode
-            observed = _critic_settings(report.get("critic_enabled"), report.get("critic_mode"))
+            report["critic_expected_budget_mode"] = critic_plan.budget_mode
+            observed = _critic_settings(
+                report.get("critic_enabled"), report.get("critic_mode"), report.get("critic_budget_mode")
+            )
             report["critic_config_mismatch"] = (
                 report.get("critic_config_mismatch") is True or critic_plan.conflicts_with(observed)
             )
-            report["critic_config_unverified"] = critic_plan.enabled is True and (
-                observed.enabled is None
-                or (observed.enabled is True and (critic_plan.mode is None or observed.mode is None))
+            missing_config = observed.enabled is None or (
+                observed.enabled is True
+                and None in (critic_plan.mode, observed.mode, critic_plan.budget_mode, observed.budget_mode)
+            )
+            report["critic_config_unverified"] = (
+                report.get("critic_config_unverified") is True
+                or (critic_plan.enabled is True and missing_config)
             )
             reports.append(report)
             continue
