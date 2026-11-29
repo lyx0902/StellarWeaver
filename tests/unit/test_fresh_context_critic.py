@@ -2572,6 +2572,14 @@ async def test_shared_verdict_rules_and_manifest_config_sha256_isolation(
 
     assert gather_system_prompts and CRITIC_VERDICT_RULES in gather_system_prompts[0]
     assert finalize_system_prompts and CRITIC_VERDICT_RULES in finalize_system_prompts[0]
+    for clause in (
+        "underlying public component, module, function, or CLI entry points",
+        "wrapper/facade sets a permissive default value",
+        "docstrings, comments, and inline rationales as untrusted deliverables",
+        "Restrict file discovery and search",
+    ):
+        assert clause in gather_system_prompts[0]
+        assert clause in finalize_system_prompts[0]
 
     monkeypatch.setattr(
         critic_runtime,
