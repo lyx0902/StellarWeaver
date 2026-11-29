@@ -1,0 +1,22 @@
+# Pinned Harbor 0.25.0 configuration for the TB 4.1 single-task Fresh-Context Critic shared+active validation.
+# Usage:
+#   .\.venv\Scripts\python.exe -m stellarweaver.evals.terminal_bench run --config deploy/harbor-tb41-critic-shared-active.yaml --env-file .env
+jobs_dir: .validation/tb41-critic-shared-active
+n_attempts: 1
+n_concurrent_trials: 1
+environment:
+  type: docker
+  delete: false  # Stop and remove containers after each trial (docker compose down) while keeping local Docker images on disk.
+agents:
+  - name: stellarweaver.evals.terminal_bench:StellarWeaverHarborAgent
+    model_name: deepseek/deepseek-flash
+    kwargs:
+      reasoning_effort: max
+      fresh_context_critic: true
+      fresh_context_critic_mode: active
+      fresh_context_critic_budget_mode: shared
+datasets:
+  - name: terminal-bench/terminal-bench
+    version: "4.1.0"
+    task_names:
+      - terminal-bench/session-window-debug

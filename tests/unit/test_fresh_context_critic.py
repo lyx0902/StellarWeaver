@@ -48,6 +48,7 @@ from stellarweaver.runtime.critic import (
     _CONTAINER_PRE_PROBE_SCRIPT,
     CRITIC_SCHEMA_VERSION,
     CRITIC_SHARED_HANDOFF_MAX_CHARS,
+    CRITIC_VERDICT_RULES,
     PARENT_RESERVE_MODEL_CALLS,
     SubmitCritiqueArgs,
     _build_post_probe_script,
@@ -2356,3 +2357,241 @@ async def test_critic_gather_deadline_tool_error_immediately_enters_finalize(
     assert report["critic_verdicts"] == ["fail"]
     assert report["critic_stop_reasons"] == ["fallback_verified:critic_gather_deadline"]
     assert report["critic_failed_model_calls"] == 0
+
+
+async def test_contradictory_pass_with_blocking_rejected_across_both_paths_and_positive_cases_preserved(
+    tmp_path: Path,
+) -> None:
+    receipt = ToolResult(
+        call_id="c_probe",
+        operation_id="op_probe",
+        tool_name="bash",
+        status="ok",
+        content="exit_code=1; timed_out=False\nstdout:\nobserved sum=0\nstderr:\n",
+        data={
+            "command": "python probe.py",
+            "exit_code": 1,
+            "stdout": "observed sum=0\n",
+            "stderr": "",
+            "timed_out": False,
+        },
+    )
+    blocking_finding = {
+        "id": "F-block",
+        "severity": "blocking",
+        "requirement": "Idle input must yield sum=7",
+        "expected": "sum=7",
+        "observed_excerpt": "observed sum=0",
+        "observed_exit_code": 1,
+        "location": "app/calc.py",
+        "minimal_fix_direction": "Retain pending input before emit",
+        "evidence_call_ids": ["c_probe"],
+    }
+    warning_finding = {
+        "id": "F-warn",
+        "severity": "warning",
+        "requirement": "Optional logging format",
+        "expected": "structured log",
+        "observed_excerpt": "observed sum=0",
+        "observed_exit_code": 1,
+        "location": "app/calc.py",
+        "minimal_fix_direction": "Format log line",
+        "evidence_call_ids": ["c_probe"],
+    }
+
+    # Direct guardrail check: reject pass + blocking; preserve fail + blocking and pass + warning
+    bad_pass = SubmitCritiqueArgs.model_validate(
+        {"status": "pass", "summary": "Contradictory", "findings": [blocking_finding]}
+    )
+    ok_bad, bad_reason, _ = _validate_critique_receipts(bad_pass, [receipt])
+    assert not ok_bad and "severity='blocking'" in bad_reason
+
+    good_fail = SubmitCritiqueArgs.model_validate(
+        {"status": "fail", "summary": "Valid blocker", "findings": [blocking_finding]}
+    )
+    ok_fail, _, _ = _validate_critique_receipts(good_fail, [receipt])
+    assert ok_fail
+
+    good_warn = SubmitCritiqueArgs.model_validate(
+        {"status": "pass", "summary": "Non-blocking note", "findings": [warning_finding]}
+    )
+    ok_warn, _, _ = _validate_critique_receipts(good_warn, [receipt])
+    assert ok_warn
+
+    # 1. Active submit_critique path: pass + blocking returns INVALID_CRITIQUE, model fixes to fail
+    seen_invalid_critique = False
+
+    def active_fix_cb(request: ModelRequest) -> AssistantReply:
+        nonlocal seen_invalid_critique
+        if not any("adversarial completion critic" in m.content for m in request.messages if m.role == "system"):
+            return AssistantReply("Parent finished", stop_reason="stop", usage=_usage(300, 0, 20))
+        tool_msgs = [m.content for m in request.messages if m.role == "tool"]
+        if any("INVALID_CRITIQUE" in text and "severity='blocking'" in text for text in tool_msgs):
+            seen_invalid_critique = True
+            return AssistantReply(
+                "",
+                (_submit_critique_call("cs_fix", status="fail", summary="Blocked", findings=[blocking_finding]),),
+                "tool_calls",
+                usage=_usage(450, 0, 20),
+            )
+        bash_done = any("observed sum=0" in text for text in tool_msgs)
+        if not bash_done:
+            return AssistantReply(
+                "",
+                (ToolCall("c_probe", "bash", '{"command":"python probe.py"}'),),
+                "tool_calls",
+                usage=_usage(350, 0, 20),
+            )
+        return AssistantReply(
+            "",
+            (_submit_critique_call("cs_bad", status="pass", summary="Downplayed", findings=[blocking_finding]),),
+            "tool_calls",
+            usage=_usage(400, 0, 20),
+        )
+
+    rep_active_fail = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "active_reject_then_fail",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=10, max_wall_seconds=900)),
+        provider=FakeModel(active_fix_cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="shared",
+        stream=False,
+    ).run("Public task", _MockContainerEnv([TerminalExecResult("observed sum=0\n", "", 1)]))
+    assert seen_invalid_critique
+    assert rep_active_fail["critic_verdicts"] == ["fail"]
+    assert rep_active_fail["critic_blocking_findings"] == 1
+
+    # 2. Active positive case: pass + warning succeeds
+    def pass_warn_cb(request: ModelRequest) -> AssistantReply:
+        if not any("adversarial completion critic" in m.content for m in request.messages if m.role == "system"):
+            return AssistantReply("Parent finished", stop_reason="stop", usage=_usage(300, 0, 20))
+        if not any("observed sum=0" in m.content for m in request.messages if m.role == "tool"):
+            return AssistantReply(
+                "",
+                (ToolCall("c_probe", "bash", '{"command":"python probe.py"}'),),
+                "tool_calls",
+                usage=_usage(350, 0, 20),
+            )
+        return AssistantReply(
+            "",
+            (_submit_critique_call("cs_warn", status="pass", summary="Only warning", findings=[warning_finding]),),
+            "tool_calls",
+            usage=_usage(400, 0, 20),
+        )
+
+    rep_pass_warn = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "active_pass_warn",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=10, max_wall_seconds=900)),
+        provider=FakeModel(pass_warn_cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="shared",
+        stream=False,
+    ).run("Public task", _MockContainerEnv([TerminalExecResult("observed sum=0\n", "", 1)]))
+    assert rep_pass_warn["critic_verdicts"] == ["pass"]
+    assert rep_pass_warn["critic_blocking_findings"] == 0
+    assert rep_pass_warn["critic_stop_reasons"] == ["submit_critique"]
+
+    # 3. _finalize() fallback path: pass + blocking downgrades to inconclusive
+    bad_fallback_json = _submit_critique_call(
+        "unused", status="pass", summary="Contradictory fallback", findings=[blocking_finding]
+    ).arguments_json
+
+    def finalize_bad_cb(request: ModelRequest) -> AssistantReply:
+        if not request.tools:
+            return AssistantReply(bad_fallback_json, usage=_usage(400, 0, 30))
+        if not any("adversarial completion critic" in m.content for m in request.messages if m.role == "system"):
+            return AssistantReply("Parent finished", stop_reason="stop", usage=_usage(300, 0, 20))
+        return AssistantReply(
+            "",
+            (ToolCall("c_probe", "bash", '{"command":"python probe.py"}'),),
+            "tool_calls",
+            usage=_usage(350, 0, 20),
+        )
+
+    rep_finalize_bad = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "finalize_contradictory",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=3, max_wall_seconds=900)),
+        provider=FakeModel(finalize_bad_cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="shared",
+        stream=False,
+    ).run("Public task", _MockContainerEnv([TerminalExecResult("observed sum=0\n", "", 1)]))
+    assert rep_finalize_bad["critic_verdicts"] == ["inconclusive"]
+
+
+async def test_shared_verdict_rules_and_manifest_config_sha256_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gather_system_prompts: list[str] = []
+    finalize_system_prompts: list[str] = []
+    blocking_finding = {
+        "id": "F-rule",
+        "severity": "blocking",
+        "requirement": "Must match",
+        "expected": "sum=7",
+        "observed_excerpt": "observed sum=0",
+        "observed_exit_code": 1,
+        "location": "app/calc.py",
+        "minimal_fix_direction": "Fix",
+        "evidence_call_ids": ["c_probe"],
+    }
+    fallback_fail_json = _submit_critique_call(
+        "unused", status="fail", summary="Blocked", findings=[blocking_finding]
+    ).arguments_json
+
+    def cb(request: ModelRequest) -> AssistantReply:
+        if not request.tools:
+            finalize_system_prompts.append(request.messages[0].content)
+            return AssistantReply(fallback_fail_json, usage=_usage(400, 0, 30))
+        sys_text = "\n".join(m.content for m in request.messages if m.role == "system")
+        if "adversarial completion critic" not in sys_text:
+            return AssistantReply("Parent finished", stop_reason="stop", usage=_usage(300, 0, 20))
+        gather_system_prompts.append(sys_text)
+        return AssistantReply(
+            "",
+            (ToolCall("c_probe", "bash", '{"command":"python probe.py"}'),),
+            "tool_calls",
+            usage=_usage(350, 0, 20),
+        )
+
+    cfg = AppConfig(limits=LimitsConfig(max_model_calls=3, max_wall_seconds=900))
+    logs_a = tmp_path / "manifest_a"
+    await StellarWeaverHarborAgent(
+        logs_dir=logs_a,
+        config=cfg,
+        provider=FakeModel(cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="shared",
+        stream=False,
+    ).run("Public task", _MockContainerEnv([TerminalExecResult("observed sum=0\n", "", 1)]))
+
+    assert gather_system_prompts and CRITIC_VERDICT_RULES in gather_system_prompts[0]
+    assert finalize_system_prompts and CRITIC_VERDICT_RULES in finalize_system_prompts[0]
+
+    monkeypatch.setattr(
+        critic_runtime,
+        "CRITIC_SYSTEM_PROMPT",
+        critic_runtime.CRITIC_SYSTEM_PROMPT + "\n# rule-revision-check",
+    )
+    logs_b = tmp_path / "manifest_b"
+    await StellarWeaverHarborAgent(
+        logs_dir=logs_b,
+        config=cfg,
+        provider=FakeModel(cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="shadow",
+        fresh_context_critic_budget_mode="shared",
+        stream=False,
+    ).run("Public task", _MockContainerEnv([TerminalExecResult("observed sum=0\n", "", 1)]))
+
+    manifest_a = json.loads((logs_a / "manifest.json").read_text(encoding="utf-8"))
+    manifest_b = json.loads((logs_b / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest_a["config_sha256"] != manifest_b["config_sha256"]
+    assert manifest_a["fresh_context_critic_prompt_sha256"] != manifest_b["fresh_context_critic_prompt_sha256"]
+    assert manifest_a["system_prompt_sha256"] == manifest_b["system_prompt_sha256"]
+    assert manifest_a["tools_sha256"] == manifest_b["tools_sha256"]

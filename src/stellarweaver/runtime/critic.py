@@ -84,7 +84,28 @@ Write any temporary verification scripts, scratch outputs, or probes exclusively
 `$SW_CRITIC_SCRATCH` (or `$TMPDIR`). Do NOT modify repository deliverables, installed
 packages, databases, config files, or running background services."""
 
-CRITIC_SYSTEM_PROMPT = """\
+CRITIC_VERDICT_RULES = """\
+Verdict and independent evidence rules:
+- Blocking rule: If (a) the public task statement or public design docs state a requirement,
+  contract, invariant, or performance threshold, (b) the tested input/parameters are in the
+  supported domain (including valid boundary or edge-case inputs), and (c) your executed `bash`
+  probe directly proves behavior violating that requirement, classify it as `severity="blocking"`
+  and return `status="fail"`.
+- No rationalization: Do NOT downgrade a proven violation to `warning` or return `status="pass"`
+  merely because it uses a valid boundary parameter, other tests pass, or most behavior works.
+- Consistency & uncertainty: NEVER return `status="pass"` with any `severity="blocking"` finding.
+  Use `warning` only for non-blocking observations that do not violate stated public requirements.
+  Record items whose design constraint is missing from receipts or whose input-support scope is
+  unconfirmed in `unverified_risks` (not `blocking`).
+- Evidence binding: Every `blocking` finding MUST cite real `evidence_call_ids` from executed
+  `bash` calls, with a verbatim or whitespace-normalized `observed_excerpt` (and matching
+  `observed_exit_code` when set) from that same command receipt.
+- Independent sources only: Base your audit ONLY on the public task requirements, public repo
+  docs/code, and independent verification probes you write and execute in `$SW_CRITIC_SCRATCH`.
+  Do NOT proactively read, execute, or cite parent-agent `/tmp` scratch scripts or baselines,
+  and do NOT search for grader internals, hidden tests, or benchmark canaries."""
+
+CRITIC_SYSTEM_PROMPT = f"""\
 You are an independent adversarial completion critic with ZERO prior conversation context.
 Do not assume the current deliverable works or that existing tests are sufficient.
 
@@ -102,13 +123,10 @@ Follow this exact workflow:
 5. Finish by calling `submit_critique` with `status="pass"` or `status="fail"`:
    - Submit as soon as you have a reproducible blocking counterexample, or have checked
      the main requirements without finding a blocker.
-   - Report `fail` ONLY when an executed `bash` command directly proves a concrete blocking
-     violation of a stated public requirement.
-   - Every blocking finding MUST cite real `evidence_call_ids` from this audit's executed
-     `bash` calls and include a verbatim or whitespace-normalized `observed_excerpt` present
-     in that command's output/exit code.
    - If you run out of steps/time without calling `submit_critique`, your final text summary
-     will be converted into a fallback verdict subject to the same receipt checks."""
+     will be converted into a fallback verdict subject to the same receipt checks.
+
+{CRITIC_VERDICT_RULES}"""
 
 CRITIC_HANDOFF_TEMPLATE = """\
 [Fresh-Context Adversarial Critic Report — Round {round_index}]
@@ -424,6 +442,12 @@ def _validate_critique_receipts(
             usable,
         )
     if args.status == "pass":
+        if any(item.severity == "blocking" for item in args.findings):
+            return (
+                False,
+                "status='pass' cannot include findings with severity='blocking'; set status='fail' with verified receipts or reclassify non-blocking findings.",
+                usable,
+            )
         return True, "", usable
 
     blocking = [item for item in args.findings if item.severity == "blocking"]
@@ -1037,13 +1061,14 @@ class FreshContextCriticAgent(Agent):
 
         instruction = Message(
             "system",
-            "Synthesize your adversarial audit from the recorded container observations ONLY. "
-            "Reply with ONE strict JSON object matching SubmitCritiqueArgs schema: "
+            "Synthesize your adversarial audit from the provided public requirements and recorded "
+            "container observations ONLY. Reply with ONE strict JSON object matching SubmitCritiqueArgs schema: "
             '{"status":"pass"|"fail","summary":str,"findings":[{"id":str,"severity":"blocking"|"warning",'
             '"requirement":str,"expected":str,"observed_excerpt":str,"observed_exit_code":int|null,"location":str,'
             '"minimal_fix_direction":str,"evidence_call_ids":[str]}],"verified_requirements":[str],"unverified_risks":[str]}. '
-            "Ground every finding in the public task. Each blocking finding MUST cite an exact "
-            "`[call_id=...]` and include an excerpt present in that command's output.",
+            "Each blocking finding MUST cite an exact `[call_id=...]` and matching excerpt from that receipt; "
+            "if receipts lack a cited design constraint or cannot confirm input applicability, record it in `unverified_risks`.\n\n"
+            f"{CRITIC_VERDICT_RULES}",
         )
         for count, width in ((24, 3000), (12, 1500), (6, 800), (3, 400)):
             head = max(1, count // 2)
