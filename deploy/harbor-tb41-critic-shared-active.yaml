@@ -19,4 +19,4 @@ datasets:
   - name: terminal-bench/terminal-bench
     version: "4.1.0"
     task_names:
-      - terminal-bench/session-window-debug
+      - terminal-bench/fin-saccr-rwa
