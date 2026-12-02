@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, downloadRun, receive, type Approval, type ApprovalDecision, type AuthOptions, type Delivery, type Mode, type PatchPreflight, type ReviewFeedback, type Run, type RunEvent, type SkillSelection, type Thread, type UndoTarget, type Workspace, type Workspaces } from './api'
+import { api, downloadRun, receive, type Approval, type ApprovalDecision, type AuthOptions, type Continuation, type Delivery, type Mode, type PatchPreflight, type ReviewFeedback, type Run, type RunEvent, type SkillSelection, type Thread, type UndoTarget, type Workspace, type Workspaces } from './api'
 import { AdminPanel } from './admin'
 import { ApprovalCard, ContextMeter, Turn, runLabel } from './conversation'
 import { Inspector, type InspectorTab } from './inspector'
 import { DeleteThreadDialog, ProjectAliasDialog, ProjectPicker, WorkspaceGroup } from './projects'
-import { ComposerSkills, SkillsPanel } from './skills'
-import { ExperimentPanel } from './experiment'
+import { ComposerSkills, SkillsPage } from './skills'
+import { CliRecordPreview } from './handoff'
+import { ArchiveOutput, ForkDialog } from './run-actions'
+import { ExperimentPage } from './experiment'
 import './style.css'
 
 const tokenKey = 'stellarweaver.local-token'
 const widthKey = 'stellarweaver.inspector-width'
 const readRunId = () => new URLSearchParams(location.search).get('run') ?? ''
+type WorkbenchView = 'conversation' | 'experiments' | 'skills'
+function readView(): WorkbenchView {
+  const value = new URLSearchParams(location.search).get('view')
+  return value === 'experiments' || value === 'skills' ? value : 'conversation'
+}
 const clampWidth = (width: number) => Math.min(680, Math.max(330, width))
 
 function App() {
@@ -24,8 +31,9 @@ function App() {
   const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null)
   const [browserSession, setBrowserSession] = useState(false)
   const [showAdmin, setShowAdmin] = useState(false)
-  const [showSkills, setShowSkills] = useState(false)
-  const [showExperiment, setShowExperiment] = useState(false)
+  const [showCliRecord, setShowCliRecord] = useState(false)
+  const [forkTarget, setForkTarget] = useState<Run | null>(null)
+  const [view, setView] = useState(readView)
   const [listing, setListing] = useState<Workspaces | null>(null)
   const [workspace, setWorkspace] = useState('')
   const [threads, setThreads] = useState<Thread[]>([])
@@ -44,7 +52,7 @@ function App() {
   const [reconnecting, setReconnecting] = useState(false)
   const [deciding, setDeciding] = useState(false)
   const [stopping, setStopping] = useState(false)
-  const [continuation, setContinuation] = useState<'history' | 'fresh'>('history')
+  const [continuation, setContinuation] = useState<Continuation>('history')
   const [acknowledged, setAcknowledged] = useState(false)
   const [panel, setPanel] = useState<InspectorTab | null>(null)
   const [showNavigation, setShowNavigation] = useState(false)
@@ -54,6 +62,7 @@ function App() {
   const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(widthKey)) || 420))
   const request = useRef<{ input: string; id: string } | null>(null)
   const reviewRequest = useRef<{ input: string; id: string } | null>(null)
+  const forkRequest = useRef<{ input: string; id: string } | null>(null)
   const deletedSessions = useRef(new Set<string>())
   const scroll = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -187,6 +196,12 @@ function App() {
             if (event.seq <= (initial.through_seq ?? 0)) return
             if (event.type === 'run.claimed') setSnapshot(prior =>
               prior?.run_id === runId ? { ...prior, job_state: 'running' } : prior)
+            const updatedTitle = event.payload.title
+            if (event.type === 'thread.title_updated' && updatedTitle) {
+              setSnapshot(prior => prior?.run_id === runId ? { ...prior, thread_title: updatedTitle } : prior)
+              setThreads(prior => prior.map(thread => thread.session_id === event.session_id
+                ? { ...thread, title: updatedTitle } : thread))
+            }
             if (event.type === 'approval.requested') {
               const item = event.payload as Approval
               if (Date.parse(item.expires_at) > Date.now()) setApproval(item)
@@ -233,7 +248,7 @@ function App() {
 
   useEffect(() => {
     if (nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [runId, events.length, historyTurns.length, approval?.id])
+  }, [view, runId, events.length, historyTurns.length, approval?.id])
 
   useEffect(() => {
     localStorage.setItem(widthKey, String(width))
@@ -241,6 +256,8 @@ function App() {
 
   useEffect(() => {
     const restore = () => {
+      setView(readView())
+      setShowNavigation(false)
       if (readRunId() === runId) return
       setRunId(readRunId())
       setSnapshot(null)
@@ -263,13 +280,16 @@ function App() {
   function openRun(id: string, destination: InspectorTab | null = null, replace = false) {
     setShowNavigation(false)
     setPanel(destination)
-    if (id === runId) return
-    setDraft('')
     const url = new URL(location.href)
+    if (id === runId && !url.searchParams.has('view')) return
+    url.searchParams.delete('view')
     if (id) url.searchParams.set('run', id)
     else url.searchParams.delete('run')
     if (replace) history.replaceState(null, '', url)
     else history.pushState(null, '', url)
+    setView('conversation')
+    if (id === runId) return
+    setDraft('')
     setRunId(id)
     setSnapshot(null)
     setEvents([])
@@ -282,6 +302,16 @@ function App() {
     setStopping(false)
     setReconnecting(false)
     nearBottom.current = true
+  }
+
+  function navigateView(next: WorkbenchView) {
+    setShowNavigation(false)
+    if (next === view) return
+    const url = new URL(location.href)
+    if (next === 'conversation') url.searchParams.delete('view')
+    else url.searchParams.set('view', next)
+    history.pushState(null, '', url)
+    setView(next)
   }
 
   function newThread(workspaceId?: string) {
@@ -342,8 +372,8 @@ function App() {
     setSkillDraft(null)
     setMode(null)
     setShowAdmin(false)
-    setShowSkills(false)
-    setShowExperiment(false)
+    setShowCliRecord(false)
+    setForkTarget(null)
     setShowPicker(false)
     openRun('', null, true)
     setError('')
@@ -376,6 +406,19 @@ function App() {
     } finally {
       setSubmitting(false)
     }
+  }
+
+  async function forkRun(source: Run, prompt: string, mode: Mode) {
+    const payload = { workspace_id: source.workspace_id, fork_from_run_id: source.run_id, prompt, mode }
+    const input = JSON.stringify(payload)
+    if (forkRequest.current?.input !== input) forkRequest.current = { input, id: crypto.randomUUID() }
+    const created = await api<Run>(token, 'runs', {
+      method: 'POST', body: JSON.stringify({ ...payload, request_id: forkRequest.current.id }),
+    })
+    forkRequest.current = null
+    setForkTarget(null)
+    setSkillDraft(null)
+    openRun(created.run_id)
   }
 
   function chooseSkill(skill: SkillSelection) {
@@ -531,9 +574,16 @@ function App() {
   </main>
 
   const workspaceName = currentProject?.label
-  const title = activeThread?.is_review ? '补丁验证' : activeThread?.title.split('\n')[0] ?? run?.prompt.split('\n')[0] ?? (chatting ? '普通对话' : '新任务')
+  const accountName = listing.account?.name ?? '本机工作台'
+  const disconnectLabel = browserSession ? '退出登录' : '断开'
+  const modelLabel = listing.provider === 'deepseek' ? 'DeepSeek · deepseek-flash' : 'FakeModel · 离线'
+  const title = run?.is_review || activeThread?.is_review ? '补丁验证'
+    : activeThread?.title.split('\n')[0] ?? run?.thread_title ?? run?.prompt.split('\n')[0] ?? (chatting ? '普通对话' : '新任务')
+  const inExperiments = view === 'experiments' && listing.experiment_available
+  const inSkills = view === 'skills'
+  const showingConversation = !inExperiments && !inSkills
 
-  return <main className={'workbench' + (panel ? ' panel-open' : '') + (showNavigation ? ' nav-open' : '')}
+  return <main className={'workbench' + (panel && showingConversation ? ' panel-open' : '') + (showNavigation ? ' nav-open' : '')}
     style={{ '--inspector-width': width + 'px' } as React.CSSProperties}
     onKeyDown={event => { if (event.key === 'Escape') { setPanel(null); setShowNavigation(false) } }}>
     {showNavigation && <button className="nav-scrim" aria-label="关闭线程导航" onClick={() => setShowNavigation(false)} />}
@@ -546,8 +596,8 @@ function App() {
         : <div className="sidebar-empty">查看模式</div>}
       <nav className="threads" aria-label="项目与线程">
         {listing.workspaces.map(item => <WorkspaceGroup key={item.id} item={item}
-          threads={threads.filter(thread => thread.workspace_id === item.id)} selectedSession={run?.session_id}
-          runId={runId} selectedWorkspace={selectedWorkspace} waiting={Boolean(approval)} writable={writable}
+          threads={threads.filter(thread => thread.workspace_id === item.id)} selectedSession={showingConversation ? run?.session_id : undefined}
+          runId={showingConversation ? runId : ''} selectedWorkspace={selectedWorkspace} waiting={Boolean(approval)} writable={writable}
           manage={Boolean(listing.manage_workspaces)} onNew={newThread} onOpen={openRun}
           onArchive={thread => void archive(thread)} onRename={setRenameTarget}
           onDelete={(thread, label, project) => setDeleteTarget({ thread, label, project })} />)}
@@ -555,25 +605,44 @@ function App() {
       </nav>
       <div className="sidebar-footer">
         {listing.experiment_available && <button type="button" className="sidebar-experiment"
-          onClick={() => setShowExperiment(true)}>实验记录</button>}
-        <button type="button" className="sidebar-skills" onClick={() => setShowSkills(true)}>Skills 库</button>
-        <span className="local-indicator"><i />{listing.account?.name ?? '本机工作台'}</span>
-        {listing.account?.role === 'admin' && <button type="button" onClick={() => setShowAdmin(true)}>审计与用量</button>}
-        <button type="button" onClick={() => void disconnect()}>{listing.manage_workspaces ? '退出登录' : '断开'}</button>
+          aria-current={inExperiments ? 'page' : undefined} onClick={() => navigateView('experiments')}>实验记录</button>}
+        <button type="button" className="sidebar-skills" aria-current={inSkills ? 'page' : undefined}
+          onClick={() => navigateView('skills')}>Skills 库</button>
+        <button type="button" onClick={() => setShowCliRecord(true)}>查看 CLI 运行记录</button>
+        <div className="sidebar-account">
+          {listing.account?.role === 'admin' && <button className="account-audit" type="button"
+            onClick={() => setShowAdmin(true)}>审计与用量</button>}
+          <span className="local-indicator" title={accountName}><i aria-hidden="true" />
+            <span className="account-name">{accountName}</span></span>
+          <button className="sign-out" type="button" aria-label={disconnectLabel} title={disconnectLabel}
+            onClick={() => void disconnect()}><span className="power-icon" aria-hidden="true" /></button>
+        </div>
       </div>
     </aside>
 
-    <section className="conversation" aria-label="当前对话">
+    {inExperiments ? <ExperimentPage token={token} onOpenNavigation={() => setShowNavigation(true)}
+      onReturn={() => navigateView('conversation')} /> : inSkills ? <SkillsPage
+        key={loaded ? selectedWorkspace : undefined} token={token} workspace={loaded ? selectedWorkspace : undefined}
+        workspaceLabel={workspaceName} waitingForWorkspace={!loaded && !error} picks={pickedSkills}
+        onPick={canPickSkills ? chooseSkill : undefined}
+        onTrustChange={enabled => {
+          if (!enabled) setSkillDraft(previous => previous && previous.key !== skillKey ? previous : {
+            key: skillKey, items: (previous?.items ?? pickedSkills).filter(skill => skill.source !== '项目'),
+          })
+        }} onOpenNavigation={() => setShowNavigation(true)} onReturn={() => navigateView('conversation')} />
+      : <section className="conversation" aria-label="当前对话">
       <header className="topbar">
         <button className="icon-btn nav-toggle" type="button" aria-label="打开线程导航" onClick={() => setShowNavigation(true)}>☰</button>
         <div className="thread-heading"><h1 title={title}>{title}</h1>
           <div className="thread-meta">
             {workspaceName && <span>{workspaceName}</span>}
             {!chatting && (run?.isolated || (!runId && listing.isolated)) && <span className="meta-segment">独立工作区</span>}
+            {run?.fork_from_run_id && <span className="meta-segment">分叉自 {run.fork_from_run_id.slice(0, 8)}</span>}
             {run && <><span className="meta-segment" data-testid="run-status" aria-label={runLabel(run.status)}>{runLabel(run.status)}</span>
               <span className="sr-only" data-testid="session-id">{run.session_id}</span></>}
           </div>
         </div>
+        {run?.can_fork && writable && <button type="button" onClick={() => setForkTarget(run)}>从此轮分叉</button>}
         {run && <button className="panel-toggle" type="button" aria-expanded={Boolean(panel)} aria-controls={panel ? 'run-inspector' : undefined}
           onClick={() => setPanel(panel ? null : run.has_report ? 'changes' : 'logs')}>运行详情</button>}
       </header>
@@ -608,14 +677,13 @@ function App() {
           {recovery && <div className="recovery">
             <label className="inline-label"><input type="checkbox" checked={acknowledged}
               onChange={event => setAcknowledged(event.target.checked)} />我已检查中断记录，确认继续</label>
-            <label>继续方式<select value={continuation} onChange={event => setContinuation(event.target.value as 'history' | 'fresh')}>
-              <option value="history">带上已完成的对话和证据</option>
-              <option value="fresh">用新提示检查工作区</option>
-            </select></label>
           </div>}
           {needLatest && <div className="composer-notice"><span>最新一轮已中断。</span>
             <button type="button" onClick={() => newest && openRun(newest.run_id)}>查看中断记录</button>
           </div>}
+          {continuation === 'reset' && canContinue && !active && <p className="composer-notice">
+            发送后，后续追问只使用从本轮开始的历史，工作区和可查看的对话记录保留。
+          </p>}
           {run && writable && !canContinue && !run.is_review && <div className="composer-notice">
             <span>此线程仅供查看。</span><button type="button" onClick={() => newThread()}>开始新任务</button>
           </div>}
@@ -638,7 +706,13 @@ function App() {
                 <select value={workspace} onChange={event => setWorkspace(event.target.value)}>
                   {listing.workspaces.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                 </select></label>}
-              <span className="model-label">{listing.provider === 'deepseek' ? 'DeepSeek · deepseek-flash' : 'FakeModel · 离线'}</span>
+              {run && writable && canContinue && !activeThread?.archived && !active && <label className="inline-label composer-continuation">
+                <span className="sr-only">继续方式</span><select value={continuation}
+                  onChange={event => setContinuation(event.target.value as Continuation)}>
+                  <option value="history">续接历史</option>
+                  <option value="fresh">仅本轮忽略</option>
+                  <option value="reset">从本轮清空</option>
+                </select></label>}
             </div>
             <div className="composer-end">
               {writable && run?.status === 'active' && <button type="button" disabled={stopping} onClick={() => void cancel()}>
@@ -647,7 +721,7 @@ function App() {
                 <ContextMeter events={visibleEvents} limit={run && run.status !== 'active'
                   ? run.context_window_tokens ?? null : run?.context_window_tokens ?? listing.context_window_tokens} />
                 {canPickSkills && <ComposerSkills key={skillKey} token={token} workspace={selectedWorkspace}
-                  picks={pickedSkills} onPick={chooseSkill} onLibrary={() => setShowSkills(true)} />}
+                  picks={pickedSkills} onPick={chooseSkill} onLibrary={() => navigateView('skills')} />}
                 {listing.repair_enabled && !chatting && <label className="inline-label composer-mode">
                   <span className="sr-only">运行模式</span>
                   <select value={mode} onChange={event => setMode(event.target.value as Mode)}>
@@ -659,11 +733,14 @@ function App() {
               </div>
             </div>
           </div>
-          {currentProject?.path && <code className="composer-path" title={currentProject.path}>{currentProject.path}</code>}
+          <div className="composer-footnote">
+            {currentProject?.path && <code className="composer-path" title={currentProject.path}>{currentProject.path}</code>}
+            <span className="model-label" title={modelLabel}>{modelLabel}</span>
+          </div>
         </form>
       </div>
-    </section>
-    {panel && <>
+    </section>}
+    {panel && showingConversation && <>
       <div className="resize-handle" role="separator" aria-label="调整运行详情宽度" aria-orientation="vertical"
         aria-valuenow={width} aria-valuemin={330} aria-valuemax={680} tabIndex={0}
         onPointerDown={startDrag} onPointerMove={event => {
@@ -682,17 +759,17 @@ function App() {
         canApply={run?.status === 'completed' && Boolean(listing.isolated && listing.repair_enabled)}
         canFeedback={Boolean(canContinue && !activeThread?.archived && latestIsKnown && !active)}
         exportRun={run && run.status !== 'active' ? format => downloadRun(token, runId, format) : undefined}
+        renderArchive={event => event.payload.operation_id && event.payload.archive_streams?.length
+          ? <ArchiveOutput token={token} runId={runId} operationId={event.payload.operation_id} streams={event.payload.archive_streams} />
+          : null}
         undoTarget={canAskUndo ? undoTarget : null} onUndo={undoChange}
         isReview={Boolean(run?.is_review)} targetLabel={currentProject?.path ?? currentProject?.label}
         onReview={submitReview} onFeedback={submitFeedback} onPreflight={preflightReview} />
     </>}
     {showAdmin && <AdminPanel token={token} onClose={() => setShowAdmin(false)} />}
-    {showSkills && <SkillsPanel token={token} workspace={loaded ? selectedWorkspace : undefined} picks={pickedSkills}
-      onPick={canPickSkills ? chooseSkill : undefined} onTrustChange={enabled => {
-        if (!enabled) setSkillDraft({ key: skillKey, items: pickedSkills.filter(skill => skill.source !== '项目') })
-      }} onClose={() => setShowSkills(false)} />}
-    {showExperiment && listing.experiment_available &&
-      <ExperimentPanel token={token} onClose={() => setShowExperiment(false)} />}
+    {showCliRecord && <CliRecordPreview onClose={() => setShowCliRecord(false)} />}
+    {forkTarget && <ForkDialog run={forkTarget} allowRepair={listing.repair_enabled}
+      onClose={() => setForkTarget(null)} onFork={(prompt, mode) => forkRun(forkTarget, prompt, mode)} />}
     {showPicker && <ProjectPicker onClose={() => setShowPicker(false)} onCreate={createProject} />}
     {renameTarget && <ProjectAliasDialog item={renameTarget} onClose={() => setRenameTarget(null)}
       onSave={alias => renameProject(renameTarget, alias)} />}

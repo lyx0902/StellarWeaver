@@ -61,10 +61,12 @@ from stellarweaver.web.oidc import (
     logout,
     session_member,
 )
+from stellarweaver.web.output_archive import MAX_PAGE_CHARS, archive_streams, operation_output
 from stellarweaver.web.review import feedback_prompt, preflight_patch, selected_patch
 from stellarweaver.web.run_export import ExportLimitExceeded
 from stellarweaver.web.run_export import build as build_export
 from stellarweaver.web.run_export import render as render_export
+from stellarweaver.web.run_receipt import model_telemetry, public_receipt_event
 from stellarweaver.web.skills import SkillLibrary, project_skill_root
 from stellarweaver.web.undo import latest_edit
 from stellarweaver.web.worker import recover_interrupted
@@ -150,9 +152,10 @@ class Submit(BaseModel):
     prompt: Annotated[str, Field(min_length=1, max_length=8000)]
     mode: db.RunMode = "read-only"
     session_id: UUID | None = None
-    continuation: Literal["history", "fresh"] = "history"
+    continuation: Literal["history", "fresh", "reset"] = "history"
     acknowledge_interrupted: bool = False
     skills: Annotated[list[SkillRef], Field(max_length=3)] | None = None
+    fork_from_run_id: UUID | None = None
 
 
 HunkId = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -188,6 +191,9 @@ class WorkspaceAlias(BaseModel):
 def public_event(event: JSONDict) -> JSONDict:
     """Use an explicit web projection; internal journal entries stay intact."""
     kind, payload = event["type"], event["payload"]
+    receipt = public_receipt_event(kind, payload)
+    if receipt is not None:
+        return {**event, "payload": receipt}
     if kind == "assistant.completed":
         visible = {
             "content": payload.get("content", ""),
@@ -195,14 +201,20 @@ def public_event(event: JSONDict) -> JSONDict:
         }
     elif kind == "assistant.delta":
         visible = {"content": payload["content"], "request_index": payload["request_index"]}
+    elif kind == "thread.title_updated":
+        visible = {"title": payload["title"]} if isinstance(payload.get("title"), str) else {}
     elif kind in {
         "review.applying",
         "review.applied",
         "verification.started",
-        "verification.completed",
         "run.recovery_context",
     }:
         visible = payload
+    elif kind == "verification.completed":
+        visible = {k: payload[k] for k in ("argv", "status", "exit_code", "code", "operation_id") if k in payload}
+        streams = archive_streams(payload.get("output_archive", {}))
+        if streams and visible.get("operation_id"):
+            visible["archive_streams"] = streams
     elif kind == "tool.reconciled":
         visible = {
             k: payload[k] for k in ("operation_id", "tool_name", "status", "reason") if k in payload
@@ -259,6 +271,9 @@ def public_event(event: JSONDict) -> JSONDict:
     elif kind == "tool.completed":
         visible = {k: payload[k] for k in ("tool_name", "status", "operation_id") if k in payload}
         tool_name = payload.get("tool_name")
+        streams = archive_streams(payload.get("data", {}))
+        if streams and visible.get("operation_id"):
+            visible["archive_streams"] = streams
         if tool_name == "delegate_exploration":
             data = payload.get("data", {})
             visible.update(
@@ -302,8 +317,9 @@ def public_event(event: JSONDict) -> JSONDict:
             )
             if key in payload
         }
+        visible.update(model_telemetry(payload))
     elif kind == "model.failed":
-        visible = {"code": "MODEL_REQUEST_FAILED"}
+        visible = {"code": "MODEL_REQUEST_FAILED", **model_telemetry(payload)}
         for key in ("status_code", "request_index", "retryable"):
             if key in payload:
                 visible[key] = payload[key]
@@ -332,6 +348,7 @@ def public_event(event: JSONDict) -> JSONDict:
             )
             if key in payload
         }
+        visible.update(budget_guidance=False, budget_guidance_configured=payload.get("budget_guidance", False))
     elif kind == "budget.guidance":
         visible = {
             "content": f"{payload['phase']} · 剩余工具调用 {payload['tool_calls_remaining']}",
@@ -841,6 +858,8 @@ def create_app(
         repair = body.mode in db.REPAIR_MODES
         if repair and not enable_repair:
             raise HTTPException(403, "Local repair is disabled")
+        if body.fork_from_run_id is not None and (chat or not isolated or not queued or body.session_id):
+            raise HTTPException(409, "历史分支需要新建隔离项目线程。")
         selected = None
         library = skills
         if not queued or body.skills:
@@ -883,11 +902,14 @@ def create_app(
                     skills=selected,
                     undo=undo,
                     context_window_tokens=context_window if undo is None else None,
+                    fork_from_run_id=str(body.fork_from_run_id) if body.fork_from_run_id else None,
                 )
             except db.RequestConflict as exc:
                 raise HTTPException(409, "Request ID already used with different input") from exc
             except db.ExecutionModeConflict as exc:
                 raise HTTPException(503, "Workbench database is in inline mode") from exc
+            except db.ForkUnavailable as exc:
+                raise HTTPException(409, "无法从此轮分叉。请选择有快照的已完成项目轮次。") from exc
             except db.ThreadUnavailable as exc:
                 raise HTTPException(
                     409,
@@ -962,6 +984,7 @@ def create_app(
         if row is None:
             raise HTTPException(404, "Run not found")
         row["can_continue"] = p.can_write and (p.member is None or row["member_id"] == p.member_id)
+        row["can_fork"] = bool(row["can_continue"] and row.get("has_workspace_snapshot") and queued and isolated)
         row.pop("member_id", None)
         if row["outcome"]:
             row["outcome"] = public_event({"type": "run.end", "payload": row["outcome"]})["payload"]
@@ -1030,6 +1053,24 @@ def create_app(
         tenant = str(p.tenant)
         await lookup(p, run_id)
         return await get_report(tenant, run_id, actor=p.member_id)
+
+    @app.get("/api/v1/runs/{run_id}/operations/{operation_id}/output")
+    async def archived_output(
+        run_id: UUID,
+        operation_id: UUID,
+        stream: Literal["stdout", "stderr"],
+        offset: Annotated[int, Query(ge=0, le=16 * 1024 * 1024)] = 0,
+        limit: Annotated[int, Query(ge=1, le=MAX_PAGE_CHARS)] = MAX_PAGE_CHARS,
+        p: Principal = require_principal,
+    ) -> JSONDict:
+        await lookup(p, run_id)
+        page = await asyncio.to_thread(
+            operation_output, engine, state_dir, str(p.tenant), str(run_id),
+            str(operation_id), stream, offset, limit,
+        )
+        if page is None:
+            raise HTTPException(404, "这次操作没有可回查的输出。")
+        return page
 
     @app.get("/api/v1/runs/{run_id}/export")
     async def export(

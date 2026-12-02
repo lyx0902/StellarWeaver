@@ -70,7 +70,7 @@ def purge_deleted_thread(engine: Engine, state_dir: Path, tenant: str) -> None:
         conn.execute(
             text("""
                 UPDATE sw.runs SET prompt='', outcome=NULL, report=NULL, review=NULL,
-                    undo=NULL, skills='[]'::jsonb
+                    undo=NULL, skills='[]'::jsonb, workspace_snapshot=NULL, fork=NULL
                 WHERE session_id=:session
             """),
             params,

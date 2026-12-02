@@ -6,7 +6,7 @@ SWE-bench Lite 批量评测独立保存清单、各次尝试、候选补丁和�
 
 ## 本机 PostgreSQL 连接
 
-当前工作台使用 `postgres:17`，源码的 Alembic 最新迁移为 `g9_auto_mode`。从 PyCharm 的 **Database → Data Source → PostgreSQL** 创建连接，填写下列参数。选择 **Test Connection** 后，在架构列表中选中 `sw`，需要查看迁移版本时同时选中 `public`。
+当前工作台使用 `postgres:17`，源码的 Alembic 最新迁移为 `g14_thread_title`。从 PyCharm 的 **Database → Data Source → PostgreSQL** 创建连接，填写下列参数。选择 **Test Connection** 后，在架构列表中选中 `sw`，需要查看迁移版本时同时选中 `public`。
 
 | 配置 | 当前本机工作台 |
 | --- | --- |
@@ -158,6 +158,7 @@ erDiagram
 | `next_seq` | `bigint`，默认 `0`。每次写事件时先加一并返回新值，第一条事件的序号为 `1`。 |
 | `created_at` | `timestamptz`，默认 `now()`。 |
 | `isolated` | `boolean`，默认 `false`。标识线程是否采用隔离任务工作区。 |
+| `title` | `varchar(32)`，可为 `NULL`。保存 Web 普通任务完成后生成的简短线程标题。空值沿用首轮任务说明。 |
 | `archived_at` | `timestamptz`，可为 `NULL`，非空表示已归档。 |
 | `deleted_at` | `timestamptz`，记录删除请求受理时间。受理后会话退出列表，历史、导出和续接入口关闭。 |
 | `purge_after`、`purged_at` | `timestamptz`，分别记录 worker 可开始或重试清理的时间，以及全部清理完成的时间。 |
@@ -183,6 +184,8 @@ erDiagram
 | `review` | `jsonb`，可为 `NULL`。复验请求写入来源运行及线程标识、Git 基线和选中的补丁文本。 |
 | `skills` | `jsonb`，默认空数组。保存用户选择的技能 ID、名称、来源和 SHA-256，供后续运行继续选择同一版本。 |
 | `context_window_tokens` | `integer`，可为 `NULL`。模型运行提交时保存窗口并传给 worker。历史运行从首条有有效窗口的主模型请求回填，缺少记录或纯验证运行保留空值。 |
+| `workspace_snapshot` | `jsonb`，可为 `NULL`。已完成项目轮次的文件快照收据，含 Git 基线、文件清单与归档摘要。归档字节在状态卷的该运行目录中。 |
+| `fork` | `jsonb`，可为 `NULL`。分支首轮记录源线程与源轮次。新线程拥有自己的 worktree，首轮运行期间保留源快照。 |
 | `undo` | `jsonb`，可为 `NULL`。撤销运行保存目标工具操作 ID，由 worker 核对线程内最近可撤销的编辑。 |
 
 `request_key` 让客户端重试返回已存在的运行，相同键对应的主要输入不一致时由事务拒绝。`UNIQUE (tenant_id, id, session_id)` 为事件的三列外键提供约束目标，确保运行和事件的线程一致。`runs_recent (tenant_id, created_at DESC)` 面向最近运行，`runs_by_thread (tenant_id, session_id, created_at DESC)` 面向线程历史，`member_runs (tenant_id, member_id, status)` 支持按成员和状态筛选。`outcome` 负责描述执行结果，`report` 保存文件和验证证据，`review` 则是复验运行的输入。`status` 和 `continuation` 的合法转移由应用控制。 [提交和去重](../src/stellarweaver/web/db.py) · [运行收尾](../src/stellarweaver/web/journal.py) · [交付报告](../src/stellarweaver/web/delivery.py)
@@ -223,7 +226,7 @@ erDiagram
 
 运行进度、审批请求、工具执行及终态都可以形成事件。分配 `seq` 时，Journal 在同一事务中更新 `sessions.next_seq` 并插入事件，保证游标与已提交的记录一致。`events_run_cursor (tenant_id, run_id, seq)` 适配 API 按运行查询 `seq > after` 并升序分页。游标在线程范围继续递增，单个运行的首个游标取决于该线程此前的事件。 [事件持久化](../src/stellarweaver/web/journal.py) · [事件分页](../src/stellarweaver/web/db.py)
 
-`model.started` 保存该请求的窗口及输入估算，`model.completed` 保存返回后的用量。`context.compacted` 保存压缩策略、输入预算及压缩前后的估算。G11 用已有主模型请求回填 `runs.context_window_tokens`，原事件和终态保留供核对。运行导出包含该轮窗口和可导出的事件字段。 [窗口迁移](../src/stellarweaver/web/migrations/versions/g11_context_window.py) · [运行导出](../src/stellarweaver/web/run_export.py)
+`model.started` 保存该请求的窗口及输入估算，`model.completed` 保存返回后的用量。`context.compacted` 保存压缩策略、输入预算及压缩前后的估算。G11 用已有主模型请求回填 `runs.context_window_tokens`。新运行由 worker 写入脱敏的 `run.settings`，在终态事件前写入同一份 `run.receipt` 供 SSE 重连和离线导出使用。标准输出与标准错误的大块留存放在状态卷，工具或复验记录保存摘要和范围。 [窗口迁移](../src/stellarweaver/web/migrations/versions/g11_context_window.py) · [运行收据](../src/stellarweaver/web/run_receipt.py) · [运行导出](../src/stellarweaver/web/run_export.py)
 
 #### `operations`
 
@@ -302,7 +305,7 @@ erDiagram
 
 ### `public.alembic_version`
 
-`version_num` 为 `varchar(32)` 主键，由 Alembic 随迁移更新。当前源码的迁移历史为单线，最新版本是 `g9_auto_mode`。版本表位于 `public`，与 `sw` 的业务事务及租户隔离独立。排查表或字段缺失时，可先查询该版本，再查看对应迁移增加了哪些结构。 [迁移环境](../src/stellarweaver/web/migrations/env.py)
+`version_num` 为 `varchar(32)` 主键，由 Alembic 随迁移更新。当前源码的迁移历史为单线，最新版本是 `g14_thread_title`。版本表位于 `public`，与 `sw` 的业务事务及租户隔离独立。排查表或字段缺失时，可先查询该版本，再查看对应迁移增加了哪些结构。 [迁移环境](../src/stellarweaver/web/migrations/env.py)
 
 | Revision | 内容 |
 | --- | --- |
@@ -318,10 +321,12 @@ erDiagram
 | `g10_workbench_parity` | 增加工作区技能信任、运行级技能选择和撤销请求。将旧默认日额度迁移为每周 10,000,000 tokens，保留明细和已配置的非默认数值。 |
 | `g11_context_window` | 保存运行提交时的模型窗口，从已有主模型请求回填历史窗口。 |
 | `g12_thread_deletion` | 增加会话删除和清理状态。Worker 清理会话正文和制品，审计与用量继续关联保留的运行标识。 |
+| `g13_history` | 增加历史快照收据和分支来源。旧轮次缺少快照收据时继续支持普通历史查看。 |
+| `g14_thread_title` | 增加 Web 线程标题字段。普通任务的成功终态和命名事件由同一事务写入。 |
 
 通过 Compose 启动时，`migrate` 服务先用管理员权限升级，再启动日常服务。开发环境可以用 `STELLARWEAVER_MIGRATION_DSN` 指定管理员 DSN 后运行 `uv run --locked --extra web python -m stellarweaver.web migrate`，并通过 `STELLARWEAVER_DATABASE_DSN` 为 API 或 worker 提供应用账号 DSN。数据库镜像初始化脚本在首次创建空数据卷时建立数据库角色。运行中的密码轮换需同步更新数据库角色与 Compose 配置。
 
-当前 Compose 项目沿用既有 `stellarweaver-compose_postgres_data` 和 `stellarweaver-compose_workbench_state` 两个卷。数据库卷在容器内挂载到 `/var/lib/postgresql/data`，worker 的状态卷挂载到 `/state`。其他部署的卷名以 `SW_WORKBENCH_POSTGRES_VOLUME` 和 `SW_WORKBENCH_STATE_VOLUME` 为准。
+当前 Compose 项目沿用既有 `stellarweaver-compose_postgres_data` 和 `stellarweaver-compose_workbench_state` 两个卷。数据库卷在容器内挂载到 `/var/lib/postgresql/data`。worker 在 `/state` 保存 worktree 和制品，API 只读挂载同一状态卷回查输出。其他部署的卷名以 `SW_WORKBENCH_POSTGRES_VOLUME` 和 `SW_WORKBENCH_STATE_VOLUME` 为准。
 
 备份前排空写入任务并停止 API 与 worker，保留数据库服务。用 `pg_dump -Fc` 导出数据库，同一批备份保存工作区状态卷和部署配置。恢复演练使用独立目标数据库和独立状态卷，先检查 `pg_restore --exit-on-error`、迁移版本和历史计数，再核对登录、租户边界和历史线程续接。已完成的阶段验收见[Harness 验收记录](HARNESS_ACCEPTANCE.md#当前实现进度核对)。
 

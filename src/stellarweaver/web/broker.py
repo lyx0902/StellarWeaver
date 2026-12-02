@@ -24,6 +24,7 @@ from stellarweaver.tools.commands import _wait_cleanup
 from stellarweaver.tools.development import Action, DevelopmentArgs, SnippetArgs, development_argv
 from stellarweaver.tools.workspace import ToolError, Workspace
 from stellarweaver.web.isolation import _MAX_BYTES, _MAX_FILES, DockerRunner, Isolation
+from stellarweaver.web.output_archive import export_executor_output
 from stellarweaver.web.snapshots import (
     ARCHIVE_LIMIT,
     SnapshotCache,
@@ -207,11 +208,13 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
                 if job.cancelled or await request.is_disconnected():
                     raise HTTPException(409, "Verification cancelled")
                 runner = DockerRunner(Path(directory), isolation, pipeline_metrics=metrics)
+                output_dir = Path(directory) / "output"
                 task = job.task = asyncio.create_task(
                     runner.run_archive(
                         runnable,
                         argv,
                         config=ExecutionConfig(max_output_bytes_per_stream=65536),
+                        artifacts_dir=output_dir,
                         timeout_seconds=timeout_seconds,
                     )
                 )
@@ -231,6 +234,7 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
                 )
                 if snapshot is not None:
                     result["data"]["snapshot_manifest_sha256"] = snapshot
+                await asyncio.to_thread(export_executor_output, result, output_dir)
                 return result
         except SnapshotMismatch as exc:
             raise HTTPException(412 if base is not None else 422, "Snapshot mismatch") from exc

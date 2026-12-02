@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import perf_counter
@@ -103,7 +104,15 @@ def git(root: Path, *args: str, patch: bytes | None = None) -> bytes:
     return proc.stdout
 
 
-def task_worktree(state: Path, tenant: str, session: str, source: Path) -> Path:
+def task_worktree(
+    state: Path,
+    tenant: str,
+    session: str,
+    source: Path,
+    *,
+    revision: str = "HEAD",
+    initialize: Callable[[Path], None] | None = None,
+) -> Path:
     container = state / "g4" / str(UUID(tenant)) / str(UUID(session))
     work = container / "work"
     if (container / "ready").is_file():
@@ -124,7 +133,7 @@ def task_worktree(state: Path, tenant: str, session: str, source: Path) -> Path:
         "--depth=1",
         "--",
         str(source),
-        "HEAD",
+        revision,
     )
     tree = git(repo, "ls-tree", "-r", "-l", "-z", "FETCH_HEAD").split(b"\0")[:-1]
     if len(tree) > _MAX_FILES:
@@ -144,6 +153,8 @@ def task_worktree(state: Path, tenant: str, session: str, source: Path) -> Path:
     if size > _MAX_BYTES:
         raise ToolError("WORKTREE_LIMIT", "The base commit exceeds the task workspace size limit.")
     git(repo, "worktree", "add", "--detach", "--", str(work), "FETCH_HEAD")
+    if initialize is not None:
+        initialize(work)
     (container / "ready").touch(exist_ok=False)
     return work
 
@@ -156,7 +167,9 @@ def saved_worktree(state: Path, tenant: str, session: str) -> Path:
     raise ToolError("WORKTREE_UNAVAILABLE", "The saved task worktree is missing.")
 
 
-def snapshot_paths(root: Path) -> list[tuple[str, Path]]:
+def snapshot_paths(
+    root: Path, *, include_directory_replacements: bool = False
+) -> list[tuple[str, Path]]:
     paths = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     git_entries = set(paths.decode("utf-8").split("\0")[:-1])
     if len(git_entries) > _MAX_FILES:
@@ -170,6 +183,11 @@ def snapshot_paths(root: Path) -> list[tuple[str, Path]]:
         path = root / relative
         if not path.exists() and not path.is_symlink():
             continue
+        if include_directory_replacements and path.is_dir():
+            if path.is_symlink() or path.is_junction() or path.resolve() != path:
+                raise ToolError("SNAPSHOT_UNSAFE_ENTRY", "Test snapshots require regular files.")
+            # Git reports a deleted tracked file at this path; descendants are listed separately.
+            continue
         resolved = workspace.resolve(relative)
         if resolved != path or not path.is_file() or path.stat().st_nlink != 1:
             raise ToolError("SNAPSHOT_UNSAFE_ENTRY", "Test snapshots require regular files.")
@@ -180,21 +198,27 @@ def snapshot_paths(root: Path) -> list[tuple[str, Path]]:
     return files
 
 
-def snapshot_hashes(root: Path) -> dict[str, str] | None:
+def snapshot_hashes(
+    root: Path, *, include_directory_replacements: bool = False
+) -> dict[str, str] | None:
     try:
         return {
             relative: hashlib.sha256(path.read_bytes()).hexdigest()
-            for relative, path in snapshot_paths(root)
+            for relative, path in snapshot_paths(
+                root, include_directory_replacements=include_directory_replacements
+            )
         }
     except (ToolError, OSError, ValueError):
         return None
 
 
-def _archive(root: Path, target: BinaryIO) -> None:
+def _archive(root: Path, target: BinaryIO, *, include_directory_replacements: bool = False) -> None:
     workspace = Workspace(root)
     size = 0
     with tarfile.open(fileobj=target, mode="w") as archive:
-        for relative, path in snapshot_paths(root):
+        for relative, path in snapshot_paths(
+            root, include_directory_replacements=include_directory_replacements
+        ):
             original = path.lstat()
             with path.open("rb") as source:
                 current = os.fstat(source.fileno())

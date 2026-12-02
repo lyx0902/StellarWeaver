@@ -1,0 +1,149 @@
+import type { RunEvent } from './api'
+import { runLabel } from './conversation'
+import './runReceipt.css'
+
+type Settings = {
+  release: string; revision: string | null; config_sha256: string
+  purpose: 'agent' | 'undo' | 'reverify'; policy: string; continuation: string | null
+  model: {
+    provider: string; model: string; thinking: string | null; reasoning_effort: string | null
+    context_window_tokens: number; max_output_tokens: number; request_timeout_seconds: number | null
+  } | null
+  context: { fresh_tool_rounds: number } | null
+  retry: { max_retries: number } | null
+  harness: Record<string, boolean | number | string> | null
+  budget: {
+    cumulative_run_limits: boolean | null; member_token_quota: string; guidance: string
+    approval_ttl_seconds: number | null
+  }
+  verification: {
+    runner: string; isolation: string; image_sha256: string | null; config_sha256: string; command_count: number
+  } | null
+}
+
+type TokenAmount = {
+  reported_tokens: number; estimated_tokens: number; reported_requests: number
+  estimated_requests: number; unknown_requests: number
+}
+
+type Receipt = {
+  settings: Settings
+  events_truncated: boolean
+  activity: {
+    model_requests: number; model_failures: number; retries_scheduled: number
+    output_continuations: number; context_compactions: number; context_retries: number; cache_prefix_divergences: number
+  }
+  usage: Record<'input' | 'output' | 'cache_hit' | 'cache_miss', TokenAmount>
+  result: { run_status?: string; error_code?: string; failure_phase?: string; duration_ms?: number; stop_detail?: string }
+}
+
+const modes: Record<string, string> = { 'read-only': '只读', ask: '逐项审批', auto: '自动执行' }
+const purposes = { agent: 'Agent 任务', undo: '撤销改动', reverify: '补丁复验' }
+const failures: Record<string, string> = {
+  model: '模型', runtime: '运行时', worker: '执行服务', journal: '记录存储', tool: '工具',
+  approval: '审批', verification: '验证', undo: '撤销', skill: '技能',
+}
+const stopDetails: Record<string, string> = {
+  output_limit: '触及输出长度上限', incomplete_response: '模型回复不完整',
+  repeated_tool_failure: '相同工具调用连续失败', cleanup_unconfirmed: '无法确认任务资源已清理',
+}
+const features: Record<string, string> = {
+  development_tools: '开发验证工具', issue_navigation: '按问题导航', task_evidence: '任务证据',
+  patch_staging: '补丁暂存', pipeline_metrics: '分段指标', multi_edit_tools: '多点编辑',
+  post_edit_syntax_hook: '编辑后语法校验', smart_tool_truncation: '保留长输出首尾',
+  navigation_prefilter: '导航预过滤', multi_file_apply: '多文件补丁', parallel_read_tools: '并行读取',
+  scoped_test_grants: '作用域测试授权', incremental_sandbox_snapshots: '增量快照',
+  import_aware_repomap: '导入关系仓库图', subagent_exploration: '探索子 Agent',
+  calibrated_context_budget: '上下文校准', sticky_context_checkpoint: '粘性检查点',
+  protect_fresh_tool_output: '保留近期工具输出', include_linter: '代码检查工具',
+  soft_test_failure_reminder: '失败测试提醒', stream_repetition_detection: '流式复读检测',
+}
+
+const number = (value: number) => value.toLocaleString()
+
+function Usage({ usage }: { usage: Receipt['usage'] }) {
+  const entries = [
+    ['输入', usage.input], ['输出', usage.output], ['缓存命中', usage.cache_hit], ['缓存未命中', usage.cache_miss],
+  ] as const
+  return <table className="receipt-usage" aria-label="Token 用量">
+    <thead><tr><th scope="col">Token</th><th scope="col">实报</th><th scope="col">估算</th>
+      <th scope="col">未知请求</th></tr></thead>
+    <tbody>{entries.map(([label, amount]) => <tr key={label}>
+      <th scope="row">{label}</th>
+      <td>{amount.reported_requests ? number(amount.reported_tokens) : '—'}</td>
+      <td>{amount.estimated_requests ? number(amount.estimated_tokens) : '—'}</td>
+      <td>{number(amount.unknown_requests)}</td>
+    </tr>)}</tbody>
+  </table>
+}
+
+export function RunReceipt({ events }: { events: RunEvent[] }) {
+  const receipt = events.find(item => item.type === 'run.receipt')?.payload as unknown as Receipt | undefined
+  const requested = events.find(item => item.type === 'run.settings')?.payload as unknown as Settings | undefined
+  const settings = receipt?.settings ?? requested
+  if (!settings) return null
+  const enabled = Object.entries(features).filter(([key]) => settings.harness?.[key] === true)
+  const budget = settings.budget
+  const result = receipt?.result
+  const checks = settings.verification
+  const model = settings.model
+  return <section className="receipt" aria-label="运行收据">
+    <div className="receipt-heading">
+      <h2>运行收据</h2>
+      <span>{purposes[settings.purpose]} · {modes[settings.policy] ?? settings.policy}</span>
+    </div>
+    {model && <p className="receipt-model"><strong>{model.model}</strong>
+      <span>{number(model.context_window_tokens)} Token 窗口</span>
+    </p>}
+    {result && <p className="receipt-status">
+      {result.run_status && <strong>{runLabel(result.run_status)}</strong>}
+      {result.failure_phase && <span>{failures[result.failure_phase] ?? result.failure_phase}</span>}
+      {result.stop_detail && <span>{stopDetails[result.stop_detail] ?? result.stop_detail}</span>}
+      {result.error_code && <code>{result.error_code}</code>}
+      {typeof result.duration_ms === 'number' && <span>{(result.duration_ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} 秒</span>}
+    </p>}
+    {receipt && settings.purpose === 'agent' && <>
+      <div className="receipt-counts" aria-label="运行计数">
+        <span>{receipt.activity.model_requests} 次请求</span>
+        <span>{receipt.activity.model_failures} 次失败</span>
+        <span>{receipt.activity.retries_scheduled} 次安排重试</span>
+        <span>{receipt.activity.output_continuations} 次截断续写</span>
+        <span>{receipt.activity.context_compactions} 次压缩</span>
+        {receipt.activity.context_retries > 0 && <span>{receipt.activity.context_retries} 次窗口重试</span>}
+        <span>{receipt.activity.cache_prefix_divergences} 次缓存前缀变化</span>
+      </div>
+      <Usage usage={receipt.usage} />
+    </>}
+    {receipt?.events_truncated && <p className="muted">记录超出收据的汇总范围，用量与计数只覆盖已纳入的部分。</p>}
+    <details className="receipt-config">
+      <summary>生效配置和预算</summary>
+      <dl>
+        <dt>版本</dt><dd>{settings.release}{settings.revision && <> · <code title={settings.revision}>{settings.revision.slice(0, 12)}</code></>}</dd>
+        <dt>配置指纹</dt><dd><code title={settings.config_sha256}>{settings.config_sha256.slice(0, 16)}</code></dd>
+        {model && <>
+          <dt>模型设置</dt><dd>单次输出上限 {number(model.max_output_tokens)} Token
+            {model.thinking === 'enabled' && ` · 思考强度 ${model.reasoning_effort}`}</dd>
+          <dt>请求限制</dt><dd>{model.request_timeout_seconds ? `${model.request_timeout_seconds} 秒 · ` : ''}
+            最多重试 {settings.retry?.max_retries ?? 0} 次{budget.approval_ttl_seconds ? ` · 审批有效 ${budget.approval_ttl_seconds} 秒` : ''}</dd>
+          <dt>单次累计预算</dt><dd>{budget.cumulative_run_limits ? '启用' : '未启用'}</dd>
+          <dt>成员周额度</dt><dd>{budget.member_token_quota === 'weekly' ? '适用' : '不适用'}</dd>
+          <dt>预算余量提示</dt><dd>{budget.guidance === 'inactive_without_run_limits' ? '已配置，当前运行无单次限额可计算' : '未启用'}</dd>
+        </>}
+        {checks && <>
+          <dt>验证执行</dt><dd>{checks.runner === 'broker' ? '隔离执行服务' : 'Docker'} · {checks.isolation} · {checks.command_count} 项配置命令
+            {checks.image_sha256 && <> · <code title={checks.image_sha256}>{checks.image_sha256.slice(0, 12)}</code></>}</dd>
+          <dt>验证配置指纹</dt><dd><code title={checks.config_sha256}>{checks.config_sha256.slice(0, 16)}</code></dd>
+        </>}
+        {settings.harness && <>
+          <dt>增强功能</dt><dd>{enabled.map(([, label]) => label).join('、') || '使用默认运行配置'}</dd>
+          {typeof settings.harness.max_length_continuations === 'number' && <>
+            <dt>恢复限制</dt><dd>最多续写 {settings.harness.max_length_continuations} 次
+              {typeof settings.harness.repeated_failure_hard_threshold === 'number'
+                && ` · 连续失败软/硬阈值 ${settings.harness.repeated_failure_soft_threshold}/${settings.harness.repeated_failure_hard_threshold}`}</dd>
+          </>}
+          {settings.harness.protect_fresh_tool_output && <><dt>近期输出</dt><dd>保留 {settings.context?.fresh_tool_rounds} 轮</dd></>}
+        </>}
+      </dl>
+    </details>
+  </section>
+}

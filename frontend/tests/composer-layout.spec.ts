@@ -6,20 +6,28 @@ test('project alias editing and composer controls at desktop and mobile widths',
   const id = 'project'
   const label = 'research'
   const renamed = '研究工作区'
+  const username = 'Layout Admin'
   const run = {
     run_id: 'layout-run', session_id: 'layout-session', workspace_id: id,
     status: 'completed', mode: 'read-only', prompt: '布局测试', final_text: '已完成。',
     context_window_tokens: 100000,
   }
   let alias: string | null = null
+  let loggedOut = false
   await page.route('**/api/v1/**', route => {
     const resource = new URL(route.request().url()).pathname.slice('/api/v1/'.length)
     switch (resource) {
       case 'auth/config':
         return route.fulfill({ json: { oidc: false, bearer: false, password: true } })
+      case 'auth/logout':
+        expect(route.request().method()).toBe('POST')
+        loggedOut = true
+        return route.fulfill({ status: 204 })
       case 'workspaces':
+        if (loggedOut) return route.fulfill({ status: 401, json: { detail: '请先登录。' } })
         return route.fulfill({ json: {
           provider: 'deepseek', repair_enabled: true, can_submit: true, manage_workspaces: true,
+          account: { name: username, role: 'admin' },
           context_window_tokens: 200000, workspaces: [
             { id, path, label: alias ?? label, alias, default_label: label, kind: 'project' },
             { id: 'chat', kind: 'chat', label: '普通对话' },
@@ -53,6 +61,22 @@ test('project alias editing and composer controls at desktop and mobile widths',
   })
 
   await page.goto('/?run=' + run.run_id)
+  const accountRow = page.locator('.sidebar-account')
+  const audit = accountRow.getByRole('button', { name: '审计与用量', exact: true })
+  const account = accountRow.locator('.account-name')
+  const logout = accountRow.getByRole('button', { name: '退出登录', exact: true })
+  await expect(account).toHaveText(username)
+  await expect(logout).toHaveClass(/sign-out/)
+  await expect(logout).toHaveAccessibleName('退出登录')
+  await expect(logout).not.toContainText('退出登录')
+  await expect(logout.locator('svg, [aria-hidden="true"]').first()).toBeVisible()
+  const [auditBox, accountBox, logoutBox] = await Promise.all([audit.boundingBox(), account.boundingBox(), logout.boundingBox()])
+  const centerY = (box: { y: number; height: number }) => box.y + box.height / 2
+  expect(auditBox!.x + auditBox!.width).toBeLessThanOrEqual(accountBox!.x)
+  expect(accountBox!.x + accountBox!.width).toBeLessThanOrEqual(logoutBox!.x)
+  expect(Math.abs(centerY(auditBox!) - centerY(accountBox!))).toBeLessThan(3)
+  expect(Math.abs(centerY(accountBox!) - centerY(logoutBox!))).toBeLessThan(3)
+
   const edit = page.getByRole('button', { name: '修改 research 的别名' })
   const add = page.getByRole('button', { name: '在 research 新建任务' })
   await expect(edit).toBeVisible()
@@ -91,24 +115,53 @@ test('project alias editing and composer controls at desktop and mobile widths',
   await expect(page.getByText('python-tests', { exact: true })).toHaveAttribute('title', 'Agents')
   await activity.click()
 
+  const footnote = page.locator('.composer-footnote')
+  const projectPath = footnote.locator('.composer-path')
+  const model = footnote.locator('.model-label')
+  async function expectComposerFootnote(viewportWidth: number) {
+    await expect(projectPath).toHaveAttribute('title', path)
+    await expect(projectPath).toHaveCSS('text-overflow', 'ellipsis')
+    expect(await projectPath.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+    await expect(model).toHaveText('DeepSeek · deepseek-flash')
+    const [noteBox, pathBox, modelBox, toolbar] = await Promise.all([
+      footnote.boundingBox(), projectPath.boundingBox(), model.boundingBox(), page.locator('.composer-toolbar').boundingBox(),
+    ])
+    expect(noteBox!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height - 1)
+    expect(Math.abs(centerY(pathBox!) - centerY(modelBox!))).toBeLessThan(3)
+    expect(pathBox!.x + pathBox!.width).toBeLessThanOrEqual(modelBox!.x)
+    const rightInset = await footnote.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingRight))
+    expect(Math.abs(noteBox!.x + noteBox!.width - rightInset - modelBox!.x - modelBox!.width)).toBeLessThan(2)
+    expect(pathBox!.x).toBeGreaterThanOrEqual(0)
+    expect(modelBox!.x + modelBox!.width).toBeLessThanOrEqual(viewportWidth)
+  }
+  await expectComposerFootnote(1280)
+
   await page.setViewportSize({ width: 320, height: 720 })
+  const continuation = page.locator('.composer-continuation').getByRole('combobox', { name: '继续方式' })
+  await expect(continuation).toHaveValue('history')
+  await expect(continuation.locator('option')).toHaveText(['续接历史', '仅本轮忽略', '从本轮清空'])
   const mode = page.getByLabel('运行模式')
   await expect(mode).toHaveValue('read-only')
   await expect(mode.locator('option')).toHaveText(['auto', '只读', '修改'])
   const send = page.getByRole('button', { name: '发送追问' })
   const skills = page.getByRole('button', { name: '技能', exact: true })
-  const [circle, plus, selector, submit, toolbar, projectPath] = await Promise.all([
+  const [circle, plus, selector, submit, toolbar, continuationBox] = await Promise.all([
     trigger.boundingBox(), skills.boundingBox(), mode.boundingBox(), send.boundingBox(), page.locator('.composer-toolbar').boundingBox(),
-    page.locator('.composer-path').boundingBox(),
+    continuation.boundingBox(),
   ])
+  expect(continuationBox!.x - toolbar!.x).toBeLessThan(14)
+  expect(continuationBox!.width).toBeLessThan(122)
+  if (Math.abs(centerY(continuationBox!) - centerY(circle!)) < 5) {
+    expect(continuationBox!.x + continuationBox!.width).toBeLessThan(circle!.x)
+  } else {
+    expect(continuationBox!.y + continuationBox!.height).toBeLessThanOrEqual(circle!.y)
+  }
   expect(circle!.x + circle!.width).toBeLessThan(plus!.x)
   expect(plus!.x + plus!.width).toBeLessThan(selector!.x)
   expect(selector!.x + selector!.width).toBeLessThan(submit!.x)
   expect(Math.abs(selector!.y - submit!.y)).toBeLessThan(5)
   expect(submit!.x + submit!.width).toBeLessThan(320)
-  expect(projectPath!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height)
-  await expect(page.locator('.composer-path')).toHaveAttribute('title', path)
-  await expect(page.locator('.model-label')).toBeVisible()
+  await expectComposerFootnote(320)
   await skills.click()
   const menu = page.getByRole('region', { name: '技能', exact: true })
   await expect(menu).toBeVisible()
@@ -122,4 +175,9 @@ test('project alias editing and composer controls at desktop and mobile widths',
   await add.click()
   await expect(mode).toHaveValue('auto')
   await expect(trigger).toHaveAttribute('aria-label', /等待统计 \/ 200,000/)
+  await expect(continuation).toHaveCount(0)
+
+  await logout.click()
+  await expect(page.getByRole('heading', { name: '登录工作台' })).toBeVisible()
+  expect(loggedOut).toBe(true)
 })

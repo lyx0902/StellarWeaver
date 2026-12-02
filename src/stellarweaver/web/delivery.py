@@ -18,6 +18,8 @@ MAX_ENTRIES = 6000
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATCH = 24000
 MAX_OUTPUT = 6000
+_CHECK_TOOLS = {"run_command", "run_tests", "check_syntax", "run_linter"}
+_FILE_FIELDS = ("path", "action", "before_sha256", "after_sha256")
 
 
 def content_snapshot(root: Path, state_dir: Path) -> dict[str, str] | None:
@@ -84,7 +86,7 @@ class Delivery:
     workspace: Path
     state_dir: Path
     baseline: dict[str, str] | None = None
-    test_inputs: dict[str, str | None] = field(default_factory=dict)
+    test_inputs: dict[str, JSONDict] = field(default_factory=dict)
     patches: list[JSONDict] = field(default_factory=list)
     checks: list[JSONDict] = field(default_factory=list)
     edits: int = 0
@@ -100,8 +102,12 @@ class Delivery:
         self.baseline = self.snapshot()
 
     def started(self, payload: JSONDict) -> None:
-        if payload.get("tool") in {"run_command", "run_tests", "check_syntax", "run_linter"}:
-            self.test_inputs[payload["operation_id"]] = manifest_sha(self.snapshot())
+        if payload.get("tool") in _CHECK_TOOLS:
+            self.test_inputs[payload["operation_id"]] = {
+                "tool": payload["tool"],
+                "argv": payload.get("argv"),
+                "input_sha256": manifest_sha(self.snapshot()),
+            }
 
     def result(self, result: ToolResult) -> None:
         data = result.data
@@ -112,13 +118,15 @@ class Delivery:
             self.edits += 1
             self.patches.append(
                 {
-                    **{
-                        k: data[k]
-                        for k in ("path", "paths", "before_sha256", "after_sha256")
-                        if k in data
-                    },
+                    **{k: data[k] for k in (*_FILE_FIELDS, "paths", "patch_sha256") if k in data},
                     **(
-                        {"path": ", ".join(data.get("paths", []))}
+                        {
+                            "path": ", ".join(data.get("paths", [])),
+                            "files": [
+                                {k: item[k] for k in _FILE_FIELDS if k in item}
+                                for item in data.get("files", [])
+                            ],
+                        }
                         if result.tool_name == "apply_patch"
                         else {}
                     ),
@@ -126,11 +134,11 @@ class Delivery:
                     "diff": clip(data.get("diff", ""), MAX_PATCH),
                 }
             )
-        if (
-            result.tool_name in {"run_command", "run_tests", "check_syntax", "run_linter"}
-            and "exit_code" in data
+        if result.tool_name in _CHECK_TOOLS and (
+            "exit_code" in data or result.operation_id in self.test_inputs
         ):
-            verified = self.test_inputs.pop(result.operation_id, None)
+            attempt = self.test_inputs.pop(result.operation_id, {})
+            verified = attempt.get("input_sha256")
             after = manifest_sha(self.snapshot())
             summary = re.findall(r"^Ran (\d+) tests? in ", data.get("stderr", ""), re.MULTILINE)
             self.checks.append(
@@ -140,18 +148,19 @@ class Delivery:
                     "supplemental": result.tool_name != "run_command",
                     "diagnostic": data.get("diagnostic"),
                     "edit_generation": self.edits,
-                    "exit_code": data["exit_code"],
+                    "exit_code": data.get("exit_code"),
                     "status": result.status,
                     "code": data.get("code"),
                     "test_count": int(summary[-1]) if summary else None,
                     "cleanup_confirmed": data.get("process_management", {}).get(
                         "cleanup_confirmed"
                     ),
-                    "argv": data.get("argv"),
+                    "argv": data.get("argv") or attempt.get("argv"),
                     "cwd": ".",
                     "stdout": clip(data.get("stdout", ""), MAX_OUTPUT),
                     "stderr": clip(data.get("stderr", ""), MAX_OUTPUT),
                     "input_sha256": verified,
+                    "output_sha256": after,
                     "unchanged_during_check": verified is not None and verified == after,
                 }
             )
@@ -169,14 +178,8 @@ class Delivery:
             else []
         )
         final_sha = manifest_sha(current)
-        checks = []
+        checks: list[JSONDict] = []
         for check in self.checks:
-            fresh = (
-                final_sha is not None
-                and check["input_sha256"] == final_sha
-                and check["unchanged_during_check"]
-                and check["edit_generation"] == self.edits
-            )
             if check["status"] == "cancelled":
                 state = "cancelled"
             elif check["code"] == "COMMAND_TIMEOUT":
@@ -193,14 +196,41 @@ class Delivery:
                 state = "unconfirmed"
             else:
                 state = "passed"
-            effective = "stale" if not fresh and state in {"passed", "failed"} else state
+            effective = state
+            if state in {"passed", "failed"}:
+                if None in (final_sha, check["input_sha256"], check["output_sha256"]):
+                    effective = "unconfirmed"
+                elif (
+                    check["input_sha256"] != final_sha
+                    or not check["unchanged_during_check"]
+                    or check["edit_generation"] != self.edits
+                ):
+                    effective = "stale"
             checks.append({**check, "state": effective, "observed": state})
+        for operation_id, attempt in self.test_inputs.items():
+            checks.append(
+                {
+                    **attempt,
+                    "operation_id": operation_id,
+                    "supplemental": attempt["tool"] != "run_command",
+                    "state": "unconfirmed",
+                    "observed": "unconfirmed",
+                    "exit_code": None,
+                    "cwd": ".",
+                    "stdout": "",
+                    "stderr": "",
+                }
+            )
+        required_count = len(self.required_commands)
+        covered_count = 0
+        reason = ""
         if self.isolated:
             latest = {
                 tuple(check["argv"] or ()): check["state"]
                 for check in checks
                 if not check["supplemental"]
             }
+            covered_count = sum(latest.get(argv) == "passed" for argv in self.required_commands)
             verification = next(
                 (
                     state
@@ -209,12 +239,26 @@ class Delivery:
                 ),
                 "passed" if latest else "unconfirmed" if checks else "not_run",
             )
+            if not latest and checks:
+                reason = "supplemental_only"
             if verification == "passed" and not latest.keys() >= set(self.required_commands):
                 verification = "unconfirmed"
+                reason = "required_checks_missing"
         else:
             verification = checks[-1]["state"] if checks else "not_run"
         if outcome["run_status"] != "completed" and verification == "passed":
             verification = "stale"
+            reason = "run_not_completed"
+        if not reason:
+            reason = {
+                "passed": "candidate_verified",
+                "failed": "candidate_failed_check",
+                "not_run": "no_check_run",
+                "stale": "candidate_snapshot_changed",
+                "unconfirmed": "check_evidence_incomplete",
+                "cancelled": "check_cancelled",
+                "timed_out": "check_timed_out",
+            }.get(verification, "check_evidence_incomplete")
         return {
             "schema_version": 1,
             "run_id": run_id,
@@ -228,7 +272,41 @@ class Delivery:
             ),
             "baseline_comparable": comparable,
             "final_sha256": final_sha,
+            "proof": {
+                "state": verification,
+                "reason": reason,
+                "snapshot_sha256": final_sha,
+                "required_checks": required_count,
+                "covered_checks": covered_count,
+            },
             "changed_paths": paths,
             "patches": self.patches,
             "checks": checks,
         }
+
+
+def attach_candidate_proof(report: JSONDict, delivery: Delivery) -> None:
+    """Bind recorded verification to the exact candidate diff offered for handoff."""
+    proof = report.get("proof")
+    review = report.get("review")
+    if not isinstance(proof, dict) or not isinstance(review, dict):
+        return
+    files = review["files"]
+    if files:
+        observed = manifest_sha(delivery.snapshot())
+        if observed is None or observed != proof["snapshot_sha256"]:
+            proof["snapshot_sha256"] = None
+            proof["covered_checks"] = 0
+            if report["verification"] in {"passed", "failed"}:
+                report["verification"] = "unconfirmed" if observed is None else "stale"
+                proof.update(
+                    state=report["verification"],
+                    reason="check_evidence_incomplete"
+                    if observed is None
+                    else "candidate_snapshot_changed",
+                )
+        diff = "".join(
+            file["header"] + "".join(hunk["diff"] for hunk in file["hunks"]) for file in files
+        )
+        proof["patch_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
+        proof["patch_base"] = review["base"]

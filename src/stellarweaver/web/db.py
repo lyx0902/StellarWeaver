@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 
 from stellarweaver.domain import JSONDict
 from stellarweaver.web.identity import Access, Member
+from stellarweaver.web.thread_titles import conversation_title
 
 SERVER_LOCK = 1645207841
 WORKER_LOCK = 1645207842
@@ -402,6 +403,10 @@ class ThreadUnavailable(Exception):
     """The thread cannot accept this follow-up."""
 
 
+class ForkUnavailable(Exception):
+    """The selected run cannot be used to start a branch."""
+
+
 class InterruptedConfirmationRequired(Exception):
     """The previous run needs an explicit recovery choice."""
 
@@ -427,7 +432,12 @@ def submit(
     skills: list[JSONDict] | None = None,
     undo: JSONDict | None = None,
     context_window_tokens: int | None = None,
+    fork_from_run_id: str | None = None,
 ) -> tuple[JSONDict, bool]:
+    if fork_from_run_id is not None and (
+        not enqueue or not isolated or session_id is not None or review is not None or undo is not None
+    ):
+        raise ForkUnavailable()
     if member is not None:
         key = str(uuid5(UUID(member), key))
     params = {
@@ -446,6 +456,7 @@ def submit(
         "undo": json.dumps(undo) if undo is not None else None,
         "context_window_tokens": context_window_tokens,
         "member": member,
+        "fork": None,
     }
     with scoped(engine, tenant) as conn:
         if (
@@ -461,6 +472,7 @@ def submit(
             conn.execute(
                 text("""
             SELECT r.id,r.session_id,r.prompt,r.provider,r.mode,r.continuation,r.review,r.skills,r.undo,
+                r.fork->>'run_id' AS fork_from_run_id,
                 s.workspace_id,s.isolated,s.deleted_at,r.member_id::text AS member_id
             FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
             WHERE r.request_key=:key
@@ -485,6 +497,7 @@ def submit(
                     existing["skills"] if skills is not None else [],
                     existing["undo"],
                     existing["isolated"],
+                    existing["fork_from_run_id"],
                 )
                 != (
                     workspace,
@@ -496,6 +509,7 @@ def submit(
                     skills or [],
                     undo,
                     isolated,
+                    fork_from_run_id,
                 )
                 or (session_id is not None and str(existing["session_id"]) != session_id)
             ):
@@ -549,6 +563,23 @@ def submit(
                 raise ThreadUnavailable()
         if not allow_create:
             raise RunUnavailable()
+        if fork_from_run_id is not None:
+            # Deletion cannot remove the snapshot while the child run is active.
+            source_session = conn.execute(
+                text("""
+                    SELECT s.id::text FROM sw.sessions s JOIN sw.runs r
+                    ON (s.tenant_id,s.id)=(r.tenant_id,r.session_id)
+                    WHERE r.id=:source AND s.workspace_id=:workspace AND s.isolated
+                        AND s.deleted_at IS NULL AND r.status='completed'
+                        AND r.workspace_snapshot IS NOT NULL AND r.review IS NULL
+                        AND (CAST(:member AS uuid) IS NULL OR s.member_id=:member)
+                    FOR UPDATE OF s
+                """),
+                {**params, "source": fork_from_run_id},
+            ).scalar_one_or_none()
+            if source_session is None:
+                raise ForkUnavailable()
+            params["fork"] = json.dumps({"session_id": source_session, "run_id": fork_from_run_id})
         if review is not None:
             # Serialize verification submission with deletion of its source worktree.
             source = conn.execute(
@@ -616,10 +647,10 @@ def submit(
         conn.execute(
             text("""
             INSERT INTO sw.runs(tenant_id,id,session_id,request_key,prompt,provider,mode,continuation,
-                                review,member_id,skills,undo,context_window_tokens)
+                                review,member_id,skills,undo,context_window_tokens,fork)
             VALUES (:tenant,:id,:session,:key,:prompt,:provider,:mode,:continuation,
                     CAST(:review AS jsonb),:member,CAST(:skills AS jsonb),CAST(:undo AS jsonb),
-                    :context_window_tokens)
+                    :context_window_tokens,CAST(:fork AS jsonb))
         """),
             params,
         )
@@ -628,6 +659,8 @@ def submit(
                 text("INSERT INTO sw.run_jobs(tenant_id,run_id) VALUES (:tenant,:id)"), params
             )
         action = "undo.submit" if undo else "review.submit" if review else "run.submit"
+        if fork_from_run_id is not None:
+            action = "thread.fork"
         audit(conn, tenant, member, str(params["id"]), action)
         return {"run_id": params["id"], "session_id": params["session"]}, True
 
@@ -643,7 +676,10 @@ def snapshot(
                 r.cancel_requested,r.outcome,r.report IS NOT NULL AS has_report,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
                 s.workspace_id,s.isolated,s.next_seq AS through_seq,j.state AS job_state,
+                s.title AS thread_title,
                 r.continuation,r.review IS NOT NULL AS is_review,r.skills,(r.undo IS NOT NULL) AS is_undo,
+                r.workspace_snapshot IS NOT NULL AS has_workspace_snapshot,
+                r.fork->>'run_id' AS fork_from_run_id,
                 s.member_id::text AS member_id
             FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
             LEFT JOIN sw.run_jobs j ON (r.tenant_id,r.id)=(j.tenant_id,j.run_id)
@@ -660,6 +696,50 @@ def snapshot(
         if row["status"] == "interrupted":
             result["unconfirmed_operations"] = unconfirmed_operations(conn, run_id)
         return result
+
+
+def update_thread_title(
+    conn: Connection, *, tenant: str, session: str, run_id: str, fallback: str
+) -> str | None:
+    """Update the title from the completed run bound to this already scoped transaction."""
+    params = {"tenant": tenant, "session": session, "run": run_id}
+    row = conn.execute(
+        text("""
+            SELECT s.title,r.prompt FROM sw.sessions s JOIN sw.runs r
+            ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
+            WHERE s.tenant_id=:tenant AND s.id=:session AND r.id=:run AND s.deleted_at IS NULL
+                AND r.status='completed' AND r.review IS NULL AND r.undo IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM sw.operations o WHERE (o.tenant_id,o.run_id)=(r.tenant_id,r.id)
+                      AND (o.state IN ('planned','approved','started')
+                           OR (o.state='unknown' AND o.intent IS NOT NULL))
+                )
+            FOR UPDATE OF s
+        """),
+        params,
+    ).one_or_none()
+    if row is None:
+        return None
+    title = conversation_title(row.prompt)
+    if title is None:
+        if row.title is not None:
+            return None
+        prompts = conn.execute(
+            text("""
+                SELECT prompt FROM sw.runs WHERE tenant_id=:tenant AND session_id=:session
+                  AND id<>:run AND status='completed' AND review IS NULL AND undo IS NULL
+                ORDER BY created_at DESC,id DESC LIMIT 8
+            """),
+            params,
+        ).scalars()
+        title = next((name for prompt in prompts if (name := conversation_title(prompt))), fallback)
+    if title == row.title:
+        return None
+    conn.execute(
+        text("UPDATE sw.sessions SET title=:title WHERE tenant_id=:tenant AND id=:session"),
+        {**params, "title": title},
+    )
+    return title
 
 
 def unconfirmed_operations(conn: Connection, run_id: str) -> list[JSONDict]:
@@ -699,9 +779,12 @@ def claim(
                 text("""
             SELECT r.id AS run_id,r.session_id,r.prompt,r.provider,r.mode,
                 r.continuation,r.review,r.skills,r.undo,r.context_window_tokens,
+                r.fork,source.workspace_snapshot AS fork_snapshot,
                 s.workspace_id,s.isolated,r.member_id::text AS member_id
             FROM sw.run_jobs j JOIN sw.runs r ON (j.tenant_id,j.run_id)=(r.tenant_id,r.id)
             JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
+            LEFT JOIN sw.runs source ON source.tenant_id=r.tenant_id
+                AND source.id=CAST(r.fork->>'run_id' AS uuid)
             WHERE j.state='queued' AND r.status='active' AND NOT r.cancel_requested
             AND (NOT :distributed OR r.member_id IS NULL OR NOT EXISTS (
                 SELECT 1 FROM sw.run_jobs running JOIN sw.runs active
@@ -798,9 +881,9 @@ def recent_threads(engine: Engine, tenant: str, access: Access | None = None) ->
                 s.workspace_id::text AS workspace_id,latest.status,latest.is_review,
                 s.archived_at IS NOT NULL AS archived,
                 (s.member_id=CAST(:actor AS uuid)) IS TRUE AS can_delete,
-                (SELECT left(r.prompt,120) FROM sw.runs r
+                COALESCE(s.title, (SELECT left(r.prompt,120) FROM sw.runs r
                  WHERE (r.tenant_id,r.session_id)=(latest.tenant_id,latest.session_id)
-                 ORDER BY r.created_at,r.id LIMIT 1) AS title,
+                 ORDER BY r.created_at,r.id LIMIT 1)) AS title,
                 latest.status='active' AND EXISTS (
                     SELECT 1 FROM sw.approvals a WHERE (a.tenant_id,a.run_id)=(latest.tenant_id,latest.id)
                       AND a.state='pending'
@@ -864,7 +947,7 @@ def delete_thread(engine: Engine, tenant: str, session: str, access: Access, act
             text("""
                 SELECT EXISTS (
                     SELECT 1 FROM sw.runs WHERE status='active'
-                    AND (session_id=:session OR review->>'session_id'=:source)
+                    AND (session_id=:session OR review->>'session_id'=:source OR fork->>'session_id'=:source)
                 )
             """),
             {"session": session, "source": session},
@@ -881,7 +964,7 @@ def delete_thread(engine: Engine, tenant: str, session: str, access: Access, act
             return False
         conn.execute(
             text("""
-                UPDATE sw.sessions SET deleted_at=now(), purge_after=now() WHERE id=:session
+                UPDATE sw.sessions SET deleted_at=now(), purge_after=now(), title=NULL WHERE id=:session
             """),
             {"session": session},
         )

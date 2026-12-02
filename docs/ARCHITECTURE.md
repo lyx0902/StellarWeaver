@@ -481,4 +481,4 @@ CLI `resume` 打开原 SQLite 会话并协调未闭合操作。Web worker 重启
 
 ### 实验记录发布链路
 
-维护者将报表放入配置的只读目录。FastAPI 通过 `PublishedExperiments` 读取历史单题轨迹、SWE-bench 批量结果及固定安全夹具。读取时核对记录形状、计算文件摘要和批量分母，并对常见凭据字段及推理明细做脱敏。React 通过实验 API 展示题号、候选与独立评分、失败分类、Token 来源、耗时和配对排除原因，也可下载脱敏 JSON。实验 API 提供读取与比较，日常任务及会话事件由 PostgreSQL Journal 记录。 [报告读取](../src/stellarweaver/web/experiment_records.py) · [实验看板](../frontend/src/experiment.tsx) · [当前评测进度](HARNESS_ACCEPTANCE.md#当前实现进度核对)
+维护者将报表放入配置的只读目录。FastAPI 通过 `PublishedExperiments` 读取 Terminal-Bench 4.1、SWE-bench Lite、固定安全夹具和历史单题。Terminal-Bench 由 Web 发布器复用 Harbor 的只读汇总并投影成紧凑报告，保留计划分母、逐题 Verifier、用量来源、审校结果和可比性指纹。React 将实验记录作为工作台主内容页，展示分母、题目明细及逐题对照。日常任务及会话事件由 PostgreSQL Journal 记录。 [Terminal-Bench 发布](../src/stellarweaver/web/terminal_experiments.py) · [报告读取](../src/stellarweaver/web/experiment_records.py) · [实验看板](../frontend/src/experiment.tsx)

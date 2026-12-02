@@ -20,6 +20,8 @@ RUN pip install --no-cache-dir uv==0.9.7 \
     && uv sync --locked --extra web --no-dev --no-install-project
 
 FROM python-runtime AS workbench
+ARG SW_WEB_BUILD_REVISION
+ENV SW_WEB_BUILD_REVISION=${SW_WEB_BUILD_REVISION}
 COPY src ./src
 RUN uv sync --locked --extra web --no-dev --no-editable
 COPY --from=frontend /build/dist /app/static

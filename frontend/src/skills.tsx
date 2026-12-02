@@ -108,12 +108,11 @@ export function ComposerSkills({ token, workspace, picks, onPick, onLibrary }: {
   </div>
 }
 
-export function SkillsPanel({ token, workspace, picks, onPick, onTrustChange, onClose }: {
-  token: string; workspace?: string; picks: SkillSelection[]
+export function SkillsPage({ token, workspace, workspaceLabel, waitingForWorkspace, picks, onPick, onTrustChange, onOpenNavigation, onReturn }: {
+  token: string; workspace?: string; workspaceLabel?: string; waitingForWorkspace: boolean; picks: SkillSelection[]
   onPick?: (skill: SkillSelection) => void; onTrustChange: (enabled: boolean) => void
-  onClose: () => void
+  onOpenNavigation: () => void; onReturn: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
@@ -123,22 +122,23 @@ export function SkillsPanel({ token, workspace, picks, onPick, onTrustChange, on
   const [detailError, setDetailError] = useState('')
   const [loading, setLoading] = useState(true)
   const [savingTrust, setSavingTrust] = useState(false)
+  const body = useRef<HTMLDivElement>(null)
   const scope = workspace ? 'workspace_id=' + encodeURIComponent(workspace) : ''
 
-  useEffect(() => { dialog.current?.showModal() }, [])
   useEffect(() => {
+    if (waitingForWorkspace) return
     const abort = new AbortController()
     setLoading(true)
     setCatalogError('')
     void api<Catalog>(token, 'skills?refresh=true' + (scope ? '&' + scope : ''), { signal: abort.signal }).then(data => {
       if (abort.signal.aborted) return
       setCatalog(data)
-      setSelected(prior => data.skills.some(skill => skill.id === prior) ? prior : '')
+      setSelected(prior => data.skills.some(skill => skill.id === prior) ? prior : data.skills[0]?.id ?? '')
     }).catch(err => {
       if (!abort.signal.aborted) setCatalogError(err instanceof Error ? err.message : String(err))
     }).finally(() => { if (!abort.signal.aborted) setLoading(false) })
     return () => abort.abort()
-  }, [token, version, scope])
+  }, [token, version, scope, waitingForWorkspace])
 
   useEffect(() => {
     if (!selected || loading) return
@@ -154,6 +154,7 @@ export function SkillsPanel({ token, workspace, picks, onPick, onTrustChange, on
   }, [token, selected, loading, scope])
 
   async function trust(enabled: boolean) {
+    if (!workspace || savingTrust) return
     setSavingTrust(true)
     setCatalogError('')
     try {
@@ -171,51 +172,70 @@ export function SkillsPanel({ token, workspace, picks, onPick, onTrustChange, on
 
   const visible = matchingSkills(catalog, query)
   const current = detail?.id === selected ? detail : null
-  return <dialog className="admin-panel skills-panel" aria-label="Skills 库" ref={dialog} onCancel={onClose}>
-    <header><h2>Skills 库</h2><div className="panel-actions">
-      <button type="button" onClick={() => setVersion(value => value + 1)} disabled={loading}>刷新目录</button>
-      <button type="button" onClick={onClose}>关闭</button>
-    </div></header>
-    {catalogError && <p className="notice" role="alert">{catalogError}</p>}
-    {catalog?.can_manage_project && <label className="inline-label">
-      <input type="checkbox" checked={Boolean(catalog.project_trusted)} disabled={savingTrust || loading}
-        onChange={event => void trust(event.target.checked)} />
-      信任此工作区的 .stellarweaver/skills
-    </label>}
-    <label className="skills-search">搜索 Skills<input type="search" value={query}
-      placeholder="名称、描述或来源" onChange={event => setQuery(event.target.value)} /></label>
-    {loading && !catalog ? <p className="muted">正在扫描本机技能目录…</p> : catalog && <>
-      <p className="muted">{catalog.sources.length ? `${visible.length} / ${catalog.skills.length} 个技能 · ${catalog.sources.join('、')}` : '当前工作台未配置本机技能目录。'}</p>
-      <div className="skills-content">
+  return <section className="skills-page" aria-labelledby="skills-heading">
+    <header className="topbar">
+      <button className="icon-btn nav-toggle" type="button" aria-label="打开线程导航" onClick={onOpenNavigation}>☰</button>
+      <div className="thread-heading"><h1 id="skills-heading">Skills 库</h1>
+        {workspaceLabel && <div className="thread-meta"><span>{workspaceLabel}</span></div>}
+      </div>
+      <div className="actions">
+        <button type="button" onClick={() => setVersion(value => value + 1)} disabled={loading || savingTrust}>刷新目录</button>
+        <button type="button" onClick={onReturn}>返回会话</button>
+      </div>
+    </header>
+    <div className="skills-body" ref={body}><div className="skills-content">
+      <aside className="skills-index" aria-label="技能目录">
+        <label className="skills-search">搜索 Skills<input type="search" value={query}
+          placeholder="名称、描述或来源" onChange={event => setQuery(event.target.value)} /></label>
+        {catalog?.can_manage_project && <label className="inline-label skills-trust">
+          <input type="checkbox" checked={Boolean(catalog.project_trusted)} disabled={savingTrust || loading}
+            onChange={event => void trust(event.target.checked)} />
+          信任此工作区的 .stellarweaver/skills
+        </label>}
+        {catalogError && <p className="notice" role="alert">{catalogError}</p>}
+        {loading && !catalog && <p className="muted" role="status">
+          {waitingForWorkspace ? '正在读取会话工作区…' : '正在扫描本机技能目录…'}
+        </p>}
+        {catalog && <p className="muted skills-count">{catalog.sources.length
+          ? `${visible.length} / ${catalog.skills.length} 个技能 · ${catalog.sources.join('、')}`
+          : '当前工作台未配置本机技能目录。'}</p>}
         <ul className="skills-items" aria-label="技能列表">
           {visible.map(skill => <li key={skill.id}>
-            <button type="button" aria-pressed={selected === skill.id} onClick={() => setSelected(skill.id)}>
+            <button type="button" aria-pressed={selected === skill.id} onClick={() => {
+              setSelected(skill.id)
+              body.current?.scrollTo({ top: 0 })
+            }}>
               <strong>{skill.name}</strong><small>{skill.source}</small>
             </button>
           </li>)}
-          {!visible.length && catalog.sources.length > 0 && <li className="muted">没有匹配的技能。</li>}
+          {!visible.length && Boolean(catalog?.sources.length) && <li className="muted">没有匹配的技能。</li>}
         </ul>
-        <section className="skill-detail" aria-label="技能详情">
-          {current ? <>
-            <h3>{current.name}</h3><p>{current.description}</p>
-            <small className="muted">{current.source} · {current.path}</small>
+        {Boolean(catalog?.errors.length) && <details className="skills-errors">
+          <summary>扫描提示（{catalog?.errors.length}）</summary>
+          <ul>{catalog?.errors.map(item => <li key={`${item.source}/${item.path}/${item.code}`}>
+            {item.source} · {item.path} <code>{item.code}</code></li>)}</ul>
+        </details>}
+      </aside>
+      <section className="skill-detail" aria-label="技能详情">
+        {current && !loading ? <>
+          <div className="skill-detail-heading">
+            <div><small className="muted">{current.source}</small><h2>{current.name}</h2></div>
             {onPick && <button type="button"
+              aria-pressed={picks.some(item => item.id === current.id && item.sha256 === current.sha256)}
               disabled={picks.length >= 3 && !picks.some(item => item.id === current.id)}
               onClick={() => onPick(current)}>
               {picks.some(item => item.id === current.id && item.sha256 === current.sha256)
                 ? '从此会话移除' : '为此会话指定'}
             </button>}
-            {current.shadowed_paths.length > 0 && <p className="muted">同名文件 {current.shadowed_paths.join('、')}</p>}
-            <pre>{current.content}</pre>
-          </> : detailError && selected ? <p className="notice" role="alert">{detailError}</p>
-            : <p className="muted">{selected ? '正在读取技能正文…' : '选择技能以查看正文。'}</p>}
-        </section>
-      </div>
-      {catalog.errors.length > 0 && <details className="skills-errors">
-        <summary>扫描提示（{catalog.errors.length}）</summary>
-        <ul>{catalog.errors.map(item => <li key={`${item.source}/${item.path}/${item.code}`}>
-          {item.source} · {item.path} <code>{item.code}</code></li>)}</ul>
-      </details>}
-    </>}
-  </dialog>
+          </div>
+          {current.description && <p>{current.description}</p>}
+          <p className="muted"><code>{current.path}</code></p>
+          {current.shadowed_paths.length > 0 && <p className="muted">同名文件 {current.shadowed_paths.join('、')}</p>}
+          <pre>{current.content}</pre>
+        </> : detailError && selected && !loading ? <p className="notice" role="alert">{detailError}</p>
+          : selected ? <p className="muted" role="status">正在读取技能正文…</p>
+            : <p className="muted">{catalog?.skills.length ? '选择技能以查看正文。' : '暂无可显示的技能正文。'}</p>}
+      </section>
+    </div></div>
+  </section>
 }

@@ -1,7 +1,13 @@
 import json
+import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
+from stellarweaver.evals import terminal_bench
 from stellarweaver.web.experiment_records import PublishedExperiments
+from stellarweaver.web.terminal_experiments import build_publication
 
 
 def saved_report(resolved: bool) -> dict:
@@ -91,3 +97,170 @@ def test_published_pairing_keeps_frozen_controls_and_recomputes_totals(tmp_path:
     difference = library.comparison("before", "after", frozenset())
     assert difference["paired_graded"] == 0
     assert difference["control_differences"] == ["limits"]
+    with pytest.raises(ValueError, match="Choose two batch reports"):
+        library.comparison("before", "legacy", frozenset())
+
+
+def test_catalog_sorts_by_run_then_file_time_before_applying_limit(tmp_path: Path) -> None:
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    origin = datetime(2026, 11, 1, tzinfo=UTC)
+
+    def write(path: Path, payload: dict, modified: datetime) -> None:
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        os.utime(path, (modified.timestamp(), modified.timestamp()))
+
+    for index in range(25):
+        write(folder / f"report-{index:02}.json", saved_report(True), origin + timedelta(days=index))
+    write(tmp_path / "report.json", {
+        "schema_version": 1, "instance_id": "fixture", "session": {"created_at": "2026-11-25T20:30:00+08:00"},
+    }, origin)
+
+    reports = PublishedExperiments(tmp_path / "report.json").list()["reports"]
+    assert len(reports) == 24
+    assert [entry["id"] for entry in reports] == ["legacy", *(f"report-{i:02}" for i in range(24, 1, -1))]
+    assert reports[0]["timestamp"] == "2026-11-25T12:30:00+00:00"
+    assert reports[0]["timestamp_source"] == "run"
+    assert reports[1]["timestamp"] == "2026-11-25T00:00:00+00:00"
+    assert reports[1]["timestamp_source"] == "file"
+
+
+@pytest.fixture
+def full_dev_archive(tmp_path: Path) -> Path:
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    origin = datetime(2026, 11, 25, tzinfo=UTC)
+    for index, (repo, count, resolved, errors) in enumerate([
+        ("marshmallow", 2, 2, 0), ("pydicom", 5, 2, 0), ("astroid", 5, 3, 0),
+        ("pvlib", 5, 0, 3), ("sqlfluff", 5, 2, 0), ("pyvista", 1, 0, 1),
+    ]):
+        batch = saved_report(True)
+        batch["manifest"]["frozen_config_sha256"] = str(index) * 64
+        tasks = []
+        for number in range(count):
+            task = saved_report(number < resolved)["tasks"][0]
+            task["instance_id"] = f"fixture__{repo}-{number + 1}"
+            if number >= count - errors:
+                task["scores"][0].update(evaluation_status="evaluation_error", resolved=None)
+            tasks.append(task)
+        batch["tasks"] = tasks
+        batch["manifest"]["instance_ids"] = [task["instance_id"] for task in tasks]
+        path = folder / f"dev-full-{repo}.json"
+        path.write_text(json.dumps(batch), encoding="utf-8")
+        timestamp = (origin + timedelta(minutes=index)).timestamp()
+        os.utime(path, (timestamp, timestamp))
+    unrelated = folder / "dev-full-new-campaign.json"
+    unrelated.write_text(json.dumps(saved_report(True)), encoding="utf-8")
+    later = (origin + timedelta(days=1)).timestamp()
+    os.utime(unrelated, (later, later))
+    return folder
+
+
+def test_full_dev_archive_is_one_record_with_original_batch_evidence(full_dev_archive: Path) -> None:
+    library = PublishedExperiments(full_dev_archive.parent / "report.json")
+    group_id = "swebench-dev-full"
+    catalog = library.list()
+    assert [entry["id"] for entry in catalog["reports"]] == ["dev-full-new-campaign", group_id]
+    assert catalog["unavailable"] == []
+    detail = library.detail(group_id)
+    assert catalog["reports"][1] == {
+        "id": group_id, "kind": "swebench_group", "title": "SWE Bench Lite全量试验",
+        "sha256": detail["sha256"], "split": "dev", "planned": 23,
+        "timestamp": "2026-11-25T00:05:00+00:00", "timestamp_source": "file",
+    }
+    report = detail["report"]
+    assert report["aggregate"]["by_evaluation_status"] == {"resolved": 9, "unresolved": 10, "evaluation_error": 4}
+    assert report["aggregate"]["by_candidate_status"] == {"valid_patch": 23}
+    assert report["aggregate"]["resolved_rate"] == pytest.approx(9 / 23)
+    assert len(report["batches"]) == 6
+    original = library.detail("dev-full-pydicom")
+    batch = next(batch for batch in report["batches"] if batch["id"] == original["id"])
+    assert batch["sha256"] == original["sha256"]
+    assert batch["report"] == original["report"]
+    with pytest.raises(ValueError, match="Choose two batch reports"):
+        library.comparison("dev-full-pydicom", group_id, frozenset())
+
+
+def test_full_dev_archive_leaves_batches_visible_if_instances_overlap(full_dev_archive: Path) -> None:
+    library = PublishedExperiments(full_dev_archive.parent / "report.json")
+    path = full_dev_archive / "dev-full-pyvista.json"
+    batch = json.loads(path.read_text(encoding="utf-8"))
+    batch["tasks"][0]["instance_id"] = batch["manifest"]["instance_ids"][0] = "fixture__astroid-1"
+    path.write_text(json.dumps(batch), encoding="utf-8")
+    assert len(library.list()["reports"]) == 7
+    with pytest.raises(ValueError, match="23 distinct cases"):
+        library.detail("swebench-dev-full")
+
+
+def test_terminal_publication_projects_existing_receipts_and_pairs_verified_trials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 64
+    case = "terminal-bench/fixture"
+    missing = "terminal-bench/missing"
+    rows = [
+        {
+            "task_name": case, "task_digest": f"sha256:{sha}", "task_checksum": sha,
+            "planned_index": 0, "planned": True, "lock_status": "valid", "receipt_status": "present",
+            "harbor_result_present": True, "agent_report_present": True, "verdict": "failed",
+            "reward": 0.0, "reward_valid": True, "harbor_version": "0.25.0", "code_sha": sha[:40],
+            "planned_agent": "StellarWeaver", "planned_model": "fixture/model", "tools_sha256": sha,
+            "config_sha256": sha, "reported_input_tokens": 25, "estimated_input_tokens": 8,
+            "usage_accounting_version": 2, "usage_accounting_source": "events",
+            "outcome": {"run_status": "completed", "duration_ms": 500, "state_path": "private-path"},
+            "tools_invoked": [{"stdout": "private-log", "reasoning_content": "private-reasoning"}],
+        },
+        {
+            "task_name": missing, "task_digest": f"sha256:{sha}", "planned_index": 1,
+            "planned": True, "lock_status": "valid", "receipt_status": "missing_receipt",
+            "harbor_result_present": False, "agent_report_present": False, "verdict": "unscored",
+            "reward_valid": False,
+        },
+    ]
+    lock = {"created_at": "2026-11-28T05:01:00Z", "trials": [
+        {"task": {"name": task}, "agent": {"name": "StellarWeaver", "api_key": "private-token"},
+         "environment": {"type": "docker"}, "verifier": {"disable": False}}
+        for task in (case, missing)
+    ]}
+    (tmp_path / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _path: rows)
+    folder = tmp_path / "reports"
+    folder.mkdir()
+
+    def publish(name: str) -> None:
+        item = build_publication(tmp_path)
+        serialized = item.model_dump_json()
+        assert "private-" not in serialized
+        (folder / f"{name}.json").write_text(serialized, encoding="utf-8")
+
+    publish("before")
+    rows[0].update(verdict="passed", reward=1.0, config_sha256="b" * 64)
+    publish("after")
+    library = PublishedExperiments(tmp_path / "report.json")
+    entries = library.list()["reports"]
+    assert {entry["planned"] for entry in entries} == {2}
+    assert {entry["timestamp"] for entry in entries} == {"2026-11-28T05:01:00+00:00"}
+    assert {entry["timestamp_source"] for entry in entries} == {"run"}
+    summary = library.detail("after")["report"]["summary"]
+    assert summary["resolved_rate"] == 0.5
+    assert summary["batch_complete"] is False
+    assert summary["missing_receipt"] == 1
+
+    strict = library.comparison("before", "after", frozenset())
+    assert strict["control_differences"] == ["config_sha256"]
+    assert strict["paired_graded"] == 0
+    varied = library.comparison("before", "after", frozenset({"config_sha256"}))
+    assert varied["paired_graded"] == varied["pairs"]["right_only_resolved"] == 1
+    assert varied["excluded"] == {missing: "missing_or_unusable_official_receipt"}
+
+    lock["trials"][0]["verifier"]["disable"] = True
+    (tmp_path / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    publish("verifier-changed")
+    assert library.comparison("after", "verifier-changed", frozenset())["control_differences"] == ["execution_sha256"]
+    with pytest.raises(ValueError, match="Unsupported Terminal-Bench comparison"):
+        library.comparison("after", "verifier-changed", frozenset({"execution_sha256"}))
+
+    invalid = json.loads((folder / "after.json").read_bytes())
+    invalid["summary"]["tasks"] = 999
+    (folder / "invalid.json").write_text(json.dumps(invalid), encoding="utf-8")
+    assert library.list()["unavailable"] == ["invalid"]

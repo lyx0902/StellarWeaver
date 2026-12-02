@@ -17,6 +17,7 @@ from stellarweaver.tools.commands import _wait_cleanup
 from stellarweaver.tools.development import DevelopmentArgs, SnippetArgs, decode_development
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web.isolation import Isolation, _archive, snapshot_paths
+from stellarweaver.web.output_archive import store_executor_output
 from stellarweaver.web.snapshots import SnapshotState, Transfer, pack_transfer
 
 
@@ -119,6 +120,7 @@ class RemoteRunner:
                         response = await upload(transfer)
                     response.raise_for_status()
                     result: JSONDict = response.json()
+                    await asyncio.to_thread(store_executor_output, result, artifacts_dir)
                     if transfer is not None:
                         self.snapshots.previous = (
                             transfer

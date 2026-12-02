@@ -1,6 +1,25 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Delivery, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
 import { eventLabel, eventStatus } from './conversation'
+import { RunReceipt } from './runReceipt'
+
+const candidateEvidence: Record<string, string> = {
+  candidate_verified: '当前候选快照已通过验证。',
+  candidate_failed_check: '当前候选快照有未通过的检查。',
+  no_check_run: '本轮尚未验证当前候选。',
+  candidate_snapshot_changed: '原验证对应不同快照，当前候选需要复验。',
+  check_evidence_incomplete: '记录不足以确认当前候选的验证结果。',
+  required_checks_missing: '当前候选还有配置的检查未运行。',
+  supplemental_only: '本轮仅有局部检查，尚未复验完整候选。',
+  check_cancelled: '验证已取消。', check_timed_out: '验证超时。',
+  run_cancelled: '本轮已取消，验证结果需要重新确认。',
+  run_not_completed: '本轮未完成，验证结果需要重新确认。',
+}
+const legacyProof: Record<string, string> = {
+  passed: 'candidate_verified', failed: 'candidate_failed_check', not_run: 'no_check_run',
+  stale: 'candidate_snapshot_changed', unconfirmed: 'check_evidence_incomplete',
+  cancelled: 'check_cancelled', timed_out: 'check_timed_out',
+}
 
 export type InspectorTab = 'changes' | 'checks' | 'logs'
 const tabs: { id: InspectorTab; label: string }[] = [
@@ -74,7 +93,7 @@ function PreflightResult({ result, targetLabel, onDownload }: {
 }
 
 export function Inspector({ active, onSelect, onClose, delivery, events, canApply, canFeedback, isReview,
-  targetLabel, onReview, onFeedback, onPreflight, exportRun, undoTarget, onUndo }: {
+  targetLabel, onReview, onFeedback, onPreflight, exportRun, renderArchive, undoTarget, onUndo }: {
   active: InspectorTab; onSelect: (tab: InspectorTab) => void; onClose: () => void
   delivery: Delivery | null; events: RunEvent[]; canApply: boolean; canFeedback: boolean
   isReview: boolean; targetLabel?: string
@@ -82,6 +101,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
   onFeedback: (feedback: ReviewFeedback) => Promise<void>
   onPreflight: (hunks: string[]) => Promise<PatchPreflight>
   exportRun?: (format: 'json' | 'html') => Promise<void>
+  renderArchive?: (event: RunEvent) => ReactNode
   undoTarget: UndoTarget | null; onUndo: (target: UndoTarget) => Promise<void>
 }) {
   const [selection, setSelection] = useState<string[] | null>(null)
@@ -96,6 +116,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
   const reviewed = isReview && delivery?.verification === 'passed'
   const selected = selection ?? (reviewed ? all : [])
   const selectionKey = JSON.stringify(selected)
+  const proof = delivery?.proof
 
   async function act(action: () => Promise<void>) {
     setBusy(true)
@@ -186,6 +207,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
       </section>}
       {active === 'logs' ? <>
         <h2>运行日志</h2>
+        <RunReceipt events={events} />
         {exportRun && <div className="actions">
           <button type="button" disabled={busy} onClick={() => void act(() => exportRun('html'))}>下载离线回放</button>
           <button type="button" disabled={busy} onClick={() => void act(() => exportRun('json'))}>导出运行 JSON</button>
@@ -207,6 +229,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
               {typeof event.payload.exit_code === 'number' && <span>退出码 {event.payload.exit_code}</span>}
               {event.payload.argv && <pre>{JSON.stringify(event.payload.argv)}</pre>}
               {event.payload.content && <pre>{event.payload.content}</pre>}
+              {renderArchive?.(event)}
             </li>)}
         </ol>
       </> : !delivery ? <p className="muted">本轮尚无交付报告。</p> : <section aria-label="交付报告">
@@ -217,19 +240,38 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
             JSON.stringify(delivery, null, 2), 'stellarweaver-' + delivery.run_id + '.json', 'application/json',
           )}>下载 JSON 报告</button>
         </div>
+        <div className="candidate-proof" aria-label="当前候选的验证证据">
+          <p>{candidateEvidence[proof?.reason ?? legacyProof[delivery.verification]]
+            ?? '当前候选的验证结果需要确认。'}</p>
+          {(proof?.snapshot_sha256 || proof?.patch_sha256 || Boolean(proof?.required_checks)) && <p><small>
+            {proof?.snapshot_sha256 && <>候选快照 <code title={proof.snapshot_sha256}>{proof.snapshot_sha256.slice(0, 12)}</code>{' '}</>}
+            {proof?.patch_sha256 && <>补丁 <code title={proof.patch_sha256}>{proof.patch_sha256.slice(0, 12)}</code>{' '}</>}
+            {proof && proof.required_checks > 0 && <>配置检查 {proof.covered_checks}/{proof.required_checks} 通过</>}
+          </small></p>}
+        </div>
         {active === 'checks' ? <>
           {canApply && reviewed && all.length > 0 && <button type="button" onClick={() => onSelect('changes')}>预检并交接到 IDE</button>}
+          {canApply && !isReview && all.length > 0 && <button type="button" className="primary" disabled={busy}
+            onClick={() => void act(() => onReview(all))}>在独立工作区复验完整补丁</button>}
           {!delivery.checks.length && <p className="muted">本轮没有运行验证命令。</p>}
-          {delivery.checks.map(check => <details className="check" key={check.operation_id}>
-            <summary>{check.tool && check.tool !== 'run_command' && check.tool + ' · '}退出码 {check.exit_code ?? '无'} · {check.state}
-              {check.state === 'stale' && '（原始结果 ' + check.observed + '）'}</summary>
-            <pre>{check.diagnostic ? check.diagnostic.framework + ' ' + check.diagnostic.target : JSON.stringify(check.argv)}{'\n'}cwd: {check.cwd}{'\n'}{check.stdout}{check.stderr}</pre>
-          </details>)}
+          {delivery.checks.map(check => {
+            const logged = events.find(event => event.payload.operation_id === check.operation_id && event.payload.archive_streams?.length)
+            return <details className="check" key={check.operation_id}>
+              <summary>{check.tool && check.tool !== 'run_command' && check.tool + ' · '}退出码 {check.exit_code ?? '无'} · {check.state}
+                {check.state === 'stale' && '（原始结果 ' + check.observed + '）'}</summary>
+              {check.input_sha256 && <p className="muted">测试快照 <code title={check.input_sha256}>{check.input_sha256.slice(0, 12)}</code></p>}
+              <pre>{check.diagnostic ? check.diagnostic.framework + ' ' + check.diagnostic.target : JSON.stringify(check.argv)}{'\n'}cwd: {check.cwd}{'\n'}{check.stdout}{check.stderr}</pre>
+              {logged && renderArchive?.(logged)}
+            </details>
+          })}
         </> : <>
           {!delivery.baseline_comparable && <p className="muted">工作区快照不完整，无法列出全部变更。</p>}
           {delivery.review_error && <p>无法生成候选补丁 <code>{delivery.review_error}</code></p>}
           {!all.length && delivery.patches.map(patch => <details className="diff-file" key={patch.operation_id}>
-            <summary>{patch.path}</summary><Diff patch={patch.diff} />
+            <summary>{patch.path}</summary>
+            {patch.files?.length ? <ul>{patch.files.map(file => <li key={file.path}>
+              <code>{file.path}</code> · {({ create: '新建', modify: '修改', delete: '删除' } as Record<string, string>)[file.action]}</li>)}</ul> : null}
+            <Diff patch={patch.diff} />
           </details>)}
           {!all.length && !delivery.patches.length && <p className="muted">本轮没有可审阅的改动。</p>}
           {all.length > 0 && <section aria-label="补丁审阅">

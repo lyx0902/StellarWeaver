@@ -15,6 +15,8 @@ export type Thread = {
   needs_approval: boolean; is_review: boolean; archived?: boolean; can_delete?: boolean
 }
 export type Mode = 'read-only' | 'repair' | 'auto'
+export type Continuation = 'history' | 'fresh' | 'reset'
+export type OutputStream = 'stdout' | 'stderr'
 export type Approval = {
   id: string; expires_at: string; tool: string; path?: string; diff?: string
   argv?: string[]; cwd?: string; timeout_seconds?: number
@@ -28,13 +30,17 @@ export type ApprovalDecision = 'approve' | 'approve-session' | 'deny'
 export type Delivery = {
   run_id: string; verification: string; scope: string
   baseline_comparable: boolean; changed_paths: string[]
-  patches: { operation_id: string; path: string; diff: string }[]
+  proof?: {
+    state: string; reason: string; snapshot_sha256: string | null; patch_sha256?: string
+    required_checks: number; covered_checks: number
+  }
+  patches: { operation_id: string; path: string; diff: string; files?: { path: string; action: string }[] }[]
   review?: { base: string; files: { path: string; header: string; hunks: { id: string; diff: string }[] }[] }
   review_error?: string
   checks: {
     operation_id: string; state: string; observed: string; exit_code: number | null
     tool?: string; diagnostic?: { action: string; target: string; framework: string } | null
-    argv: string[]; cwd: string; stdout: string; stderr: string
+    argv: string[] | null; cwd: string; stdout: string; stderr: string; input_sha256?: string | null
   }[]
 }
 export type PatchPreflight = {
@@ -48,11 +54,14 @@ export type SkillSelection = { id: string; name: string; source: string; sha256:
 export type UndoTarget = { operation_id: string; path: string; paths?: string[]; tool_name: string }
 export type Run = {
   run_id: string; session_id: string; status: string; prompt: string; provider?: string
+  thread_title?: string | null
   context_window_tokens?: number | null
   mode?: Mode; cancel_requested?: boolean; pending_approval?: Approval | null; through_seq?: number
   job_state?: 'queued' | 'running' | 'done' | null
   has_report?: boolean
   can_continue?: boolean
+  can_fork?: boolean
+  fork_from_run_id?: string | null
   workspace_id?: string
   isolated?: boolean
   is_review?: boolean
@@ -71,11 +80,12 @@ export type Run = {
 export type RunEvent = {
   seq: number; session_id: string; run_id: string; type: string; schema_version: number
   payload: Partial<Approval> & {
-    content?: string; status?: string; tool_name?: string; code?: string
+    content?: string; title?: string; status?: string; tool_name?: string; code?: string
     operation_id?: string; exploration_id?: string; exploration_phase?: string; event?: string
     goal?: string; paths?: string[]
     completion_status?: 'completed' | 'partial' | 'cancelled'; stop_reason?: string
     staged_patch?: string
+    archive_streams?: OutputStream[]
     skill_name?: string; skill_source?: string
     files?: number; checks?: number; skills?: number
     strategy?: string; before_tokens_estimated?: number; after_tokens_estimated?: number; input_budget?: number

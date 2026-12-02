@@ -5,6 +5,8 @@
 > **Web 工作台合同报告**：`.validation/workbench-experiment/reports/dev-full-{marshmallow,pydicom,astroid,pvlib,sqlfluff,pyvista}.json`  
 > **数据口径说明**：本文所有指标、实例 ID、报错堆栈与轨迹细节均严格提取自本次 6 批次实跑产物（`manifest.json`、`run-settings.json`、`agent-report.json`、`session.sqlite3`、`candidate.patch`、`scorer.json`、`test_output.txt`）及工作区源码。
 
+Web 工作台的实验记录将这 6 份报告合并为「SWE Bench Lite全量试验」，统一展示 `dev` 23 题的结果与官方原始通过率 **9/23（39.1%）**，并保留各批次冻结配置和逐题证据。下文的 **9/15（60.0%）** 使用额外的环境故障归因。
+
 ---
 
 ## 1. 实验配置与总览（Executive Summary）

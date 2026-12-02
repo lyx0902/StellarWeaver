@@ -7,6 +7,8 @@ x-workbench: &workbench
     context: ..
     dockerfile: deploy/Dockerfile
     target: workbench
+    args:
+      SW_WEB_BUILD_REVISION: ${SW_WEB_BUILD_REVISION:-}
 
 x-runtime: &runtime
   SW_WEB_DB_HOST: db
@@ -47,6 +49,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - workbench_state:/state:ro
     ports:
       - "127.0.0.1:${SW_WORKBENCH_PORT:-8787}:8765"
     depends_on:

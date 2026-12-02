@@ -15,6 +15,7 @@ from stellarweaver.domain import JSONDict
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db, local_accounts
 from stellarweaver.web.execution import execute
+from stellarweaver.web.history import restore_workspace
 from stellarweaver.web.isolation import DockerRunner, Isolation, saved_worktree, task_worktree
 from stellarweaver.web.journal import PgJournal
 from stellarweaver.web.remote_runner import RemoteRunner
@@ -152,13 +153,20 @@ def _execute_claimed(
         and setup_error is None
     ):
         try:
-            if job["review"] is not None:
-                root = saved_worktree(state_dir, tenant, job["review"]["session_id"])
-            root = (
-                saved_worktree(state_dir, tenant, job["session_id"])
-                if job["continuation"] is not None
-                else task_worktree(state_dir, tenant, job["session_id"], root)
-            )
+            fork = job.get("fork")
+            if fork is not None:
+                snapshot = job.get("fork_snapshot")
+                if not isinstance(snapshot, dict):
+                    raise ToolError("FORK_SNAPSHOT_UNAVAILABLE", "The round snapshot is unavailable.")
+                root = restore_workspace(
+                    state_dir, tenant, job["session_id"], fork["session_id"], fork["run_id"], snapshot
+                )
+            elif job["continuation"] is not None:
+                root = saved_worktree(state_dir, tenant, job["session_id"])
+            else:
+                if job["review"] is not None:
+                    root = saved_worktree(state_dir, tenant, job["review"]["session_id"])
+                root = task_worktree(state_dir, tenant, job["session_id"], root)
         except ToolError as exc:
             setup_error = exc.code
         except (OSError, ValueError):
@@ -176,6 +184,7 @@ def _execute_claimed(
         member_id=job["member_id"],
         metered=provider == "deepseek",
         chat=chat,
+        snapshot_enabled=configured and not chat and job["isolated"] and job["review"] is None,
     )
     journal.append_event("run.claimed", {})
     if not configured or setup_error is not None:

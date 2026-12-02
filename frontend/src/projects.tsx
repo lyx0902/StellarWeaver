@@ -182,7 +182,7 @@ export function WorkspaceGroup({ item, threads, selectedSession, runId, selected
     const selected = thread.session_id === selectedSession || thread.run_id === runId
     const label = thread.is_review ? '补丁验证' : thread.title.split('\n')[0]
     const status = (selected && waiting) || thread.needs_approval ? '待审批' : runLabel(thread.status)
-    return <div key={thread.session_id} className="thread-item">
+    return <div key={thread.session_id} className="thread-item" data-testid={'thread-' + thread.session_id}>
       <button className="thread-row" type="button" title={label + ' · ' + status}
         aria-current={selected ? 'page' : undefined} onClick={() => onOpen(thread.run_id)}>
         <span className="thread-title">{label}</span>

@@ -44,8 +44,10 @@ from stellarweaver.web.continuation import evidence, evidence_context
 from stellarweaver.web.isolation import DockerRunner
 from stellarweaver.web.journal import JobOwnershipLost, PgJournal
 from stellarweaver.web.offline import offline_repair_model
+from stellarweaver.web.output_archive import register_output_readback
 from stellarweaver.web.remote_runner import RemoteRunner
 from stellarweaver.web.review import apply_selection
+from stellarweaver.web.run_receipt import ADAPTIVE_ROUND_RETENTION, ENFORCE_RUN_BUDGET, run_settings
 from stellarweaver.web.skills import SkillLibrary, configured_skill_roots, project_skill_root
 from stellarweaver.web.undo import undo_edit
 
@@ -195,6 +197,21 @@ async def run(
     try:
         if stop.is_set() or (journal.claim is not None and journal.cancellation_requested()):
             raise asyncio.CancelledError()
+        journal.append_event(
+            "run.settings",
+            run_settings(
+                config,
+                runner,
+                purpose="undo"
+                if undo is not None
+                else "reverify"
+                if review is not None
+                else "agent",
+                continuation=continuation,
+                approval_ttl=approval_ttl,
+                metered=journal.metered and journal.member_id is not None,
+            ),
+        )
         if undo is not None:
             undo_edit(journal, undo)
             return
@@ -252,9 +269,11 @@ async def run(
                 else None,
                 chat_only=journal.chat,
                 enable_web_search=True,
-                enforce_run_budget=False,
-                adaptive_round_retention=True,
+                enforce_run_budget=ENFORCE_RUN_BUDGET,
+                adaptive_round_retention=ADAPTIVE_ROUND_RETENTION,
             )
+            if repair and runner is not None:
+                register_output_readback(agent.registry, journal)
             if config.harness.scoped_test_grants:
                 agent.registry.policy.restore_test_grants(journal.prior_test_grants())
             interruption = journal.latest_interruption() if continuation else None
@@ -349,8 +368,11 @@ async def verify_selection(journal: PgJournal, runner: Runner, review: JSONDict)
     for argv in runner.isolation.commands:
         identifier = str(uuid4())
         journal.append_event("verification.started", {"argv": list(argv)})
-        journal.delivery.started({"tool": "run_command", "operation_id": identifier})
+        journal.delivery.started(
+            {"tool": "run_command", "operation_id": identifier, "argv": list(argv)}
+        )
         result = await runner(list(argv), journal.workspace, artifacts_dir=journal.artifacts_dir)
+        data = result["data"]
         journal.delivery.result(
             ToolResult(
                 identifier,
@@ -358,16 +380,32 @@ async def verify_selection(journal: PgJournal, runner: Runner, review: JSONDict)
                 "run_command",
                 cast(ToolStatus, result["status"]),
                 result["content"],
-                result["data"],
+                data,
             )
         )
         journal.append_event(
             "verification.completed",
             {
                 "argv": list(argv),
+                "operation_id": identifier,
                 "status": result["status"],
-                "exit_code": result["data"]["exit_code"],
-                "code": result["data"].get("code"),
+                "exit_code": data.get("exit_code"),
+                "code": data.get("code"),
+                "output_archive": {
+                    key: data[key]
+                    for key in (
+                        "stdout",
+                        "stderr",
+                        "stdout_total_bytes",
+                        "stderr_total_bytes",
+                        "stdout_truncated",
+                        "stderr_truncated",
+                        "output_incomplete",
+                        "artifacts",
+                        "snapshot_sha256",
+                    )
+                    if key in data
+                },
             },
         )
         if result["status"] == "cancelled":

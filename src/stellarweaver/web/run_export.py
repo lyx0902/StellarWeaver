@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 
 from stellarweaver.domain import JSONDict
 from stellarweaver.web.experiment_records import redact
+from stellarweaver.web.run_receipt import model_telemetry, public_receipt_event
 
 MAX_RECORDS = 10_000
 MAX_EXPORT_BYTES = 16 * 1024 * 1024
@@ -23,11 +24,14 @@ def _pick(item: JSONDict, *keys: str) -> JSONDict:
 
 
 def _tool_data(result: JSONDict) -> JSONDict:
-    return _pick(
-        result.get("data", {}),
+    data = result.get("data", {})
+    summary = _pick(
+        data,
         "path",
+        "paths",
         "before_sha256",
         "after_sha256",
+        "patch_sha256",
         "sha256",
         "mode",
         "exit_code",
@@ -36,10 +40,18 @@ def _tool_data(result: JSONDict) -> JSONDict:
         "source_kind",
         "timeout_seconds",
     )
+    if result.get("tool_name") == "apply_patch":
+        summary["files"] = [
+            _pick(item, "path", "action", "before_sha256", "after_sha256")
+            for item in data.get("files", [])
+        ]
+    return summary
 
 
 def _event(event: JSONDict) -> JSONDict:
     body = event["payload"]
+    if (projected := public_receipt_event(event["type"], body)) is not None:
+        return {**event, "payload": projected}
     if event["type"] == "tool.completed":
         payload = {
             **_pick(body, "tool_name", "status", "operation_id", "call_id"),
@@ -79,6 +91,8 @@ def _event(event: JSONDict) -> JSONDict:
             "checks",
             "skills",
         )
+    if event["type"] in {"model.started", "model.completed", "model.failed"}:
+        payload.update(model_telemetry(body))
     return {**event, "payload": payload}
 
 
@@ -91,9 +105,12 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
             raise ExportLimitExceeded()
         return [dict(row) for row in rows]
 
-    events = records("""
+    events = [
+        _event(row["event"])
+        for row in records("""
         SELECT event FROM sw.events WHERE run_id=:id ORDER BY seq LIMIT :limit
     """)
+    ]
     messages = records("""
         SELECT position,body->>'role' AS role,
             CASE WHEN body->>'role' IN ('user','assistant') THEN left(body->>'content',32768)
@@ -115,36 +132,79 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
         None
         if report is None
         else {
-            **_pick(report, "verification", "baseline_comparable", "final_sha256", "changed_paths"),
+            **_pick(
+                report,
+                "verification",
+                "baseline_comparable",
+                "final_sha256",
+                "changed_paths",
+                "proof",
+            ),
             "checks": [
-                _pick(check, "operation_id", "tool", "state", "exit_code", "input_sha256")
+                _pick(
+                    check,
+                    "operation_id",
+                    "tool",
+                    "state",
+                    "observed",
+                    "exit_code",
+                    "input_sha256",
+                    "output_sha256",
+                )
                 for check in report.get("checks", [])
             ],
         }
+    )
+    run_metadata = _pick(
+        run,
+        "run_id",
+        "session_id",
+        "workspace_id",
+        "status",
+        "prompt",
+        "provider",
+        "mode",
+        "created_at",
+        "skills",
+        "context_window_tokens",
+    )
+    outcome = run.get("outcome")
+    run_metadata["outcome"] = (
+        None
+        if outcome is None
+        else _pick(
+            outcome,
+            "run_status",
+            "verification_status",
+            "task_assessment",
+            "final_text",
+            "error_code",
+            "failure_phase",
+            "model_calls",
+            "tool_calls",
+            "duration_ms",
+            "unfinished_tools",
+            "recorded_results",
+        )
     )
     return cast(
         JSONDict,
         redact(
             {
                 "schema": "stellarweaver.web.run-export.v1",
-                "run": _pick(
-                    run,
-                    "run_id",
-                    "session_id",
-                    "workspace_id",
-                    "status",
-                    "prompt",
-                    "provider",
-                    "mode",
-                    "created_at",
-                    "outcome",
-                    "skills",
-                    "context_window_tokens",
-                ),
+                "run": run_metadata,
                 "messages": messages,
                 "operations": operations,
-                "events": [_event(row["event"]) for row in events],
+                "events": events,
                 "delivery": delivery,
+                "receipt": next(
+                    (
+                        event["payload"]
+                        for event in reversed(events)
+                        if event["type"] == "run.receipt"
+                    ),
+                    None,
+                ),
             }
         ),
     )
@@ -160,6 +220,7 @@ def render(bundle: JSONDict, format: str) -> str:
         sections = []
         for key, title in (
             ("run", "运行概览"),
+            ("receipt", "运行收据"),
             ("messages", "对话"),
             ("operations", "工具操作"),
             ("events", "按序事件"),
@@ -167,7 +228,7 @@ def render(bundle: JSONDict, format: str) -> str:
         ):
             sections.append(
                 f"<details{' open' if key == 'run' else ''}><summary>{title}</summary>"
-                f"<pre>{escape(serialized(bundle[key]))}</pre></details>"
+                f"<pre>{escape(serialized(bundle.get(key)))}</pre></details>"
             )
         output = (
             "<!doctype html><html lang=zh-CN><meta charset=utf-8>"

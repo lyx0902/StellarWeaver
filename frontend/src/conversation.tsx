@@ -28,6 +28,8 @@ export function runLabel(status: string) {
 
 const eventNames: Record<string, string> = {
   'run.claimed': '领取任务', 'run.started': '开始执行', 'run.completed': '运行结束',
+  'thread.title_updated': '更新会话名称',
+  'run.settings': '记录生效配置', 'run.receipt': '生成运行收据', 'cache.prefix_diverged': '缓存前缀变化',
   'model.started': '请求模型', 'model.completed': '收到模型回复',
   'model.failed': '模型请求失败', 'model.retry_scheduled': '等待重试',
   'context.compacted': '压缩上下文', 'approval.requested': '请求审批',

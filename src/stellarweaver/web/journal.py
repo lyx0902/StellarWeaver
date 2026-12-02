@@ -15,9 +15,18 @@ from stellarweaver.domain import AgentEvent, JSONDict, Message, ToolResult
 from stellarweaver.runtime.loop import BudgetExceeded
 from stellarweaver.session.store import SessionError, now
 from stellarweaver.tools.workspace import ToolError
-from stellarweaver.web.db import QuotaReached, model_usage, scoped, unconfirmed_operations
-from stellarweaver.web.delivery import Delivery
+from stellarweaver.web.continuation import AFTER_CONTEXT_RESET
+from stellarweaver.web.db import (
+    QuotaReached,
+    model_usage,
+    scoped,
+    unconfirmed_operations,
+    update_thread_title,
+)
+from stellarweaver.web.delivery import Delivery, attach_candidate_proof
+from stellarweaver.web.history import capture_workspace
 from stellarweaver.web.review import candidate
+from stellarweaver.web.run_receipt import read_run_receipt
 
 
 def _postgres_json(value: object) -> object:
@@ -58,6 +67,7 @@ class PgJournal:
         member_id: str | None = None,
         metered: bool = False,
         chat: bool = False,
+        snapshot_enabled: bool = False,
     ) -> None:
         self.engine, self.tenant = engine, tenant
         self.session_id, self.run_id = session_id, run_id
@@ -70,6 +80,7 @@ class PgJournal:
         self.path = Path("postgresql") / run_id
         self.delivery = Delivery(workspace, state_dir, isolated=isolated) if repair else None
         self.isolated = isolated
+        self.snapshot_enabled = snapshot_enabled
         self.claim = claim
         self.connection_interrupted = False
         self.model_request_failed = False
@@ -191,7 +202,7 @@ class PgJournal:
         with scoped(self.engine, self.tenant) as conn:
             rows = (
                 conn.execute(
-                    text("""
+                    text(f"""
                 SELECT left(r.prompt,8000) AS prompt,
                     (SELECT left(m.body->>'content',12000) FROM sw.messages m
                      WHERE m.run_id=r.id AND m.body->>'role'='assistant'
@@ -199,6 +210,7 @@ class PgJournal:
                      ORDER BY m.position DESC LIMIT 1) AS answer
                 FROM sw.runs r WHERE r.session_id=:session AND r.id<>:run
                     AND r.status='completed' AND r.review IS NULL AND r.undo IS NULL
+                    {AFTER_CONTEXT_RESET}
                 ORDER BY r.created_at DESC,r.id DESC LIMIT 8
                 """),
                     self._keys,
@@ -420,16 +432,24 @@ class PgJournal:
                 else "RUN_EXECUTION_FAILED",
                 "failure_phase": "model" if self.model_request_failed else "runtime",
             }
-        report = self.delivery.report(self.run_id, outcome) if self.delivery else None
-        if report is not None:
+        delivery = self.delivery
+        report = None
+        if delivery is not None:
+            report = delivery.report(self.run_id, outcome)
             if self.isolated:
                 try:
                     report["review"] = candidate(self.workspace)
                 except ToolError as exc:
                     report["review_error"] = exc.code
+            attach_candidate_proof(report, delivery)
             outcome = {**outcome, "verification_status": report["verification"]}
+        workspace_snapshot = None
+        if self.snapshot_enabled and outcome["run_status"] == "completed" and not outcome.get("unfinished_tools"):
+            workspace_snapshot = capture_workspace(
+                self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
+            )
         with self.execution_scope() as conn:
-            return self.finish_in_transaction(conn, outcome, event_type, report)
+            return self.finish_in_transaction(conn, outcome, event_type, report, workspace_snapshot)
 
     def interrupt(self, conn: Connection, reason: str) -> AgentEvent:
         counts = conn.execute(
@@ -461,7 +481,12 @@ class PgJournal:
         )
 
     def finish_in_transaction(
-        self, conn: Connection, outcome: JSONDict, event_type: str, report: JSONDict | None = None
+        self,
+        conn: Connection,
+        outcome: JSONDict,
+        event_type: str,
+        report: JSONDict | None = None,
+        workspace_snapshot: JSONDict | None = None,
     ) -> AgentEvent:
         cancelled = conn.execute(
             text(
@@ -474,15 +499,19 @@ class PgJournal:
         if cancelled and event_type != "run.interrupted":
             event_type = "run.cancelled"
             outcome = {**outcome, "run_status": "cancelled"}
+            workspace_snapshot = None
             if report is not None:
                 report["run_status"] = "cancelled"
                 if report["verification"] == "passed":
                     report["verification"] = "stale"
+                    if isinstance(report.get("proof"), dict):
+                        report["proof"].update(state="stale", reason="run_cancelled")
                 outcome["verification_status"] = report["verification"]
         if (
             conn.execute(
                 text("""
-            UPDATE sw.runs SET status=:status,outcome=CAST(:outcome AS jsonb),report=CAST(:report AS jsonb)
+            UPDATE sw.runs SET status=:status,outcome=CAST(:outcome AS jsonb),report=CAST(:report AS jsonb),
+                workspace_snapshot=CAST(:workspace_snapshot AS jsonb)
             WHERE id=:run AND status='active' RETURNING id
         """),
                 {
@@ -490,6 +519,7 @@ class PgJournal:
                     "status": outcome["run_status"],
                     "outcome": pack(outcome),
                     "report": pack(report) if report is not None else None,
+                    "workspace_snapshot": pack(workspace_snapshot) if workspace_snapshot is not None else None,
                 },
             ).scalar_one_or_none()
             is None
@@ -505,4 +535,19 @@ class PgJournal:
             text("UPDATE sw.run_jobs SET state='done' WHERE run_id=:run AND state<>'done'"),
             self._keys,
         )
+        receipt = read_run_receipt(conn, self.run_id, outcome)
+        if receipt is not None:
+            self.add_event_in_transaction(conn, "run.receipt", receipt)
+        if (
+            event_type == "run.completed"
+            and not outcome.get("unfinished_tools")
+            and not outcome.get("error_code")
+            and outcome.get("task_assessment") != "partial"
+        ):
+            title = update_thread_title(
+                conn, tenant=self.tenant, session=self.session_id, run_id=self.run_id,
+                fallback="普通对话" if self.chat else "项目任务",
+            )
+            if title is not None:
+                self.add_event_in_transaction(conn, "thread.title_updated", {"title": title})
         return self.add_event_in_transaction(conn, event_type, outcome)
