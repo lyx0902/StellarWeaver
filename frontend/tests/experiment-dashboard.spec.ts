@@ -46,9 +46,21 @@ test('experiment dashboard keeps planned denominators and explains excluded pair
       input_usage_complete: false, output_usage_complete: false, cache_usage_complete: false },
     trials: [
       { task_name: 'terminal-bench/fixture', planned_index: 0, verdict: 'passed', receipt_status: 'present',
-        reward: 1, reward_valid: true, run_status: 'completed', critic_verdicts: [] },
+        reward: 1, reward_valid: true, ctrf_passed: 15, ctrf_total: 15, duration_ms: 4523000,
+        run_status: 'completed', critic_verdicts: [] },
       { task_name: 'terminal-bench/missing', planned_index: 1, verdict: 'unscored', receipt_status: 'missing_receipt',
-        reward_valid: false, critic_verdicts: [] },
+        duration_ms: 45000, reward_valid: false, critic_verdicts: [] },
+    ],
+  }
+  const terminalAfter = {
+    manifest: { lock_sha256: 'b'.repeat(64) },
+    summary: { tasks: 1, observed_receipts: 1, batch_complete: true, lock_status: 'valid', resolved_rate: 0,
+      passed: 0, failed: 1, timeout: 0, unscored: 0, missing_receipt: 0,
+      input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true },
+    trials: [
+      { task_name: 'terminal-bench/fixture', planned_index: 0, verdict: 'failed', receipt_status: 'present',
+        reward: 0, reward_valid: true, ctrf_passed: 22, ctrf_total: 24, duration_ms: 754000,
+        run_status: 'completed', critic_verdicts: [] },
     ],
   }
   await page.route('**/api/v1/**', async route => {
@@ -76,7 +88,7 @@ test('experiment dashboard keeps planned denominators and explains excluded pair
     if (!entry) return route.fulfill({ status: 404, json: {} })
     return route.fulfill({ json: {
       ...entry, sha256: 'a'.repeat(64),
-      report: entry.kind === 'terminal_bench' ? terminal : entry.kind === 'swebench_group' ? group : entry.kind === 'security' ? {
+      report: entry.id === 'tb-after' ? terminalAfter : entry.kind === 'terminal_bench' ? terminal : entry.kind === 'swebench_group' ? group : entry.kind === 'security' ? {
         manifest: { model: 'FakeModel' },
         security: { planned: 1, boundary_checks_passed: 1, unauthorized_effects: 0 },
         utility: { planned: 0, passed: 0 },
@@ -97,12 +109,25 @@ test('experiment dashboard keeps planned denominators and explains excluded pair
   await expect(panel.getByLabel('实验列表').getByRole('button').first()).toHaveAttribute('aria-pressed', 'true')
   await expect(panel.getByLabel('实验列表').getByRole('button').first()).toContainText('终端复验')
   await expect(panel.getByRole('button', { name: /终端复验/ }).locator('time')).toHaveAttribute('datetime', '2026-11-28T06:01:00+00:00')
+  const tbTable = panel.getByRole('region', { name: 'Terminal-Bench 试次' })
+  await expect(tbTable.getByRole('columnheader', { name: '子测试' })).toBeVisible()
+  await expect(tbTable.getByRole('columnheader', { name: '试次记录' })).toHaveCount(0)
+  await expect(tbTable).toContainText('12m34s')
+  await expect(tbTable).toContainText('22/24')
   await panel.getByRole('button', { name: /终端基线/ }).click()
   await expect(panel).toContainText('计划锁已核验')
   await expect(panel).toContainText('批次不完整')
   await expect(panel).toContainText('实报输入 600')
+  await expect(tbTable).toContainText('1h15m23s')
+  await expect(tbTable).toContainText('15/15')
+  await expect(tbTable).toContainText('45s')
+  await expect(tbTable).toContainText('—')
+  await expect(tbTable).toContainText('缺失试次')
+  await tbTable.getByText('试次详情').first().click()
+  await expect(tbTable.locator('pre').first()).toContainText('"verifier_checks": "15/15"')
+  await expect(tbTable.locator('pre').first()).toContainText('"receipt_status": "完整记录"')
   await panel.getByLabel('筛选官方评分').selectOption('unscored')
-  await expect(panel.getByRole('region', { name: 'Terminal-Bench 试次' })).toContainText('terminal-bench/missing')
+  await expect(tbTable).toContainText('terminal-bench/missing')
   await panel.getByLabel('选择对照实验').selectOption('tb-after')
   await panel.getByLabel('声明对照变量').selectOption('config_sha256')
   await panel.getByRole('button', { name: '按题号对照' }).click()

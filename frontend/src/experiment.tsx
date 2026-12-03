@@ -327,6 +327,15 @@ const receipts: Record<string, string> = {
 }
 const displayCount = (value: number | null | undefined) => value == null ? '未知' : value.toLocaleString()
 
+function formatTerminalDuration(durationMs: number): string {
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  return hours > 0 ? `${hours}h${minutes}m${seconds}s` : `${minutes}m${seconds}s`
+}
+
 function TerminalDetail({ report }: { report: TerminalBatch }) {
   const [filter, setFilter] = useState<TerminalVerdict | ''>('')
   const summary = report.summary
@@ -356,16 +365,18 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
     </div>
     <div className="experiment-table" role="region" aria-label="Terminal-Bench 试次" tabIndex={0}>
       <table><thead><tr><th scope="col">题目</th><th scope="col">官方评分</th><th scope="col">Agent 运行</th>
-        <th scope="col">试次记录</th><th scope="col">证据</th></tr></thead>
+        <th scope="col">子测试</th><th scope="col">证据</th></tr></thead>
         <tbody>{trials.map((row, index) => <tr key={`${row.planned_index ?? 'extra'}-${index}`}>
           <th scope="row"><code>{row.task_name}</code></th>
           <td className="terminal-verdict" data-verdict={row.verdict}>{terminalVerdicts[row.verdict]}</td>
           <td>{row.run_status ? runLabel(row.run_status) : '未知'}
-            {row.duration_ms != null && <div className="muted">{(row.duration_ms / 1000).toFixed(1)} 秒</div>}</td>
-          <td>{receipts[row.receipt_status] ?? row.receipt_status}</td>
+            {row.duration_ms != null && <div className="muted">{formatTerminalDuration(row.duration_ms)}</div>}</td>
+          <td>{row.ctrf_total != null ? `${row.ctrf_passed ?? '?'}/${row.ctrf_total}` : '—'}
+            {row.receipt_status !== 'present' && <div className="muted">{receipts[row.receipt_status] ?? row.receipt_status}</div>}</td>
           <td><Evidence title="试次详情" data={{
             official_reward: row.reward_valid ? row.reward : null,
             verifier_checks: row.ctrf_total != null ? `${row.ctrf_passed ?? '?'}/${row.ctrf_total}` : null,
+            receipt_status: receipts[row.receipt_status] ?? row.receipt_status,
             model: row.planned_model, stop_reason: row.stop_reason, task_digest: row.task_digest,
             code_sha: row.code_sha, config_sha256: row.config_sha256, execution_sha256: row.execution_sha256,
             harbor_version: row.harbor_version, usage_source: row.usage_accounting_source,
