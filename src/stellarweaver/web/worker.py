@@ -22,13 +22,16 @@ from stellarweaver.web.remote_runner import RemoteRunner
 from stellarweaver.web.thread_cleanup import purge_deleted_thread
 
 
-def recover_interrupted(engine: Engine, tenant: str, *, include_claimed: bool) -> None:
+def recover_interrupted(
+    engine: Engine, tenant: str, *, include_claimed: bool, state_dir: Path | None = None
+) -> None:
     with db.scoped(engine, tenant) as conn:
         runs = (
             conn.execute(
                 text("""
-            SELECT r.id,r.session_id, j.state='running' AS claimed
-            FROM sw.runs r LEFT JOIN sw.run_jobs j ON (r.tenant_id,r.id)=(j.tenant_id,j.run_id)
+            SELECT r.id,r.session_id,s.isolated,j.state='running' AS claimed
+            FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
+            LEFT JOIN sw.run_jobs j ON (r.tenant_id,r.id)=(j.tenant_id,j.run_id)
             WHERE r.status='active' AND (j.run_id IS NULL OR (:recover_jobs AND j.state='running'))
             FOR UPDATE OF r
         """),
@@ -39,7 +42,9 @@ def recover_interrupted(engine: Engine, tenant: str, *, include_claimed: bool) -
         )
         for row in runs:
             journal = PgJournal(
-                engine, tenant, str(row["session_id"]), str(row["id"]), Path("."), Path(".")
+                engine, tenant, str(row["session_id"]), str(row["id"]), Path("."),
+                state_dir if state_dir is not None else Path("."),
+                isolated=bool(row["isolated"] and state_dir is not None),
             )
             journal.interrupt(
                 conn, "WORKER_INTERRUPTED" if row["claimed"] else "SERVER_INTERRUPTED"
@@ -68,7 +73,7 @@ def run_worker(
     with db.service_lock(engine, queued=True, worker=True) as lock:
         if isolation is not None:
             isolation.reap()
-        recover_interrupted(engine, tenant, include_claimed=True)
+        recover_interrupted(engine, tenant, include_claimed=True, state_dir=state_dir)
         next_purge = 0.0
         while not stop.is_set():
             if monotonic() >= next_purge:
@@ -251,7 +256,7 @@ def run_team_worker(
     next_refresh = 0.0
     with db.service_lock(engine, queued=True, worker=True) as lease:
         for tenant in order:
-            recover_interrupted(engine, tenant, include_claimed=True)
+            recover_interrupted(engine, tenant, include_claimed=True, state_dir=state_dir)
         with ThreadPoolExecutor(
             max_workers=slots, thread_name_prefix="stellarweaver-job"
         ) as workers:
@@ -261,7 +266,9 @@ def run_team_worker(
                         if local is not None:
                             for tenant in local_accounts.tenants(engine):
                                 if tenant not in order:
-                                    recover_interrupted(engine, tenant, include_claimed=True)
+                                    recover_interrupted(
+                                        engine, tenant, include_claimed=True, state_dir=state_dir
+                                    )
                                     order.append(tenant)
                         for tenant in order:
                             purge_deleted_thread(engine, state_dir, tenant)

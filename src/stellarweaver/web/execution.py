@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Event
@@ -32,6 +33,7 @@ from stellarweaver.domain import (
     ToolStatus,
 )
 from stellarweaver.extensions import ExtensionManager
+from stellarweaver.policy.exposure import ExecutionBackend, build_capability_snapshot
 from stellarweaver.policy.risk import fingerprint
 from stellarweaver.providers.base import ModelProvider
 from stellarweaver.providers.fake import FakeModel
@@ -194,24 +196,31 @@ async def run(
         journal.delivery.required_commands = commands
     model: ModelProvider | None = None
     task: asyncio.Task[None] | asyncio.Task[RunOutcome]
-    try:
-        if stop.is_set() or (journal.claim is not None and journal.cancellation_requested()):
-            raise asyncio.CancelledError()
+    purpose = "undo" if undo is not None else "reverify" if review is not None else "agent"
+    settings_pending = False
+
+    def record_settings(snapshot: JSONDict | None = None) -> None:
+        nonlocal settings_pending
+        settings_pending = False
         journal.append_event(
             "run.settings",
             run_settings(
                 config,
                 runner,
-                purpose="undo"
-                if undo is not None
-                else "reverify"
-                if review is not None
-                else "agent",
+                purpose=purpose,
                 continuation=continuation,
                 approval_ttl=approval_ttl,
                 metered=journal.metered and journal.member_id is not None,
+                capability_snapshot=snapshot,
             ),
         )
+
+    try:
+        if stop.is_set() or (journal.claim is not None and journal.cancellation_requested()):
+            raise asyncio.CancelledError()
+        settings_pending = True
+        if purpose != "agent":
+            record_settings()
         if undo is not None:
             undo_edit(journal, undo)
             return
@@ -274,8 +283,14 @@ async def run(
             )
             if repair and runner is not None:
                 register_output_readback(agent.registry, journal)
-            if config.harness.scoped_test_grants:
-                agent.registry.policy.restore_test_grants(journal.prior_test_grants())
+            prior_grants = journal.prior_test_grants()
+            if prior_grants:
+                dropped = agent.registry.policy.restore_test_grants(
+                    prior_grants,
+                    command_boundary=agent.registry.command_boundary,
+                    hooks_binding=agent.registry.hooks.binding,
+                )
+                journal.append_event("run.authorization_restore", {"dropped_stale_grants": dropped})
             interruption = journal.latest_interruption() if continuation else None
             if interruption is not None:
                 journal.append_event("run.recovery_context", interruption)
@@ -306,6 +321,7 @@ async def run(
             if skill_project is not None:
                 roots = (*roots, ("项目", project_skill_root(skill_project)))
             selected = journal.selected_skills() if selected_skills is None else selected_skills
+            pinned_skills = []
             if selected:
                 for skill in SkillLibrary(roots).pinned(selected):
                     metadata = {
@@ -315,6 +331,7 @@ async def run(
                         "path": skill["path"],
                     }
                     journal.append_event("skill.selected", metadata)
+                    pinned_skills.append(metadata)
                     history += (
                         Message(
                             "user",
@@ -327,9 +344,31 @@ async def run(
                     )
 
             async def run_agent() -> RunOutcome:
-                if not roots:
-                    return await agent.run(prompt, history=history)
-                async with ExtensionManager(agent.registry, journal, configured_skill_roots=roots):
+                async with AsyncExitStack() as stack:
+                    catalog: tuple[JSONDict, ...] = ()
+                    if roots:
+                        extensions = await stack.enter_async_context(
+                            ExtensionManager(agent.registry, journal, configured_skill_roots=roots)
+                        )
+                        catalog = extensions.catalog
+                    backend: ExecutionBackend | None = (
+                        "remote"
+                        if isinstance(runner, RemoteRunner)
+                        else "docker"
+                        if runner is not None
+                        else None
+                    )
+                    record_settings(
+                        build_capability_snapshot(
+                            agent.registry,
+                            config,
+                            entrypoint="web",
+                            provenance={"source_kind": "server_settings"},
+                            extensions_summary=(*catalog, *pinned_skills),
+                            execution_backend=backend,
+                            isolated_worktree=bool(journal.delivery and journal.delivery.isolated),
+                        )
+                    )
                     return await agent.run(prompt, history=history)
 
             task = asyncio.create_task(run_agent())
@@ -356,8 +395,12 @@ async def run(
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
     finally:
-        if isinstance(model, OpenAICompatibleChatProvider):
-            await model.aclose()
+        try:
+            if settings_pending and not journal.connection_interrupted:
+                record_settings()
+        finally:
+            if isinstance(model, OpenAICompatibleChatProvider):
+                await model.aclose()
 
 
 async def verify_selection(journal: PgJournal, runner: Runner, review: JSONDict) -> None:

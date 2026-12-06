@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Approval, ApprovalDecision, Run, RunEvent } from './api'
+import type { Approval, ApprovalDecision, RecoveryClassification, Run, RunEvent } from './api'
 
 const markdownComponents: Components = {
   table: ({ children }) => <div className="answer-table" role="region" aria-label="回复表格" tabIndex={0}>
@@ -20,6 +20,14 @@ export function Answer({ text }: { text: string }) {
 const stateNames: Record<string, string> = {
   active: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消',
   interrupted: '已中断', blocked: '已阻止', budget_exceeded: '预算已耗尽',
+}
+
+const recoveryNames: Record<RecoveryClassification, string> = {
+  not_entered_execution: '未进入执行',
+  matches_precondition: '文件仍符合执行前条件',
+  matches_expected_result: '文件符合预期结果',
+  conflict: '文件状态冲突',
+  unknown: '结果未知',
 }
 
 export function runLabel(status: string) {
@@ -243,6 +251,8 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
       'changes.undo.started', 'changes.undo.completed', 'exploration.started'].includes(event.type)
   }) ?? []
   const result = final?.payload.content ?? run.final_text
+  const recovery = run.outcome?.recovery
+  const recoveryOperations = recovery?.operations ?? run.unconfirmed_operations
   let live = ''
   for (const event of events ?? []) {
     if (event.type === 'assistant.delta') live = (live + (event.payload.content ?? '')).slice(-24000)
@@ -277,9 +287,11 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
       {focused && run.status === 'interrupted' && <section className="run-warning">
         <strong>运行已中断</strong>
         {Boolean(run.outcome?.unfinished_tools) && <p>{run.outcome?.unfinished_tools} 项工具结果未确认</p>}
-        {Boolean(run.unconfirmed_operations?.length) && <ul aria-label="未确认的操作">
-          {run.unconfirmed_operations?.map(operation => <li key={operation.operation_id}>
+        {Boolean(recovery?.cancelled_approvals) && <p>{recovery?.cancelled_approvals} 项审批已取消</p>}
+        {Boolean(recoveryOperations?.length) && <ul aria-label={recovery ? '操作核验结果' : '未确认的操作'}>
+          {recoveryOperations?.map(operation => <li key={operation.operation_id}>
             {operation.tool_name} <code>{operation.path ?? operation.argv?.join(' ')}</code>
+            {operation.recovery_classification && <> · {recoveryNames[operation.recovery_classification]}</>}
           </li>)}
         </ul>}
       </section>}

@@ -13,8 +13,10 @@ from sqlalchemy.engine import Connection, Engine
 
 from stellarweaver.domain import AgentEvent, JSONDict, Message, ToolResult
 from stellarweaver.runtime.loop import BudgetExceeded
+from stellarweaver.session.recovery import inspect_file, recovery_classification
 from stellarweaver.session.store import SessionError, now
-from stellarweaver.tools.workspace import ToolError
+from stellarweaver.tools.patch_write import inspect_patch
+from stellarweaver.tools.workspace import ToolError, Workspace
 from stellarweaver.web.continuation import AFTER_CONTEXT_RESET
 from stellarweaver.web.db import (
     QuotaReached,
@@ -25,6 +27,7 @@ from stellarweaver.web.db import (
 )
 from stellarweaver.web.delivery import Delivery, attach_candidate_proof
 from stellarweaver.web.history import capture_workspace
+from stellarweaver.web.isolation import saved_worktree
 from stellarweaver.web.review import candidate
 from stellarweaver.web.run_receipt import read_run_receipt
 
@@ -239,7 +242,7 @@ class PgJournal:
                     text("""
                     SELECT o.decision FROM sw.operations o JOIN sw.runs r
                         ON (r.tenant_id,r.id)=(o.tenant_id,o.run_id)
-                    WHERE r.session_id=:session AND r.id<>:run
+                    WHERE r.session_id=:session AND r.id<>:run AND o.intent IS NOT NULL
                         AND o.decision->'session_test_grant'='true'::jsonb
                     ORDER BY r.created_at DESC LIMIT 256
                 """),
@@ -262,9 +265,19 @@ class PgJournal:
             )
             if previous is None or previous["status"] != "interrupted":
                 return None
+            outcome = previous["outcome"] or {}
+            recovery = outcome.get("recovery")
+            if isinstance(recovery, dict):
+                return {
+                    "previous_run_id": str(previous["id"]),
+                    "unfinished_tools": outcome.get("unfinished_tools", 0),
+                    "operations": recovery["operations"],
+                    "requires_attention": recovery["requires_attention"],
+                    "cancelled_approvals": recovery["cancelled_approvals"],
+                }
             return {
                 "previous_run_id": str(previous["id"]),
-                "unfinished_tools": (previous["outcome"] or {}).get("unfinished_tools", 0),
+                "unfinished_tools": outcome.get("unfinished_tools", 0),
                 "operations": unconfirmed_operations(conn, str(previous["id"])),
             }
 
@@ -432,24 +445,96 @@ class PgJournal:
                 else "RUN_EXECUTION_FAILED",
                 "failure_phase": "model" if self.model_request_failed else "runtime",
             }
-        delivery = self.delivery
-        report = None
-        if delivery is not None:
-            report = delivery.report(self.run_id, outcome)
-            if self.isolated:
-                try:
-                    report["review"] = candidate(self.workspace)
-                except ToolError as exc:
-                    report["review_error"] = exc.code
-            attach_candidate_proof(report, delivery)
-            outcome = {**outcome, "verification_status": report["verification"]}
-        workspace_snapshot = None
-        if self.snapshot_enabled and outcome["run_status"] == "completed" and not outcome.get("unfinished_tools"):
-            workspace_snapshot = capture_workspace(
-                self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
-            )
         with self.execution_scope() as conn:
+            delivery = self.delivery
+            report = None
+            if delivery is not None:
+                report = delivery.report(self.run_id, outcome)
+                if self.isolated:
+                    try:
+                        report["review"] = candidate(self.workspace)
+                    except ToolError as exc:
+                        report["review_error"] = exc.code
+                attach_candidate_proof(report, delivery)
+                outcome = {**outcome, "verification_status": report["verification"]}
+            # Snapshot artifacts must be written inside the same claim fence as the result.
+            workspace_snapshot = None
+            if self.snapshot_enabled and outcome["run_status"] == "completed" and not outcome.get("unfinished_tools"):
+                workspace_snapshot = capture_workspace(
+                    self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
+                )
             return self.finish_in_transaction(conn, outcome, event_type, report, workspace_snapshot)
+
+    def _interrupted_operations(
+        self, conn: Connection, unconfirmed: list[JSONDict]
+    ) -> list[JSONDict]:
+        """Observe unfinished work without manufacturing a final tool result."""
+        rows = conn.execute(
+            text("""
+                SELECT id::text AS operation_id,tool_name,state,intent
+                FROM sw.operations WHERE run_id=:run
+                  AND ((state IN ('planned','approved','started') AND result IS NULL)
+                       OR (state='unknown' AND intent IS NOT NULL))
+                ORDER BY CASE WHEN state IN ('started','unknown') THEN 0 ELSE 1 END,id
+                LIMIT 100
+            """),
+            self._keys,
+        ).mappings().all()
+        write_tools = {"edit_file", "create_file", "apply_patch"}
+        workspace = None
+        if self.isolated and any(
+            row["state"] == "started" and row["tool_name"] in write_tools for row in rows
+        ):
+            try:
+                root = saved_worktree(
+                    self.artifacts_dir.parent.parent.resolve(), self.tenant, self.session_id
+                )
+                workspace = Workspace(root)
+                workspace.protect(self.directory)
+            except (ToolError, OSError, ValueError):
+                pass
+        operations: list[JSONDict] = []
+        for row in rows:
+            state, name = row["state"], row["tool_name"]
+            intent = row["intent"] or {}
+            details: JSONDict = {}
+            if state == "started" and name in write_tools:
+                if workspace is None:
+                    details = {"code": "RECOVERY_WORKTREE_UNAVAILABLE", "actual_state": "unavailable"}
+                elif name == "apply_patch":
+                    _, _, details = inspect_patch(workspace, intent)
+                else:
+                    _, _, details = inspect_file(workspace, intent, require_mode=True)
+            classification = recovery_classification(state, details)
+            operations.append(
+                {
+                    "operation_id": row["operation_id"],
+                    "tool_name": name,
+                    "previous_state": state,
+                    "path": intent.get("path"),
+                    "recovery_classification": classification,
+                    "requires_attention": classification in {"unknown", "conflict"},
+                    **{
+                        key: details[key]
+                        for key in ("code", "actual_state", "actual_sha256", "mode_verified", "files_observed")
+                        if key in details
+                    },
+                }
+            )
+        captured = {item["operation_id"] for item in operations}
+        operations.extend(
+            {
+                "operation_id": item["operation_id"],
+                "tool_name": item["tool_name"],
+                "path": item.get("path"),
+                "previous_state": "started",
+                "recovery_classification": "unknown",
+                "requires_attention": True,
+            }
+            for item in unconfirmed
+            if item["operation_id"] not in captured
+        )
+        return operations
 
     def interrupt(self, conn: Connection, reason: str) -> AgentEvent:
         counts = conn.execute(
@@ -460,22 +545,31 @@ class PgJournal:
         """),
             self._keys,
         ).one()
-        waiting = conn.execute(
+        cancelled_approvals = conn.execute(
             text("""
-            SELECT EXISTS (SELECT 1 FROM sw.approvals WHERE run_id=:run AND state='pending')
+            SELECT count(*) FROM sw.approvals WHERE run_id=:run AND state IN ('pending','approved')
         """),
             self._keys,
         ).scalar_one()
-        unfinished = max(counts.unfinished, len(unconfirmed_operations(conn, self.run_id)))
+        unconfirmed = unconfirmed_operations(conn, self.run_id)
+        unfinished = max(counts.unfinished, len(unconfirmed))
+        operations = self._interrupted_operations(conn, unconfirmed)
         return self.finish_in_transaction(
             conn,
             {
                 "run_status": "interrupted",
                 "verification_status": "unknown" if unfinished else "not_run",
                 "error_code": reason,
-                "failure_phase": "tool" if unfinished else "approval" if waiting else "worker",
+                "failure_phase": "tool" if unfinished else "approval" if cancelled_approvals else "worker",
                 "unfinished_tools": unfinished,
                 "recorded_results": counts.recorded,
+                "recovery": {
+                    "operations": operations,
+                    "requires_attention": (
+                        unfinished > len(operations) or any(item["requires_attention"] for item in operations)
+                    ),
+                    "cancelled_approvals": cancelled_approvals,
+                },
             },
             "run.interrupted",
         )

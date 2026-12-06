@@ -52,6 +52,12 @@ export type PatchPreflight = {
 export type ReviewFeedback = { path: string; hunk?: string; text: string }
 export type SkillSelection = { id: string; name: string; source: string; sha256: string }
 export type UndoTarget = { operation_id: string; path: string; paths?: string[]; tool_name: string }
+export type RecoveryClassification =
+  'not_entered_execution' | 'matches_precondition' | 'matches_expected_result' | 'conflict' | 'unknown'
+type RecoveryOperation = {
+  operation_id: string; tool_name: string; path?: string | null; argv?: string[]
+  recovery_classification?: RecoveryClassification
+}
 export type Run = {
   run_id: string; session_id: string; status: string; prompt: string; provider?: string
   thread_title?: string | null
@@ -70,11 +76,12 @@ export type Run = {
   final_text?: string | null
   created_at?: string
   requires_acknowledgement?: boolean
-  unconfirmed_operations?: { operation_id: string; tool_name: string; path?: string; argv?: string[] }[]
+  unconfirmed_operations?: RecoveryOperation[]
   outcome?: {
     run_status?: string; verification_status?: string; error_code?: string
     budget_reason?: string
     failure_phase?: string; unfinished_tools?: number; recorded_results?: number
+    recovery?: { operations: RecoveryOperation[]; cancelled_approvals: number; requires_attention: boolean }
   } | null
 }
 export type RunEvent = {

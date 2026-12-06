@@ -67,6 +67,7 @@ def _event(event: JSONDict) -> JSONDict:
             "error_code",
             "verification_status",
             "failure_phase",
+            "recovery",
             "tool_name",
             "tool",
             "operation_id",
@@ -185,6 +186,7 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
             "duration_ms",
             "unfinished_tools",
             "recorded_results",
+            "recovery",
         )
     )
     return cast(

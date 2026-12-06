@@ -380,6 +380,7 @@ def public_event(event: JSONDict) -> JSONDict:
                 "failure_phase",
                 "unfinished_tools",
                 "recorded_results",
+                "recovery",
             )
             if k in payload
         }
