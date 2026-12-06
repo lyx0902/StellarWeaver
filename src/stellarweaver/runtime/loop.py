@@ -1898,7 +1898,7 @@ class Agent:
 
                         if local_store is not None and self.capture_host_changes:
                             await ChangesManager(
-                                self.registry.workspace.root,
+                                self.registry.workspace,
                                 local_store,
                                 self.registry.policy,
                                 on_event=self._publish,

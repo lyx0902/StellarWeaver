@@ -63,6 +63,8 @@ def test_exec_baseline_timeout_persists_task_and_can_resume_without_repeating_it
             "preserve this task",
             "-w",
             str(root),
+            "--config",
+            str(root / "stellarweaver.toml"),
             "--provider",
             "fake",
             "--data-dir",
@@ -90,6 +92,8 @@ def test_exec_baseline_timeout_persists_task_and_can_resume_without_repeating_it
         [
             "resume",
             outcome["session_id"],
+            "--config",
+            str(root / "stellarweaver.toml"),
             "--provider",
             "fake",
             "--data-dir",
@@ -229,6 +233,8 @@ def test_resume_reconciliation_time_is_included_and_new_task_is_retained(
             session_id,
             "--prompt",
             "inspect recovered state",
+            "--config",
+            str(root / "stellarweaver.toml"),
             "--provider",
             "fake",
             "--data-dir",
@@ -352,7 +358,16 @@ async def test_chat_user_thinking_does_not_consume_the_next_task_deadline(
     monkeypatch.setattr("stellarweaver.cli.PromptSession", Reader)
     monkeypatch.setattr("stellarweaver.cli.build_provider", lambda *args, **kwargs: model)
     assert (
-        await execute_chat(tmp_path, None, "fake", None, "read-only", None, tmp_path / "state") == 0
+        await execute_chat(
+            tmp_path,
+            tmp_path / "stellarweaver.toml",
+            "fake",
+            None,
+            "read-only",
+            None,
+            tmp_path / "state",
+        )
+        == 0
     )
     snapshot = SessionStore.inspect(next((tmp_path / "state").glob("*/session.sqlite3")))
     outcomes = [json.loads(run["outcome_json"]) for run in snapshot.runs]
@@ -386,7 +401,16 @@ async def test_chat_setup_has_its_own_structured_timeout_before_prompting(
     monkeypatch.setattr("stellarweaver.cli.PromptSession", no_prompt)
     monkeypatch.setattr("stellarweaver.cli.build_provider", lambda *args, **kwargs: model)
     assert (
-        await execute_chat(tmp_path, None, "fake", None, "read-only", None, tmp_path / "state") == 4
+        await execute_chat(
+            tmp_path,
+            tmp_path / "stellarweaver.toml",
+            "fake",
+            None,
+            "read-only",
+            None,
+            tmp_path / "state",
+        )
+        == 4
     )
     snapshot = SessionStore.inspect(next((tmp_path / "state").glob("*/session.sqlite3")))
     assert len(snapshot.runs) == 1 and not model.requests

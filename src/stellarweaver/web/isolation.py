@@ -168,19 +168,23 @@ def saved_worktree(state: Path, tenant: str, session: str) -> Path:
 
 
 def snapshot_paths(
-    root: Path, *, include_directory_replacements: bool = False
+    root: Path, *, include_directory_replacements: bool = False, workspace: Workspace | None = None
 ) -> list[tuple[str, Path]]:
     paths = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     git_entries = set(paths.decode("utf-8").split("\0")[:-1])
     if len(git_entries) > _MAX_FILES:
         raise ToolError("WORKTREE_LIMIT", "The test snapshot exceeds the file limit.")
-    workspace = Workspace(root)
+    workspace = workspace or Workspace(root)
     size = 0
     files = []
     for relative in sorted(git_entries):
         if Workspace.is_protected(relative):
             continue
         path = root / relative
+        if workspace.is_runtime_protected(path) or (
+            workspace.protected_roots and workspace.is_runtime_protected(path.resolve(strict=False))
+        ):
+            continue
         if not path.exists() and not path.is_symlink():
             continue
         if include_directory_replacements and path.is_dir():
@@ -212,12 +216,18 @@ def snapshot_hashes(
         return None
 
 
-def _archive(root: Path, target: BinaryIO, *, include_directory_replacements: bool = False) -> None:
-    workspace = Workspace(root)
+def _archive(
+    root: Path,
+    target: BinaryIO,
+    *,
+    include_directory_replacements: bool = False,
+    workspace: Workspace | None = None,
+) -> None:
+    workspace = workspace or Workspace(root)
     size = 0
     with tarfile.open(fileobj=target, mode="w") as archive:
         for relative, path in snapshot_paths(
-            root, include_directory_replacements=include_directory_replacements
+            root, include_directory_replacements=include_directory_replacements, workspace=workspace
         ):
             original = path.lstat()
             with path.open("rb") as source:
@@ -330,17 +340,18 @@ class DockerRunner:
         repr=False,
         compare=False,
     )
+    workspace: Workspace | None = field(default=None, repr=False, compare=False)
 
     def _pack(self, archive: BinaryIO) -> tuple[Transfer | None, int]:
         if not self.incremental_snapshots:
-            _archive(self.root, archive)
+            _archive(self.root, archive, workspace=self.workspace)
             return None, 0
         previous = self.snapshots.previous
         baseline = self.baselines.get(self.snapshots.scope, previous.digest) if previous else None
         with io.BytesIO() as upload:
             item = pack_transfer(
                 self.root,
-                snapshot_paths(self.root),
+                snapshot_paths(self.root, workspace=self.workspace),
                 upload,
                 previous if baseline is not None else None,
             )
@@ -353,7 +364,9 @@ class DockerRunner:
                     base_digest=item.base,
                 )
             except SnapshotMismatch:
-                item = pack_transfer(self.root, snapshot_paths(self.root), upload, None)
+                item = pack_transfer(
+                    self.root, snapshot_paths(self.root, workspace=self.workspace), upload, None
+                )
                 verify_transfer(upload, archive, item.digest)
         full = archive.read(ARCHIVE_LIMIT + 1)
         archive.seek(0)

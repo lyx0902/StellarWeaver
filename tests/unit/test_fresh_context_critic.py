@@ -417,6 +417,12 @@ async def test_critic_pass_zero_parent_perturbation_and_pre_intervention_parity(
     assert critic_report["tools_sha256"] == base_report["tools_sha256"]
     assert critic_report["config_sha256"] != base_report["config_sha256"]
     assert critic_report["critic_rounds"] == 1
+    [reviewer] = critic_report["critic_capability_snapshots"]
+    assert reviewer["critic_round"] == 1
+    snapshot = reviewer["capability_snapshot"]
+    assert snapshot["role"] == "critic"
+    assert snapshot["model_visible_tools"] == ["bash", "submit_critique"]
+    assert snapshot["execution_boundary"]["workspace_write_enforcement"] == "prompt_and_mutation_audit"
     assert critic_report["critic_verdicts"] == ["pass"]
     assert critic_report["critic_blocking_findings"] == 0
     assert critic_report["critic_model_calls"] == 2

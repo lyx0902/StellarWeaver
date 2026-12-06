@@ -41,6 +41,7 @@ from stellarweaver.evals.provenance import canonical_json
 from stellarweaver.evals.swebench import execution_fingerprint, save
 from stellarweaver.evals.swebench_pilot import digest
 from stellarweaver.policy import PolicyEngine
+from stellarweaver.policy.exposure import build_capability_snapshot
 from stellarweaver.providers.base import ModelProvider
 from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvider
 from stellarweaver.runtime.critic import (
@@ -702,6 +703,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         harbor_version: str | None,
         started: float,
         outcome_dict: JSONDict | None,
+        capability_snapshot: JSONDict | None = None,
     ) -> JSONDict:
         ended_ns = time.monotonic_ns()
         events = store.load_events()
@@ -956,6 +958,14 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             "tools": tool_names,
             "tools_sha256": tools_sha256,
             "config_sha256": config_sha256,
+            **(
+                {"capability_snapshot": capability_snapshot}
+                if capability_snapshot is not None
+                else {}
+            ),
+            "critic_capability_snapshots": [
+                event.payload for event in run_events if event.type == "critic.capability_snapshot"
+            ],
             "preamble_tokens_estimated": preamble_tokens,
             "session_id": store.session_id,
             "run_id": run_id,
@@ -1077,9 +1087,17 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     ),
                 }
                 config_sha256 = digest(canonical_json(manifest_core))
+                capability_snapshot = build_capability_snapshot(
+                    agent.registry,
+                    self.config,
+                    entrypoint="harbor",
+                    provenance={"source_kind": "harbor_settings"},
+                    execution_backend="harbor",
+                )
                 manifest: JSONDict = {
                     **manifest_core,
                     "config_sha256": config_sha256,
+                    "capability_snapshot": capability_snapshot,
                     "session_id": store.session_id,
                     "session_db_relpath": _relative_posix(store.path, self.logs_dir),
                     "artifacts_relpath": _relative_posix(store.artifacts_dir, self.logs_dir),
@@ -1098,6 +1116,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                         tools_sha256=tools_sha256,
                         preamble_tokens=preamble_tokens,
                         config_sha256=config_sha256,
+                        capability_snapshot=capability_snapshot,
                         harbor_version=harbor_version,
                         started=started,
                         outcome_dict=None,
@@ -1112,6 +1131,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     tools_sha256=tools_sha256,
                     preamble_tokens=preamble_tokens,
                     config_sha256=config_sha256,
+                    capability_snapshot=capability_snapshot,
                     harbor_version=harbor_version,
                     started=started,
                     outcome_dict=asdict(outcome),

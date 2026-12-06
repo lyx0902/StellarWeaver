@@ -202,8 +202,15 @@ async def test_profiles_reach_runtime_and_record_effective_settings(
     for name in bench._EXPLORATION_OPTIONS:
         assert settings[name] == getattr(HarnessConfig(), name)
     case = root / "cases" / FIRST
-    record = bench.read_json(case / bench.state(case)["attempt"] / "agent-report.json")
+    attempt = bench.state(case)
+    record = bench.read_json(case / attempt["attempt"] / "agent-report.json")
     assert record["config_sha256"] == settings["config_sha256"]
+    snapshot = record["capability_snapshot"]
+    assert snapshot == attempt["capability_snapshot"]
+    assert snapshot["configuration"]["workspace_config"] == "ignored"
+    assert snapshot["execution_boundary"]["backend"] == "docker"
+    assert "run_visible_tests" in snapshot["model_visible_tools"]
+    assert "run_command" not in snapshot["model_visible_tools"]
     assert record["outcome"]["run_status"] == "completed"
     if full:
         assert record["tools"][0]["status"] == "ok"

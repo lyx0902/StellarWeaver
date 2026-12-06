@@ -66,7 +66,7 @@ class UndoFile:
             raise ToolError(
                 "UNDO_METADATA_MISSING", "Undo requires recorded path, hashes, and permissions."
             )
-        path = self.workspace.resolve(relative)
+        path = self.workspace.resolve(relative, for_write=True)
         raw = self.workspace.root / relative
         if raw.is_symlink() or any(
             parent.is_symlink()
@@ -154,13 +154,13 @@ class UndoFile:
 class ChangesManager:
     def __init__(
         self,
-        workspace: Path,
+        workspace: Path | Workspace,
         store: SessionStore,
         policy: PolicyEngine,
         *,
         on_event: Callable[[AgentEvent], Any] | None = None,
     ) -> None:
-        self.workspace = Workspace(workspace)
+        self.workspace = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         if self.workspace.root != store.workspace:
             raise ValueError("Change manager workspace must match the session workspace")
         self.workspace.protect(store.directory)

@@ -19,9 +19,11 @@ def test_defaults_are_offline_and_strict(tmp_path: Path) -> None:
 
 
 def test_load_toml_and_missing_explicit_config(tmp_path: Path) -> None:
-    (tmp_path / "stellarweaver.toml").write_text('[model]\nprovider = "deepseek"\n')
-    assert load_config(tmp_path).model.model == "deepseek-flash"
-    assert load_config(tmp_path).model.provider == "deepseek"
+    path = tmp_path / "stellarweaver.toml"
+    path.write_text('[model]\nprovider = "deepseek"\n')
+    assert load_config(tmp_path).model.provider == "fake"
+    assert load_config(tmp_path, path).model.model == "deepseek-flash"
+    assert load_config(tmp_path, path).model.provider == "deepseek"
     with pytest.raises(FileNotFoundError):
         load_config(tmp_path, tmp_path / "absent.toml")
 

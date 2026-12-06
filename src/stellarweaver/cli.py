@@ -9,7 +9,7 @@ import time
 import tomllib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -21,17 +21,22 @@ from rich.console import Console
 from stellarweaver import __version__
 from stellarweaver.changes import ChangeObservationUnknown, ChangesManager
 from stellarweaver.config import (
+    WORKSPACE_CONFIG,
     AppConfig,
+    LoadedConfig,
     ModelConfig,
     PolicyPreset,
     env_file_path,
     get_api_key,
-    load_config,
+    load_config_with_provenance,
+    public_config,
 )
 from stellarweaver.context import ContextBudgetExceeded, ContextManager
-from stellarweaver.domain import Message, ModelRequest, RunOutcome
+from stellarweaver.domain import AgentEvent, JSONDict, Message, ModelRequest, RunOutcome
 from stellarweaver.extensions import ExtensionManager
 from stellarweaver.policy import PolicyEngine
+from stellarweaver.policy.exposure import build_capability_snapshot
+from stellarweaver.policy.risk import fingerprint
 from stellarweaver.providers.base import ModelProvider, ProviderError
 from stellarweaver.providers.fake import FakeModel
 from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvider
@@ -125,6 +130,120 @@ def effective_config(
     return config.model_copy(update={"model": model, "policy": permissions})
 
 
+def launch_config(
+    workspace: Path,
+    config_path: Path | None,
+    provider: ProviderName | None,
+    policy: PolicyPreset | None,
+    stream: bool | None,
+    *,
+    trust_workspace: bool,
+) -> LoadedConfig:
+    loaded = load_config_with_provenance(workspace, config_path, trust_workspace=trust_workspace)
+    for warning in loaded.provenance.warnings:
+        typer.echo(f"Warning: {warning}", err=True)
+    overrides = tuple(
+        name
+        for name, value in (
+            ("model.provider", provider),
+            ("policy.preset", policy),
+            ("model.supports_streaming", stream),
+        )
+        if value is not None
+    )
+    return LoadedConfig(
+        effective_config(loaded.config, provider, policy, stream),
+        replace(loaded.provenance, cli_overrides=overrides),
+    )
+
+
+def active_control_paths(
+    workspace: Path,
+    config_path: Path | None,
+    policy_file: Path | None,
+    env_file: Path | None,
+    extensions: Path | None,
+) -> tuple[Path, ...]:
+    workspace_config = workspace / WORKSPACE_CONFIG
+    paths = (
+        workspace_config if not workspace_config.is_symlink() else None,
+        config_path,
+        policy_file,
+        env_file,
+        env_file_path(workspace, env_file),
+        extensions,
+    )
+    protected: list[Path] = []
+    for path in paths:
+        if path is None or not path.expanduser().is_file():
+            continue
+        absolute = path.expanduser().absolute()
+        resolved = absolute.resolve(strict=False)
+        for candidate in (absolute, resolved):
+            if (
+                candidate != workspace
+                and candidate.is_relative_to(workspace)
+                and candidate not in protected
+            ):
+                protected.append(candidate)
+    return tuple(protected)
+
+
+def config_receipt(settings: LoadedConfig) -> JSONDict:
+    return {
+        **asdict(settings.provenance),
+        "config_sha256": fingerprint(public_config(settings.config)),
+    }
+
+
+def save_cli_config(store: SessionStore, ui: TerminalUI, settings: LoadedConfig) -> None:
+    event = store.set_config(settings.config.model_dump(), provenance=asdict(settings.provenance))
+    if event is not None:
+        ui.event(event)
+
+
+def capability_event(
+    store: SessionStore,
+    ui: TerminalUI,
+    registry: ToolRegistry,
+    settings: LoadedConfig,
+    *,
+    phase: Literal["before_extensions", "ready"],
+    extensions_summary: tuple[JSONDict, ...] = (),
+) -> None:
+    snapshot = build_capability_snapshot(
+        registry,
+        settings.config,
+        entrypoint="cli",
+        provenance=config_receipt(settings),
+        extensions_summary=extensions_summary,
+    )
+    ui.event(store.append_event("run.capability_snapshot", {**snapshot, "phase": phase}))
+
+
+def cli_run_event(
+    event: AgentEvent,
+    store: SessionStore,
+    ui: TerminalUI,
+    registry: ToolRegistry,
+    settings: LoadedConfig,
+    *,
+    before_extensions: bool = False,
+    extensions_summary: tuple[JSONDict, ...] = (),
+) -> None:
+    ui.event(event)
+    if event.type == "run.started":
+        save_cli_config(store, ui, settings)
+        capability_event(
+            store,
+            ui,
+            registry,
+            settings,
+            phase="before_extensions" if before_extensions else "ready",
+            extensions_summary=extensions_summary,
+        )
+
+
 @asynccontextmanager
 async def task_extensions(
     registry: ToolRegistry,
@@ -133,6 +252,8 @@ async def task_extensions(
     config_path: Path | None,
     trusted: bool,
     skill_dirs: tuple[Path, ...],
+    *,
+    settings: LoadedConfig | None = None,
 ) -> AsyncIterator[None]:
     async with ExtensionManager(
         registry,
@@ -141,7 +262,11 @@ async def task_extensions(
         trusted=trusted,
         user_skill_dirs=skill_dirs,
         on_event=ui.event,
-    ):
+    ) as manager:
+        if settings is not None:
+            capability_event(
+                store, ui, registry, settings, phase="ready", extensions_summary=manager.catalog
+            )
         yield
 
 
@@ -252,26 +377,42 @@ async def execute_task(
     workspace = await asyncio.to_thread(workspace.resolve, strict=True)
     if not workspace.is_dir():
         raise ValueError("Workspace must be a directory")
-    config = effective_config(load_config(workspace, config_path), provider, policy, stream)
+    settings = launch_config(
+        workspace, config_path, provider, policy, stream, trust_workspace=trust_workspace
+    )
+    config = settings.config
+    protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
+    has_extensions = extensions is not None or trust_workspace or bool(skill_dirs)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
     ui = TerminalUI(json_output=json_output)
     try:
         with SessionStore(workspace, data_dir=data_dir) as store:
-            store.set_config(config.model_dump())
+            def on_event(event: AgentEvent) -> None:
+                cli_run_event(
+                    event, store, ui, agent.registry, settings, before_extensions=has_extensions
+                )
+
             agent = build_agent(
                 config,
                 model,
                 store,
-                on_event=ui.event,
+                on_event=on_event,
                 on_delta=ui.delta,
                 interactive=interactive and sys.stdin.isatty() and sys.stdout.isatty(),
                 approval=ui.approve,
                 policy_file=policy_file,
                 stream=stream is not False,
                 enable_web_search=True,
+                protected_paths=protected,
                 preflight=lambda registry: (
                     lambda: task_extensions(
-                        registry, store, ui, extensions, trust_workspace, skill_dirs
+                        registry,
+                        store,
+                        ui,
+                        extensions,
+                        trust_workspace,
+                        skill_dirs,
+                        settings=settings if has_extensions else None,
                     )
                 ),
             )
@@ -307,7 +448,11 @@ async def execute_chat(
     workspace = await asyncio.to_thread(workspace.resolve, strict=True)
     if not workspace.is_dir():
         raise ValueError("Workspace must be a directory")
-    config = effective_config(load_config(workspace, config_path), provider, policy, stream)
+    settings = launch_config(
+        workspace, config_path, provider, policy, stream, trust_workspace=trust_workspace
+    )
+    config = settings.config
+    protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
     ui = TerminalUI()
     last: RunOutcome | None = None
@@ -329,7 +474,20 @@ async def execute_chat(
                 artifacts_dir=store.artifacts_dir,
                 harness=config.harness,
             )
+            for path in protected:
+                registry.workspace.protect(path)
             attach_harness(registry, config)
+
+            def on_event(event: AgentEvent) -> None:
+                cli_run_event(
+                    event,
+                    store,
+                    ui,
+                    registry,
+                    settings,
+                    extensions_summary=extension_manager.catalog,
+                )
+
             agent = Agent(
                 model,
                 registry,
@@ -337,7 +495,7 @@ async def execute_chat(
                 context_config=config.context,
                 harness_config=config.harness,
                 store=store,
-                on_event=ui.event,
+                on_event=on_event,
                 on_delta=ui.delta,
                 stream=stream is not False,
                 max_retries=config.retry.max_retries,
@@ -346,7 +504,7 @@ async def execute_chat(
                 max_output_tokens=config.model.max_output_tokens,
                 enable_web_search=True,
             )
-            changes = ChangesManager(workspace, store, engine, on_event=ui.event)
+            changes = ChangesManager(registry.workspace, store, engine, on_event=ui.event)
             build_preset = engine.preset
 
             async def run(task: str, continued: bool) -> RunOutcome:
@@ -381,7 +539,7 @@ async def execute_chat(
                 )
 
             async def command(name: str, argument: str) -> str:
-                nonlocal model, config, last
+                nonlocal model, config, settings, last
                 try:
                     if name == "/model":
                         if not argument:
@@ -431,7 +589,13 @@ async def execute_chat(
                         previous = model
                         agent.set_provider(candidate)
                         model, config = candidate, next_config
-                        store.set_config(config.model_dump())
+                        provenance = settings.provenance
+                        overrides = (*provenance.cli_overrides, "model.model")
+                        settings = LoadedConfig(
+                            config,
+                            replace(provenance, cli_overrides=tuple(dict.fromkeys(overrides))),
+                        )
+                        save_cli_config(store, ui, settings)
                         store.append_event(
                             "model.changed",
                             {
@@ -456,7 +620,13 @@ async def execute_chat(
                                 "policy": config.policy.model_copy(update={"preset": engine.preset})
                             }
                         )
-                        store.set_config(config.model_dump())
+                        provenance = settings.provenance
+                        overrides = (*provenance.cli_overrides, "policy.preset")
+                        settings = LoadedConfig(
+                            config,
+                            replace(provenance, cli_overrides=tuple(dict.fromkeys(overrides))),
+                        )
+                        save_cli_config(store, ui, settings)
                         store.append_event("policy.mode_changed", {"preset": engine.preset})
                         return f"Policy: {engine.preset}. Existing scoped grants are unchanged."
                     if name == "/skill":
@@ -557,10 +727,15 @@ async def execute_resume(
     root = snapshot.workspace.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Recorded workspace must be a directory")
-    config = effective_config(load_config(root, config_path), provider, policy, stream)
+    settings = launch_config(
+        root, config_path, provider, policy, stream, trust_workspace=trust_workspace
+    )
+    config = settings.config
+    protected = active_control_paths(root, config_path, policy_file, env_file, extensions)
+    has_extensions = extensions is not None or trust_workspace or bool(skill_dirs)
     ui = TerminalUI(json_output=json_output)
     with SessionStore.open(session_id, workspace=root, data_dir=data_dir) as store:
-        store.set_config(config.model_dump())
+        store.protect_recovery_paths(protected)
         model = build_provider(config, root, provider, script, env_file, stream=stream)
         try:
             engine = PolicyEngine(
@@ -571,8 +746,6 @@ async def execute_resume(
                 policy_file=policy_file,
                 scoped_test_grants=config.harness.scoped_test_grants,
             )
-            if config.harness.scoped_test_grants:
-                engine.restore_test_grants(store.prior_test_grants())
             registry = ToolRegistry(
                 root,
                 engine,
@@ -580,7 +753,26 @@ async def execute_resume(
                 artifacts_dir=store.artifacts_dir,
                 harness=config.harness,
             )
+            for path in protected:
+                registry.workspace.protect(path)
             attach_harness(registry, config)
+            dropped = engine.restore_test_grants(
+                store.prior_test_grants(),
+                command_boundary=registry.command_boundary,
+                hooks_binding=registry.hooks.binding,
+            )
+
+            def on_event(event: AgentEvent) -> None:
+                cli_run_event(
+                    event, store, ui, registry, settings, before_extensions=has_extensions
+                )
+                if event.type == "run.started":
+                    ui.event(
+                        store.append_event(
+                            "session.authorization_restore", {"dropped_stale_grants": dropped}
+                        )
+                    )
+
             agent = Agent(
                 model,
                 registry,
@@ -588,10 +780,16 @@ async def execute_resume(
                 context_config=config.context,
                 harness_config=config.harness,
                 preflight=lambda: task_extensions(
-                    registry, store, ui, extensions, trust_workspace, skill_dirs
+                    registry,
+                    store,
+                    ui,
+                    extensions,
+                    trust_workspace,
+                    skill_dirs,
+                    settings=settings if has_extensions else None,
                 ),
                 store=store,
-                on_event=ui.event,
+                on_event=on_event,
                 on_delta=ui.delta,
                 stream=stream is not False,
                 max_retries=config.retry.max_retries,
@@ -713,7 +911,7 @@ def resume_command(
         bool,
         typer.Option(
             "--trust-workspace",
-            help="Trust project skills and permit authorized extension startup.",
+            help="Trust project settings and skills, and permit authorized extension startup.",
             rich_help_panel="Extensions",
         ),
     ] = False,
@@ -797,7 +995,7 @@ def exec_command(
         bool,
         typer.Option(
             "--trust-workspace",
-            help="Trust project skills and permit authorized extension startup.",
+            help="Trust project settings and skills, and permit authorized extension startup.",
             rich_help_panel="Extensions",
         ),
     ] = False,
@@ -859,7 +1057,7 @@ def chat_command(
         bool,
         typer.Option(
             "--trust-workspace",
-            help="Trust project skills and permit authorized extension startup.",
+            help="Trust project settings and skills, and permit authorized extension startup.",
             rich_help_panel="Extensions",
         ),
     ] = False,
@@ -907,6 +1105,9 @@ def doctor_command(
     workspace: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
     config: Annotated[Path | None, typer.Option("--config")] = None,
     env_file: Annotated[Path | None, typer.Option(help="Credential .env file.")] = None,
+    trust_workspace: Annotated[
+        bool, typer.Option("--trust-workspace", help="Trust this workspace's project settings.")
+    ] = False,
 ) -> None:
     """Inspect local setup; network access requires the explicit --check-model flag."""
     if offline and check_model:
@@ -915,13 +1116,22 @@ def doctor_command(
         root = workspace.resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Workspace must be a directory")
-        settings = load_config(root, config)
-        selected = provider or settings.model.provider
+        loaded = launch_config(root, config, provider, None, None, trust_workspace=trust_workspace)
+        settings = loaded.config
+        selected = settings.model.provider
         typer.echo(f"stellarweaver {__version__}; Python {sys.version.split()[0]}")
         typer.echo(f"workspace: {root}")
         typer.echo(f"git: {shutil.which('git') or 'missing'}")
         typer.echo(f"rg: {shutil.which('rg') or 'missing (Python search fallback available)'}")
         typer.echo(f"provider: {selected}; model: {settings.model.model}")
+        typer.echo(f"configuration source: {loaded.provenance.source_kind}")
+        typer.echo(f"effective configuration SHA-256: {config_receipt(loaded)['config_sha256']}")
+        protected = active_control_paths(root, config, None, env_file, None)
+        typer.echo(
+            f"workspace protection: {WORKSPACE_CONFIG} is protected from built-in writes; "
+            f"{len(protected)} control paths protected from built-in access; "
+            f"command backend: {settings.execution.backend}"
+        )
         key_status = "present" if get_api_key(settings.model, root, env_file) else "missing"
         typer.echo(f"API key: {key_status}; .env location: {env_file_path(root, env_file)}")
         if "example.com" in settings.model.base_url or "REPLACE" in settings.model.model:

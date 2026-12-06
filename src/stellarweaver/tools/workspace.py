@@ -8,6 +8,8 @@ from typing import Any
 
 import pathspec
 
+from stellarweaver.config import WORKSPACE_CONFIG
+
 MAX_EDIT_BYTES = 1024 * 1024
 SKIP_DIRECTORIES = frozenset(
     {
@@ -61,11 +63,12 @@ class Workspace:
 
     def protect(self, path: Path) -> None:
         """Freeze a runtime-owned location against all file tools and enumeration."""
-        resolved = path.resolve(strict=False)
-        if resolved not in self.protected_roots:
-            self.protected_roots = (*self.protected_roots, resolved)
+        absolute = path.expanduser().absolute()
+        for candidate in (absolute, absolute.resolve(strict=False)):
+            if candidate not in self.protected_roots:
+                self.protected_roots = (*self.protected_roots, candidate)
 
-    def _is_extra_protected(self, path: Path) -> bool:
+    def is_runtime_protected(self, path: Path) -> bool:
         return any(path == root or path.is_relative_to(root) for root in self.protected_roots)
 
     def relative(self, path: Path) -> str:
@@ -112,8 +115,17 @@ class Workspace:
                 return True
         return False
 
+    @staticmethod
+    def _is_write_protected(relative: str) -> bool:
+        return any(part.rstrip(" .").lower() == WORKSPACE_CONFIG for part in Path(relative).parts)
+
     def resolve(
-        self, value: str, *, allow_directory: bool = False, must_exist: bool = True
+        self,
+        value: str,
+        *,
+        allow_directory: bool = False,
+        must_exist: bool = True,
+        for_write: bool = False,
     ) -> Path:
         supplied = Path(value)
         windows = PureWindowsPath(value)
@@ -133,7 +145,11 @@ class Workspace:
             raise ToolError(
                 "INVALID_PATH", "Reserved Windows device paths are not supported.", {"path": value}
             )
-        if self.is_protected(value):
+        if (
+            self.is_protected(value)
+            or self.is_runtime_protected(self.root / supplied)
+            or (for_write and self._is_write_protected(value))
+        ):
             raise ToolError(
                 "PROTECTED_PATH", "This path is protected from built-in tools.", {"path": value}
             )
@@ -145,7 +161,12 @@ class Workspace:
             raise ToolError(
                 "PATH_OUTSIDE_WORKSPACE", "The resolved path leaves the workspace.", {"path": value}
             )
-        if self.is_protected(self.relative(candidate)) or self._is_extra_protected(candidate):
+        relative = self.relative(candidate)
+        if (
+            self.is_protected(relative)
+            or self.is_runtime_protected(candidate)
+            or (for_write and self._is_write_protected(relative))
+        ):
             raise ToolError("PROTECTED_PATH", "The resolved path is protected.", {"path": value})
         if must_exist and not candidate.exists():
             raise ToolError("FILE_NOT_FOUND", "Path does not exist.", {"path": value})
@@ -161,9 +182,12 @@ class Workspace:
 
     def is_ignored(self, relative: str, *, is_dir: bool = False, direct: bool = False) -> bool:
         path = self.root / relative
-        if self.is_protected(relative) or (
+        if self.is_protected(relative) or self.is_runtime_protected(path):
+            return True
+        if (
             self.protected_roots
-            and self._is_extra_protected(path if direct else path.resolve(strict=False))
+            and not direct
+            and self.is_runtime_protected(path.resolve(strict=False))
         ):
             return True
         if any(part in SKIP_DIRECTORIES for part in Path(relative).parts):

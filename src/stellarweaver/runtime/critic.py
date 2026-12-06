@@ -25,7 +25,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from stellarweaver.config import ExecutionConfig, terminal_minimal_harness
+from stellarweaver.config import AppConfig, ExecutionConfig, terminal_minimal_harness
 from stellarweaver.context import PrefixCacheAuditor
 from stellarweaver.context.manager import ContextBudgetExceeded, ContextSize, estimate_tokens
 from stellarweaver.domain import (
@@ -39,6 +39,7 @@ from stellarweaver.domain import (
     ToolResult,
 )
 from stellarweaver.policy import PolicyEngine
+from stellarweaver.policy.exposure import build_capability_snapshot
 from stellarweaver.providers.base import ProviderError
 from stellarweaver.runtime.budget import finish_cleanup
 from stellarweaver.runtime.loop import (
@@ -1527,6 +1528,20 @@ async def run_fresh_context_critic(
                 repair_reserve=repair_reserve,
             )
             _register_critic_tools(critic, executor, scratch_dir=scratch_dir)
+            await parent._emit(
+                "critic.capability_snapshot",
+                {
+                    "critic_round": round_index,
+                    "capability_snapshot": build_capability_snapshot(
+                        registry,
+                        AppConfig(execution=exec_cfg, harness=cfg),
+                        entrypoint="harbor",
+                        provenance={"source_kind": "harbor_settings"},
+                        execution_backend="harbor",
+                        critic=True,
+                    ),
+                },
+            )
             outcome = await critic.run(critic_prompt)
             if outcome.run_status == "cancelled":
                 raise asyncio.CancelledError(outcome.reason or "critic cancelled")

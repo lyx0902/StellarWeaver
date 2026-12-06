@@ -299,19 +299,40 @@ class PolicyEngine:
             }
         )
 
-    def restore_test_grants(self, decisions: list[dict[str, Any]]) -> None:
+    def restore_test_grants(
+        self,
+        decisions: list[dict[str, Any]],
+        *,
+        command_boundary: str | None = "",
+        hooks_binding: str | None = None,
+    ) -> int:
+        """Load compatible session grants and report ignored historical records.
+
+        Entrypoints pass the actual boundary; an explicit None means no runner.
+        Older direct callers can omit it and defer the exact boundary comparison
+        to the next invocation, whose scope is checked independently.
+        """
+        if not self.scoped_test_grants or self.preset == "read-only" or command_boundary is None:
+            return len(decisions)
+        dropped = 0
+        binding = self.binding()
         for decision in decisions:
             authorized = {**decision, "tool": "run_command"}
             if (
                 decision.get("session_test_grant") is True
                 and decision.get("authorization_tool") == "run_command"
                 and decision.get("decision") == "allow"
-                and decision.get("policy_binding") == self.binding()
+                and decision.get("policy_binding") == binding
                 and decision.get("workspace") == str(self.workspace)
+                and (not command_boundary or decision.get("command_boundary") == command_boundary)
+                and (hooks_binding is None or decision.get("hooks_binding") == hooks_binding)
                 and self.prohibition(authorized) is None
                 and (scope := self._development_scope(authorized)) is not None
             ):
                 self._session.add(scope)
+            else:
+                dropped += 1
+        return dropped
 
     def prohibition(self, invocation: dict[str, Any]) -> str | None:
         tool = invocation["tool"]

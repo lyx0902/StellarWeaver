@@ -49,7 +49,7 @@ def _read(ctx: ToolContext, name: str) -> tuple[bytes | None, bool]:
         raise ToolError(
             "INVALID_PATH", "Use a normalized project path outside repository metadata."
         )
-    target = ctx.workspace.resolve(name, must_exist=False)
+    target = ctx.workspace.resolve(name, must_exist=False, for_write=True)
     if target != ctx.workspace.root / name:
         raise ToolError("INVALID_PATH", "Patch staging requires direct regular-file paths.")
     if not target.exists():

@@ -1,15 +1,18 @@
 """Strict configuration, with API credentials kept outside serializable settings."""
 
+import hashlib
 import os
 import re
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from stellarweaver.domain import DEFAULT_CONTEXT_WINDOW_TOKENS
+from stellarweaver.domain import DEFAULT_CONTEXT_WINDOW_TOKENS, JSONDict
 
 
 class StrictConfig(BaseModel):
@@ -182,6 +185,152 @@ class AppConfig(StrictConfig):
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
 
 
+def public_config(config: AppConfig) -> JSONDict:
+    """Project typed settings for receipts without credentials in the endpoint URL."""
+    public = config.model_dump(mode="json")
+    endpoint = urlsplit(config.model.base_url)
+    hostname = endpoint.hostname or ""
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    if endpoint.port is not None:
+        hostname += f":{endpoint.port}"
+    public["model"]["base_url"] = urlunsplit((endpoint.scheme, hostname, endpoint.path, "", ""))
+    return public
+
+
+WORKSPACE_CONFIG = "stellarweaver.toml"
+
+
+@dataclass(frozen=True)
+class ConfigProvenance:
+    source_kind: Literal["defaults", "operator_config", "workspace_preference", "workspace_trusted"]
+    operator_config_path: str | None = None
+    operator_config_sha256: str | None = None
+    workspace_config_path: str | None = None
+    workspace_config_sha256: str | None = None
+    workspace_config_trusted: bool = False
+    applied_workspace_fields: tuple[str, ...] = ()
+    ignored_security_fields: tuple[str, ...] = ()
+    cli_overrides: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LoadedConfig:
+    config: AppConfig
+    provenance: ConfigProvenance
+
+
+# Every current field affects execution, data handling, or resource use. Add only
+# reviewed, inert preferences here when the configuration model supports them.
+_WORKSPACE_PREFERENCES: frozenset[str] = frozenset()
+_TRUST_GUIDANCE = "Review the file and use --config PATH to select it explicitly."
+
+
+def _config_fields(data: dict[str, Any]) -> tuple[str, ...]:
+    """Name known settings without echoing repository-controlled values or arbitrary keys."""
+    fields: set[str] = set()
+    for section, values in data.items():
+        schema = AppConfig.model_fields.get(section)
+        if schema is None:
+            fields.add("<unknown setting>")
+        elif isinstance(values, dict) and values:
+            model = schema.annotation
+            assert isinstance(model, type) and issubclass(model, StrictConfig)
+            for name in values:
+                fields.add(f"{section}.{name}" if name in model.model_fields else f"{section}.*")
+        else:
+            fields.add(section)
+    return tuple(sorted(fields))
+
+
+def load_config_with_provenance(
+    workspace: Path, config_path: Path | None = None, *, trust_workspace: bool = False
+) -> LoadedConfig:
+    """Resolve the launch configuration from one trusted source or safe project preferences."""
+    if config_path is not None:
+        path = config_path.expanduser().absolute()
+        if not path.is_file():
+            raise FileNotFoundError(f"Configuration file does not exist: {path}")
+        raw = path.read_bytes()
+        return LoadedConfig(
+            AppConfig.model_validate(tomllib.loads(raw.decode("utf-8"))),
+            ConfigProvenance(
+                "operator_config",
+                operator_config_path=str(path),
+                operator_config_sha256=hashlib.sha256(raw).hexdigest(),
+            ),
+        )
+
+    path = workspace.resolve() / WORKSPACE_CONFIG
+    if not path.is_symlink() and not path.is_file():
+        return LoadedConfig(AppConfig(), ConfigProvenance("defaults"))
+    if path.is_symlink():
+        if trust_workspace:
+            raise ValueError(
+                f"Implicit {WORKSPACE_CONFIG} must not be a symbolic link. {_TRUST_GUIDANCE}"
+            )
+        return LoadedConfig(
+            AppConfig(),
+            ConfigProvenance(
+                "workspace_preference",
+                workspace_config_path=str(path),
+                warnings=(f"Ignored symbolic-link workspace configuration. {_TRUST_GUIDANCE}",),
+            ),
+        )
+
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        if trust_workspace:
+            raise ValueError("Trusted workspace configuration is not valid UTF-8 TOML.") from None
+        return LoadedConfig(
+            AppConfig(),
+            ConfigProvenance(
+                "workspace_preference",
+                workspace_config_path=str(path),
+                workspace_config_sha256=digest,
+                warnings=(f"Ignored unreadable workspace configuration. {_TRUST_GUIDANCE}",),
+            ),
+        )
+    fields = _config_fields(data)
+    if trust_workspace:
+        return LoadedConfig(
+            AppConfig.model_validate(data),
+            ConfigProvenance(
+                "workspace_trusted",
+                workspace_config_path=str(path),
+                workspace_config_sha256=digest,
+                workspace_config_trusted=True,
+                applied_workspace_fields=fields,
+            ),
+        )
+
+    preferences: dict[str, dict[str, Any]] = {}
+    applied = tuple(field for field in fields if field in _WORKSPACE_PREFERENCES)
+    for field in applied:
+        section, name = field.split(".", 1)
+        preferences.setdefault(section, {})[name] = data[section][name]
+    ignored = tuple(field for field in fields if field not in _WORKSPACE_PREFERENCES)
+    return LoadedConfig(
+        AppConfig.model_validate(preferences),
+        ConfigProvenance(
+            "workspace_preference",
+            workspace_config_path=str(path),
+            workspace_config_sha256=digest,
+            applied_workspace_fields=applied,
+            ignored_security_fields=ignored,
+            warnings=(
+                (f"Ignored untrusted workspace settings ({', '.join(ignored)}). {_TRUST_GUIDANCE}",)
+                if ignored
+                else ()
+            ),
+        ),
+    )
+
+
 def swe_python_harness(*, include_linter: bool = False, **overrides: Any) -> HarnessConfig:
     """Named profile for Python repository benchmarks (SWE-bench / SWE-bench Pro)."""
     defaults: dict[str, Any] = {
@@ -303,14 +452,7 @@ def long_horizon_deepseek_flash(
 
 
 def load_config(workspace: Path, config_path: Path | None = None) -> AppConfig:
-    """Read data-only TOML; no repository program or policy file is executed."""
-    path = config_path if config_path is not None else workspace / "stellarweaver.toml"
-    if not path.is_file():
-        if config_path is not None:
-            raise FileNotFoundError(f"Configuration file does not exist: {path}")
-        return AppConfig()
-    with path.open("rb") as file:
-        return AppConfig.model_validate(tomllib.load(file))
+    return load_config_with_provenance(workspace, config_path).config
 
 
 def env_file_path(workspace: Path, env_path: Path | None = None) -> Path:

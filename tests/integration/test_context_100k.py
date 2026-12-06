@@ -31,11 +31,12 @@ async def test_deepseek_capability_tracks_default_and_explicit_workspace_config(
         assert FakeModel().capabilities().context_window_tokens == 200_000
     finally:
         await provider.aclose()
-    (tmp_path / "stellarweaver.toml").write_text(
+    config = tmp_path / "stellarweaver.toml"
+    config.write_text(
         "[model]\ncontext_window_tokens = 32768\n[limits]\nmax_input_tokens_total = 200000\n",
         encoding="utf-8",
     )
-    settings = load_config(tmp_path)
+    settings = load_config(tmp_path, config)
     provider = OpenAICompatibleChatProvider(settings.model, "offline-placeholder-not-a-real-key")
     try:
         assert provider.capabilities().context_window_tokens == 32768

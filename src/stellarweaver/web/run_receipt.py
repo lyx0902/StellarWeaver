@@ -36,6 +36,7 @@ def run_settings(
     continuation: str | None,
     approval_ttl: float,
     metered: bool,
+    capability_snapshot: JSONDict | None = None,
 ) -> JSONDict:
     is_agent = purpose == "agent"
     is_online = is_agent and config.model.provider != "fake"
@@ -106,7 +107,16 @@ def run_settings(
         if isolation is not None and purpose != "undo"
         else None,
     }
-    return {**settings, "config_sha256": fingerprint(settings)}
+    return {
+        **settings,
+        "config_sha256": fingerprint(settings),
+        "config_provenance": {
+            "source_kind": "server_settings",
+            "sources": ["service_environment", "database_run_settings"],
+            "workspace_toml_loaded": False,
+        },
+        **({"capability_snapshot": capability_snapshot} if capability_snapshot is not None else {}),
+    }
 
 
 def model_telemetry(payload: JSONDict) -> JSONDict:
@@ -134,6 +144,8 @@ def public_receipt_event(kind: str, payload: JSONDict) -> JSONDict | None:
     if kind in {"run.settings", "run.receipt"}:
         # These Web-only events are constructed here from typed settings and scalar fields.
         return payload
+    if kind == "run.authorization_restore":
+        return _pick(payload, "dropped_stale_grants")
     if kind == "cache.prefix_diverged":
         return _pick(
             payload,

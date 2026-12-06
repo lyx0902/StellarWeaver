@@ -38,6 +38,8 @@ def test_workbench_settings_fingerprint_excludes_private_transport(tmp_path: Pat
     assert settings == run_settings(config, runner, **arguments)
     assert settings["config_sha256"] != run_settings(config, None, **arguments)["config_sha256"]
     assert settings["revision"] == "123456abcdef"
+    assert settings["config_provenance"]["sources"] == ["service_environment", "database_run_settings"]
+    assert settings["config_provenance"]["workspace_toml_loaded"] is False
     assert settings["budget"]["member_token_quota"] == "weekly"
     assert settings["budget"]["cumulative_run_limits"] is False
     assert settings["budget"]["guidance"] == "inactive_without_run_limits"

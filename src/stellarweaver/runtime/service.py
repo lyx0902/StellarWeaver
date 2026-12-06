@@ -1,6 +1,6 @@
 """Shared composition for CLI and browser runs, without either UI."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from stellarweaver.config import AppConfig
@@ -38,6 +38,7 @@ def attach_harness(registry: ToolRegistry, config: AppConfig) -> None:
             isolation,
             pipeline_metrics=config.harness.pipeline_metrics,
             incremental_snapshots=config.harness.incremental_sandbox_snapshots,
+            workspace=registry.workspace,
         )
         registry.command_boundary = fingerprint(config.execution.model_dump())
         registry.sandbox_commands = None if isolation.allow_argv else isolation.commands
@@ -79,6 +80,7 @@ def build_agent(
     adaptive_round_retention: bool = False,
     allow_benchmark_staging: bool = False,
     enforce_exploration_caps: bool = False,
+    protected_paths: Sequence[Path] = (),
 ) -> Agent:
     engine = PolicyEngine(
         config.policy.preset,
@@ -102,6 +104,8 @@ def build_agent(
         sandbox_commands=sandbox_commands,
         harness=config.harness,
     )
+    for path in protected_paths:
+        registry.workspace.protect(path)
     if not chat_only:
         attach_harness(registry, config)
     return Agent(

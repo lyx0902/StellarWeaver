@@ -40,7 +40,7 @@ def direct_target(workspace: Workspace, relative: str) -> Path:
         )
     ):
         raise ToolError("INVALID_PATH", "Use a normalized project file path.")
-    target = workspace.resolve(relative, must_exist=False)
+    target = workspace.resolve(relative, must_exist=False, for_write=True)
     raw = workspace.root / relative
     if target != raw or any(
         item.is_symlink()

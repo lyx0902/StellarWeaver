@@ -294,7 +294,7 @@ async def prepare_read_file(args: ReadFileArgs, ctx: ToolContext) -> PreparedToo
 async def prepare_create_file(args: CreateFileArgs, ctx: ToolContext) -> PreparedTool:
     from stellarweaver.tools.registry import PreparedTool
 
-    path = ctx.workspace.resolve(args.path, must_exist=False)
+    path = ctx.workspace.resolve(args.path, must_exist=False, for_write=True)
     if path.exists():
         raise ToolError("FILE_EXISTS", "create_file never overwrites an existing path.")
     content = args.content.encode("utf-8")
@@ -304,14 +304,14 @@ async def prepare_create_file(args: CreateFileArgs, ctx: ToolContext) -> Prepare
     diff = _diff(relative, "", args.content)
 
     async def recheck() -> None:
-        checked = ctx.workspace.resolve(args.path, must_exist=False)
+        checked = ctx.workspace.resolve(args.path, must_exist=False, for_write=True)
         if checked != path or checked.exists():
             raise ToolError("FILE_CHANGED", "New-file target changed during authorization.")
 
     async def execute() -> dict[str, Any]:
         await recheck()
         path.parent.mkdir(parents=True, exist_ok=True)
-        ctx.workspace.resolve(args.path, must_exist=False)
+        ctx.workspace.resolve(args.path, must_exist=False, for_write=True)
         ctx.artifacts_dir.mkdir(parents=True, exist_ok=True)
         artifact = ctx.artifacts_dir / f"{ctx.operation_id}.diff"
         write_durable(artifact, diff.encode("utf-8"))
@@ -440,7 +440,7 @@ async def prepare_edit_file(
 ) -> PreparedTool:
     from stellarweaver.tools.registry import PreparedTool
 
-    path = ctx.workspace.resolve(args.path)
+    path = ctx.workspace.resolve(args.path, for_write=True)
     old_bytes, text = _text_bytes(path)
     old_hash = sha256_bytes(old_bytes)
     original_mode = stat.S_IMODE(path.stat().st_mode)
@@ -487,7 +487,7 @@ async def prepare_edit_file(
     diff = _diff(relative, text, new_text, mark_unterminated=batch)
 
     async def recheck() -> None:
-        checked = ctx.workspace.resolve(args.path)
+        checked = ctx.workspace.resolve(args.path, for_write=True)
         current, _ = _text_bytes(checked)
         actual = sha256_bytes(current)
         if (

@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,8 @@ from stellarweaver.session.locking import (
     WriterLock,
     workspace_write_lock,
 )
+from stellarweaver.session.recovery import inspect_file, recovery_classification
+from stellarweaver.tools.workspace import Workspace
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -258,6 +261,8 @@ def list_sessions(data_dir: Path | None = None, workspace: Path | None = None) -
 
 
 class SessionStore:
+    _recovery_paths: tuple[Path, ...] = ()
+
     def __init__(self, workspace: Path, data_dir: Path | None = None) -> None:
         self.workspace = workspace.expanduser().resolve(strict=True)
         if not self.workspace.is_dir():
@@ -350,6 +355,15 @@ class SessionStore:
                 AgentEvent(**json.loads(row[0]))
                 for row in connection.execute("SELECT event_json FROM events ORDER BY seq")
             )
+            receipt = next(
+                (event.payload for event in reversed(events) if event.type == "session.config_provenance"),
+                None,
+            )
+            if receipt is not None and isinstance(receipt.get("config_sha256"), str):
+                metadata["config_sha256"] = receipt["config_sha256"]
+                metadata["config_provenance"] = {
+                    key: value for key, value in receipt.items() if key != "config_sha256"
+                }
             operations = tuple(
                 dict(row)
                 for row in connection.execute("SELECT * FROM tool_executions ORDER BY rowid")
@@ -678,7 +692,7 @@ class SessionStore:
             json.loads(row[0])
             for row in self.connection.execute("""
                 SELECT decision_json FROM tool_executions
-                WHERE decision_json IS NOT NULL
+                WHERE decision_json IS NOT NULL AND intent_json IS NOT NULL
                   AND json_extract(decision_json, '$.session_test_grant') = 1
                 ORDER BY rowid DESC LIMIT 256
                 """)
@@ -714,23 +728,38 @@ class SessionStore:
         ).fetchone()
         return None if row is None else self._checkpoint_row(row)
 
-    def set_config(self, snapshot: JSONDict) -> None:
+    def set_config(
+        self, snapshot: JSONDict, *, provenance: JSONDict | None = None
+    ) -> AgentEvent | None:
         """Store only typed public settings, never arbitrary credential fields."""
-        from urllib.parse import urlsplit, urlunsplit
+        from stellarweaver.config import AppConfig, public_config
+        from stellarweaver.policy.risk import fingerprint
 
-        from stellarweaver.config import AppConfig
-
-        public = AppConfig.model_validate(snapshot).model_dump(mode="json")
-        endpoint = urlsplit(public["model"]["base_url"])
-        hostname = endpoint.hostname or ""
-        if ":" in hostname:
-            hostname = f"[{hostname}]"
-        if endpoint.port is not None:
-            hostname += f":{endpoint.port}"
-        public["model"]["base_url"] = urlunsplit((endpoint.scheme, hostname, endpoint.path, "", ""))
+        public = public_config(AppConfig.model_validate(snapshot))
         with self.connection:
             self.connection.execute(
                 "UPDATE sessions SET config_json=?,updated_at=?", (_json(public), now())
+            )
+            if provenance is None:
+                return None
+            allowed = (
+                "source_kind",
+                "operator_config_path",
+                "operator_config_sha256",
+                "workspace_config_path",
+                "workspace_config_sha256",
+                "workspace_config_trusted",
+                "applied_workspace_fields",
+                "ignored_security_fields",
+                "cli_overrides",
+                "warnings",
+            )
+            return self._event(
+                "session.config_provenance",
+                {
+                    **{key: provenance[key] for key in allowed if key in provenance},
+                    "config_sha256": fingerprint(public),
+                },
             )
 
     def finish(self, outcome: JSONDict) -> None:
@@ -753,6 +782,15 @@ class SessionStore:
             )
             return self._event(event_type, outcome)
 
+    def protect_recovery_paths(self, paths: Sequence[Path]) -> None:
+        self._recovery_paths = tuple(paths)
+
+    def _recovery_workspace(self) -> Workspace:
+        workspace = Workspace(self.workspace)
+        for path in (self.directory, *self._recovery_paths):
+            workspace.protect(path)
+        return workspace
+
     def reconcile(self) -> JSONDict:
         """Coordinate tools and undo from evidence, never repeat a filesystem action."""
         with workspace_write_lock(self.workspace):
@@ -765,7 +803,6 @@ class SessionStore:
     def _reconcile_tools(self) -> JSONDict:
         """Resolve incomplete tool rounds from evidence, never execute a tool."""
         from stellarweaver.tools.patch_write import inspect_patch
-        from stellarweaver.tools.workspace import Workspace
 
         reports: list[JSONDict] = []
         # V1 persisted assistant messages before creating any planned journal rows.
@@ -794,6 +831,10 @@ class SessionStore:
         attention = any(
             result.status == "unknown"
             or (
+                result.data.get("code") == "RECOVERED_FROM_STATE"
+                and result.data.get("recovery_classification") == "unknown"
+            )
+            or (
                 result.status == "blocked"
                 and str(result.data.get("code", "")).startswith("RECOVERY_")
             )
@@ -821,14 +862,10 @@ class SessionStore:
                 data.update({"code": "PERMISSION_DENIED", "decision": decision["decision"]})
             if state == "started":
                 if row["tool_name"] == "apply_patch":
-                    workspace = Workspace(self.workspace)
-                    workspace.protect(self.directory)
-                    status, content, details = inspect_patch(workspace, intent)
+                    status, content, details = inspect_patch(self._recovery_workspace(), intent)
                     data.update(details)
                 elif row["tool_name"] in {"create_file", "edit_file"}:
-                    status, content, details = self._reconcile_file(
-                        json.loads(row["intent_json"] or "{}")
-                    )
+                    status, content, details = inspect_file(self._recovery_workspace(), intent)
                     data.update(details)
                 elif row["tool_name"] == "run_command":
                     status = "unknown"
@@ -844,7 +881,9 @@ class SessionStore:
                     status = "blocked"
                     content = "Read-only tool interrupted without a saved result; it was not rerun."
                     data["code"] = "RECOVERY_RESULT_UNAVAILABLE"
-            needs_attention = status in {"unknown", "blocked"}
+            classification = recovery_classification(state, data)
+            data["recovery_classification"] = classification
+            needs_attention = status in {"unknown", "blocked"} or classification in {"conflict", "unknown"}
             attention = attention or needs_attention
             artifacts = tuple(
                 str(intent[key])
@@ -908,6 +947,7 @@ class SessionStore:
             outcome = {
                 **intent,
                 **data,
+                "recovery_classification": recovery_classification("started", data),
                 "status": status,
                 "message": content,
                 "requires_attention": status != "ok",
@@ -928,14 +968,12 @@ class SessionStore:
             )
 
     def _inspect_undo_state(self, intent: JSONDict) -> tuple[str, str, JSONDict]:
-        from stellarweaver.tools.workspace import MAX_EDIT_BYTES, ToolError, Workspace
+        from stellarweaver.tools.workspace import MAX_EDIT_BYTES, ToolError
 
         if "files" in intent:
             from stellarweaver.tools.patch_write import inspect_patch
 
-            workspace = Workspace(self.workspace)
-            workspace.protect(self.directory)
-            return inspect_patch(workspace, intent, undo=True)
+            return inspect_patch(self._recovery_workspace(), intent, undo=True)
 
         details: JSONDict = {"code": "UNDO_RECOVERY_CONFLICT", "recovered_from_state": False}
         relative, desired, mode = (
@@ -952,8 +990,7 @@ class SessionStore:
         ):
             return "unknown", "Interrupted undo has an invalid restore hash.", details
         try:
-            workspace = Workspace(self.workspace)
-            workspace.protect(self.directory)
+            workspace = self._recovery_workspace()
             path = workspace.resolve(relative, must_exist=False)
             raw = self.workspace / relative
             if raw.is_symlink() or any(
@@ -1027,110 +1064,6 @@ class SessionStore:
                 "unknown",
                 "Undo target could not be safely inspected; workspace preserved.",
                 {**details, "actual_state": "unavailable", "error_type": type(exc).__name__},
-            )
-
-    def _reconcile_file(self, intent: JSONDict) -> tuple[ToolStatus, str, JSONDict]:
-        from stellarweaver.tools.workspace import MAX_EDIT_BYTES, ToolError, Workspace
-
-        details: JSONDict = {
-            "code": "RECOVERY_FILE_CONFLICT",
-            "recovered_from_state": False,
-            "executed": None,
-        }
-        relative = intent.get("path")
-        if not isinstance(relative, str) or not isinstance(intent.get("after_sha256"), str):
-            return "unknown", "File recovery journal lacks path or expected hash.", details
-        details["path"] = relative
-        try:
-            workspace = Workspace(self.workspace)
-            workspace.protect(self.directory)
-            path = workspace.resolve(relative, must_exist=False)
-            # Links and type changes cannot establish that the original file was modified.
-            current = self.workspace / relative
-            for candidate in (current, *current.parents):
-                if candidate == self.workspace:
-                    break
-                if candidate.is_symlink():
-                    return (
-                        "unknown",
-                        "File type changed to a symlink; preserved without changes.",
-                        {**details, "actual_state": "symlink"},
-                    )
-            if not path.exists():
-                if intent.get("before_sha256") is None:
-                    return (
-                        "blocked",
-                        "New file is absent; no completed creation was observed.",
-                        {
-                            **details,
-                            "code": "RECOVERY_NOT_EXECUTED",
-                            "actual_state": "missing",
-                            "executed": False,
-                        },
-                    )
-                return (
-                    "unknown",
-                    "File is missing; preserved workspace without changes.",
-                    {**details, "actual_state": "missing"},
-                )
-            if not path.is_file():
-                return (
-                    "unknown",
-                    "Expected file has changed type; preserved without changes.",
-                    {**details, "actual_state": "not_file"},
-                )
-            mode = stat.S_IMODE(path.stat().st_mode)
-            if intent.get("mode") is not None and mode != intent["mode"]:
-                return (
-                    "unknown",
-                    "File permissions changed; preserved without changes.",
-                    {**details, "actual_state": "permissions_changed", "actual_mode": mode},
-                )
-            with path.open("rb") as stream:
-                observed = stream.read(MAX_EDIT_BYTES + 1)
-            if len(observed) > MAX_EDIT_BYTES:
-                return (
-                    "unknown",
-                    "File grew beyond the edit limit; preserved without changes.",
-                    {**details, "actual_state": "too_large"},
-                )
-            actual = hashlib.sha256(observed).hexdigest()
-            details["actual_sha256"] = actual
-            if actual == intent["after_sha256"]:
-                return (
-                    "ok",
-                    "Expected file contents are present; recovered from file state without reapplying the edit.",
-                    {
-                        **intent,
-                        **details,
-                        "code": "RECOVERED_FROM_STATE",
-                        "recovered_from_state": True,
-                        "mode": mode,
-                        "executed": True,
-                    },
-                )
-            if actual == intent.get("before_sha256"):
-                return (
-                    "blocked",
-                    "File still matches its before hash; no completed edit was observed.",
-                    {**details, "code": "RECOVERY_NOT_EXECUTED", "executed": False},
-                )
-            return (
-                "unknown",
-                "File matches neither before nor after hash; preserve it and read again before editing.",
-                details,
-            )
-        except PermissionError:
-            return (
-                "unknown",
-                "File cannot be read because permissions changed.",
-                {**details, "actual_state": "permission_denied"},
-            )
-        except (OSError, ValueError, ToolError) as exc:
-            return (
-                "unknown",
-                f"File recovery cannot safely inspect the path: {exc}",
-                {**details, "actual_state": "unavailable"},
             )
 
     def close(self) -> None:

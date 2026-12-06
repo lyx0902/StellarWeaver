@@ -415,7 +415,8 @@ def test_cli_respects_streaming_configuration_unless_explicitly_overridden(
 
     monkeypatch.setenv("STELLARWEAVER_API_KEY", "offline-test-key")
     monkeypatch.setattr("stellarweaver.cli.OpenAICompatibleChatProvider", ConfiguredProvider)
-    (tmp_path / "stellarweaver.toml").write_text(
+    config = tmp_path / "stellarweaver.toml"
+    config.write_text(
         f'[model]\nprovider = "deepseek"\nsupports_streaming = {str(configured).lower()}\n'
     )
     args = [
@@ -423,6 +424,8 @@ def test_cli_respects_streaming_configuration_unless_explicitly_overridden(
         "offline fixture",
         "-w",
         str(tmp_path),
+        "--config",
+        str(config),
         "--data-dir",
         str(tmp_path / "state"),
         "--json",

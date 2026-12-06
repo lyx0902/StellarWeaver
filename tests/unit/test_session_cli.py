@@ -119,12 +119,22 @@ def test_configuration_snapshot_records_cli_overrides_without_credentials(
         ],
     )
     assert result.exit_code == 0, result.output
-    outcome = json.loads(result.output.splitlines()[-1])["payload"]
+    outcome = json.loads(result.stdout.splitlines()[-1])["payload"]
     snapshot = SessionStore.inspect(outcome["state_path"])
     public = json.loads(snapshot.metadata["config_json"])
     assert public["model"]["provider"] == "fake"
     assert public["model"]["supports_streaming"] is True
     assert public["policy"]["preset"] == "read-only"
+    provenance = snapshot.metadata["config_provenance"]
+    assert provenance["source_kind"] == "workspace_preference"
+    assert provenance["ignored_security_fields"] == ["model.provider", "model.supports_streaming"]
+    assert provenance["cli_overrides"] == [
+        "model.provider",
+        "policy.preset",
+        "model.supports_streaming",
+    ]
+    event = next(event for event in snapshot.events if event.type == "session.config_provenance")
+    assert snapshot.metadata["config_sha256"] == event.payload["config_sha256"]
     assert secret not in json.dumps(snapshot.as_dict())
     assert secret.encode() not in Path(outcome["state_path"]).read_bytes()
 

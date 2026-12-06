@@ -40,6 +40,7 @@ from stellarweaver.evals.swebench_pilot import (
     register_fixed_tools,
 )
 from stellarweaver.policy import DEVELOPMENT_TOOLS
+from stellarweaver.policy.exposure import build_capability_snapshot
 from stellarweaver.policy.risk import HARD_PATH_ERRORS, POLICY_VERSION
 from stellarweaver.providers.fake import FakeModel
 from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvider
@@ -662,6 +663,13 @@ async def solve_task(
                     )
                 },
             )
+            capability_snapshot = build_capability_snapshot(
+                agent.registry,
+                config,
+                entrypoint="swebench",
+                provenance={"source_kind": "frozen_evaluation"},
+                execution_backend="docker",
+            )
             schemas = agent.registry.schemas()
             allowed = {schema["function"]["name"] for schema in schemas}
             optional = allowed & (
@@ -710,6 +718,7 @@ async def solve_task(
                 failure_category = "provider_error"
             evidence = {
                 "session_id": store.session_id,
+                "capability_snapshot": capability_snapshot,
                 "outcome": asdict(outcome),
                 "tools": [asdict(tool) for tool in agent.results],
                 "cached_input_tokens": (
@@ -784,6 +793,11 @@ def state(case: Path) -> JSONDict:
                 **value,
                 "status": report["outcome"]["run_status"],
                 **{key: report[key] for key in ("candidate_status", "patch_sha256", "provider")},
+                **(
+                    {"capability_snapshot": report["capability_snapshot"]}
+                    if "capability_snapshot" in report
+                    else {}
+                ),
             }
         return {**value, "status": "interrupted"}
     return value
