@@ -113,6 +113,7 @@ HarnessProfile = Literal["custom", "swe-python", "terminal-minimal"]
 CompletionEvidenceReminderVersion = Literal["v1", "v2"]
 FreshContextCriticMode = Literal["active", "shadow"]
 FreshContextCriticBudgetMode = Literal["limited", "shared"]
+FreshContextCriticHandoffPolicy = Literal["blocking_only", "verified_warnings"]
 
 
 class HarnessConfig(StrictConfig):
@@ -148,6 +149,7 @@ class HarnessConfig(StrictConfig):
     fresh_context_critic: bool = False
     fresh_context_critic_mode: FreshContextCriticMode = "shadow"
     fresh_context_critic_budget_mode: FreshContextCriticBudgetMode = "limited"
+    fresh_context_critic_handoff_policy: FreshContextCriticHandoffPolicy = "blocking_only"
     fresh_context_critic_max_rounds: int = Field(default=1, ge=1, le=2)
     fresh_context_critic_max_model_calls: int = Field(default=12, ge=2, le=40)
     fresh_context_critic_max_tool_calls: int = Field(default=18, ge=1, le=60)

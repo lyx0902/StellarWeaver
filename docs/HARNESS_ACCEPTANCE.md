@@ -299,8 +299,16 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 
 定向 P0 回归共 16 项通过。独立临时 PostgreSQL 的联合演练中，同批次恢复、缺失制品降级、错误批次检出均通过，16 张租户表保留 RLS，跨租户结果为 0 行。演练同时核对了中断操作的恢复分类、历史授权失效、归档分页与历史分叉。 [联合演练规程](DATABASE.md#独立联合恢复演练)
 
+## Critic 有据告警回传实验开关（2026-12-06，离线就绪）
+
+针对 Phase 1 实测中 Critic 已复现问题却降级为 `warning` + `pass` 导致证据被丢弃的缺口，在保留原有 `pass/fail` 裁决语义的前提下，将“是否回传主 Agent”解耦为默认关闭的实验开关 `fresh_context_critic_handoff_policy`（默认 `"blocking_only"`，可选 `"verified_warnings"`）：
+
+- **逐条收据严查与仅附匹配收据**：`verified_warnings` 下，`submit_critique` 对 `warning` 启用与 `blocking` 同等的单收据校验（缺失字段、未知 `call_id` 或摘录不匹配原始输出时触发 `INVALID_CRITIQUE` 自纠）；回传消息仅渲染真正匹配的 `matched_call_ids`，自动剔除夹带的无效/不匹配收据，且零告警不唤醒主 Agent。 [配置](../src/stellarweaver/config.py) · [Critic 路由](../src/stellarweaver/runtime/critic.py) · [主循环](../src/stellarweaver/runtime/loop.py)
+- **非阻断复核模板与审计护栏**：新增 `CRITIC_ADVISORY_HANDOFF_TEMPLATE`（强调先核对公开题面、未确认违约不得修改可工作交付物），并纳入 Harbor `manifest.json` 指纹与 `summarize_harbor_job()` 批次锁定校验；三态容器审计与清理护栏（`workspace_mutated` / `cleanup_failed` / `workspace_audit_unverified`）同样阻断告警回传。 [Harbor 集成](../src/stellarweaver/evals/terminal_bench.py)
+- **离线验证结果（未发起在线 API 实战）**：新增 6 组（9 项）离线单测覆盖策略解析、同提交 `config_sha256` 隔离、单收据校验与匹配收据过滤、零告警不唤醒、脏写阻断及批次锁定；Critic / TB4.1 / Harness / 安全矩阵定向离线测试 **106 项全绿**，`ruff` 与 `mypy`（112 文件）零告警。后续在线验证须在同一提交上仅切换 `blocking_only` vs `verified_warnings`，优先用冻结候选对照（含误修率哨兵）。 [专项测试](../tests/unit/test_fresh_context_critic.py)
+
 ## 后续验证
 
-- **Fresh-Context Critic 阶段收口与 Phase 2 演进（延后按需立项）**：Phase 1（同模型共享容器 + 提示词调优）已完成工程底座、`0` 误报（`mvcc` 15/15、`vpp` 5/5）及冻结隔离 `fail`（`fin-saccr-rwa` 22/24）闭环并收口；后续如需提升真实混合容器下的拦截率，转向 **Phase 2 架构升级**（异构更强裁判模型 + 仅暴露指定交付物的硬只读隔离 + 收窄 `warning` 逃生舱）。
+- **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。
 - **Terminal-Bench 4.1 路线 A 基线刷新（按需）**：在谷期运行 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 刷新完整 19 题主基线，仍与 4 题多容器专项及 7+1 回归独立汇报，详见 [TB4.1Subset23.md](TB4.1Subset23.md) 与 [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md)。
 - **评测后延迟特性与工作台演进**：`fork_agent` 父前缀共享子代理、工作台托管后台 Shell 与受控记忆、IDE 应用补丁后的验证回传、联合备份恢复，以及 Web MCP/OIDC 与外部安全套件评测，见 [ROADMAP.md](ROADMAP.md#评测完成后的延迟实现项post-eval-backlog)。

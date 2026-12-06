@@ -2058,7 +2058,7 @@ class Agent:
         findings = handoff.metadata.get("findings")
         if isinstance(findings, list):
             self._critic_prior_findings = [item for item in findings if isinstance(item, dict)]
-        if handoff.status != "fail" or not handoff.handoff_message:
+        if not handoff.handoff_message:
             return False
 
         model_limit = self.limits.max_model_calls

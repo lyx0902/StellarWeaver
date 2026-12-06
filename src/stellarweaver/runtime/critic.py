@@ -25,7 +25,12 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from stellarweaver.config import AppConfig, ExecutionConfig, terminal_minimal_harness
+from stellarweaver.config import (
+    AppConfig,
+    ExecutionConfig,
+    FreshContextCriticHandoffPolicy,
+    terminal_minimal_harness,
+)
 from stellarweaver.context import PrefixCacheAuditor
 from stellarweaver.context.manager import ContextBudgetExceeded, ContextSize, estimate_tokens
 from stellarweaver.domain import (
@@ -160,6 +165,25 @@ Instructions for final verification and repair (Trust-but-Verify):
    rerun both the failing check and a focused regression suite on the final deliverable.
 3. If direct task-grounded evidence proves a finding is a critic false positive, do NOT break
    working code — briefly document the disproving evidence and state what was verified."""
+
+CRITIC_ADVISORY_HANDOFF_TEMPLATE = """\
+[Fresh-Context Adversarial Critic Advisory Report — Round {round_index}]
+An independent reviewer with no prior session history returned `status="pass"` but reported
+non-blocking warning(s) backed by verified container command receipts.
+
+Critique summary: {summary}
+
+Verified warning findings (with matched command receipts only):
+{findings_block}
+
+Instructions for independent verification (Verify-Before-Changing):
+1. First verify each cited behavior directly against the verbatim public task statement and
+   real container commands. Do NOT modify working deliverables unless you confirm a genuine
+   requirement violation.
+2. If a warning exposes a real requirement defect, apply a minimal targeted fix and rerun both
+   the reproducer and a focused regression suite on the final deliverable.
+3. If direct task-grounded evidence shows the current behavior satisfies the specification,
+   leave working code unchanged and briefly state the verifying evidence."""
 
 _PROBE_SEPARATOR = "__SW_CRITIC_SNAPSHOT_JSON__"
 
@@ -351,6 +375,7 @@ def fresh_context_critic_fingerprints() -> JSONDict:
         "prompt_sha256": _sha256_text(CRITIC_SYSTEM_PROMPT),
         "bash_description_sha256": _sha256_text(CRITIC_BASH_DESCRIPTION),
         "handoff_template_sha256": _sha256_text(CRITIC_HANDOFF_TEMPLATE),
+        "advisory_handoff_template_sha256": _sha256_text(CRITIC_ADVISORY_HANDOFF_TEMPLATE),
     }
 
 
@@ -445,9 +470,77 @@ def _receipt_searchable_text(result: ToolResult) -> str:
     return _normalize_ws(f"{stdout}\n{stderr}")
 
 
+def _verify_finding_receipts(
+    finding: CritiqueFindingInput | CriticFinding,
+    usable: dict[str, ToolResult],
+    *,
+    reject_unknown_ids: bool = True,
+) -> tuple[bool, tuple[str, ...], str]:
+    label = "Blocking" if finding.severity == "blocking" else "Warning"
+    if (
+        not finding.expected.strip()
+        or not finding.observed_excerpt.strip()
+        or not finding.location.strip()
+        or not finding.minimal_fix_direction.strip()
+    ):
+        return (
+            False,
+            (),
+            f"{label} finding {finding.id!r} must provide non-empty expected, observed_excerpt, location, and minimal_fix_direction.",
+        )
+    if not finding.evidence_call_ids:
+        return (
+            False,
+            (),
+            f"{label} finding {finding.id!r} must reference at least one executed bash evidence_call_ids.",
+        )
+    missing = [cid for cid in finding.evidence_call_ids if cid not in usable]
+    if reject_unknown_ids and missing:
+        return (
+            False,
+            (),
+            f"{label} finding {finding.id!r} cites invalid/unexecuted bash call_id(s): {missing}.",
+        )
+    excerpt = _normalize_ws(finding.observed_excerpt)
+    if len(excerpt) < 6 and finding.observed_exit_code is None:
+        return (
+            False,
+            (),
+            f"{label} finding {finding.id!r} observed_excerpt must be at least 6 characters (or pair with structured observed_exit_code).",
+        )
+
+    def _single_receipt_matches(receipt: ToolResult) -> bool:
+        if finding.observed_exit_code is not None and (
+            not isinstance(receipt.data, dict)
+            or receipt.data.get("exit_code") != finding.observed_exit_code
+        ):
+            return False
+        raw_text = _receipt_searchable_text(receipt)
+        if raw_text:
+            return len(excerpt) >= 6 and excerpt in raw_text
+        return finding.observed_exit_code is not None
+
+    matched = tuple(
+        dict.fromkeys(
+            cid
+            for cid in finding.evidence_call_ids
+            if cid in usable and _single_receipt_matches(usable[cid])
+        )
+    )
+    if not matched:
+        return (
+            False,
+            (),
+            f"{label} finding {finding.id!r} observed_excerpt and/or observed_exit_code did not jointly match any single cited bash call_id in {list(finding.evidence_call_ids)}.",
+        )
+    return True, matched, ""
+
+
 def _validate_critique_receipts(
     args: SubmitCritiqueArgs,
     results: list[ToolResult],
+    *,
+    verify_warnings: bool = False,
 ) -> tuple[bool, str, dict[str, ToolResult]]:
     usable = {r.call_id: r for r in results if _is_usable_bash_receipt(r)}
     if not usable:
@@ -463,6 +556,14 @@ def _validate_critique_receipts(
                 "status='pass' cannot include findings with severity='blocking'; set status='fail' with verified receipts or reclassify non-blocking findings.",
                 usable,
             )
+        if verify_warnings:
+            for finding in args.findings:
+                if finding.severity == "warning":
+                    ok, _matched, reason = _verify_finding_receipts(
+                        finding, usable, reject_unknown_ids=True
+                    )
+                    if not ok:
+                        return False, reason, usable
         return True, "", usable
 
     blocking = [item for item in args.findings if item.severity == "blocking"]
@@ -472,62 +573,13 @@ def _validate_critique_receipts(
             "status='fail' requires at least one finding with severity='blocking'.",
             usable,
         )
-    for finding in blocking:
-        if (
-            not finding.expected.strip()
-            or not finding.observed_excerpt.strip()
-            or not finding.location.strip()
-            or not finding.minimal_fix_direction.strip()
-        ):
-            return (
-                False,
-                f"Blocking finding {finding.id!r} must provide non-empty expected, observed_excerpt, location, and minimal_fix_direction.",
-                usable,
+    for finding in args.findings:
+        if finding.severity == "blocking" or verify_warnings:
+            ok, _matched, reason = _verify_finding_receipts(
+                finding, usable, reject_unknown_ids=True
             )
-        if not finding.evidence_call_ids:
-            return (
-                False,
-                f"Blocking finding {finding.id!r} must reference at least one executed bash evidence_call_ids.",
-                usable,
-            )
-        missing = [cid for cid in finding.evidence_call_ids if cid not in usable]
-        if missing:
-            return (
-                False,
-                f"Blocking finding {finding.id!r} cites invalid/unexecuted bash call_id(s): {missing}.",
-                usable,
-            )
-        cited = [usable[cid] for cid in finding.evidence_call_ids]
-        excerpt = _normalize_ws(finding.observed_excerpt)
-        if len(excerpt) < 6 and finding.observed_exit_code is None:
-            return (
-                False,
-                f"Blocking finding {finding.id!r} observed_excerpt must be at least 6 characters (or pair with structured observed_exit_code).",
-                usable,
-            )
-
-        def _single_receipt_matches(
-            receipt: ToolResult,
-            *,
-            item: CritiqueFindingInput = finding,
-            normalized_excerpt: str = excerpt,
-        ) -> bool:
-            if item.observed_exit_code is not None and (
-                not isinstance(receipt.data, dict)
-                or receipt.data.get("exit_code") != item.observed_exit_code
-            ):
-                return False
-            raw_text = _receipt_searchable_text(receipt)
-            if raw_text:
-                return len(normalized_excerpt) >= 6 and normalized_excerpt in raw_text
-            return item.observed_exit_code is not None
-
-        if not any(_single_receipt_matches(r) for r in cited):
-            return (
-                False,
-                f"Blocking finding {finding.id!r} observed_excerpt and/or observed_exit_code did not jointly match any single cited bash call_id in {finding.evidence_call_ids}.",
-                usable,
-            )
+            if not ok:
+                return False, reason, usable
     return True, "", usable
 
 
@@ -537,13 +589,26 @@ def _format_handoff_message(
     usable_receipts: dict[str, ToolResult],
     *,
     bounded: bool = False,
+    verified_items: tuple[tuple[CriticFinding, tuple[str, ...]], ...] | None = None,
+    template: str = CRITIC_HANDOFF_TEMPLATE,
 ) -> str:
+    if verified_items is None:
+        selected: list[tuple[CriticFinding, tuple[str, ...]]] = []
+        for finding in verdict.findings:
+            if finding.severity != "blocking":
+                continue
+            ok, matched, _ = _verify_finding_receipts(
+                finding, usable_receipts, reject_unknown_ids=False
+            )
+            selected.append((finding, matched if ok else finding.evidence_call_ids))
+        items = tuple(selected)
+    else:
+        items = verified_items
+
     blocks: list[str] = []
-    for idx, finding in enumerate(verdict.findings, start=1):
-        if finding.severity != "blocking":
-            continue
+    for idx, (finding, call_ids) in enumerate(items, start=1):
         receipt_lines: list[str] = []
-        for cid in finding.evidence_call_ids:
+        for cid in call_ids:
             receipt = usable_receipts.get(cid)
             if receipt is None:
                 continue
@@ -559,7 +624,7 @@ def _format_handoff_message(
             )
         receipts_rendered = "\n".join(receipt_lines) if receipt_lines else "    - (no receipt)"
         blocks.append(
-            f"{idx}. [{finding.id}] {finding.requirement}\n"
+            f"{idx}. [{finding.id}] ({finding.severity}) {finding.requirement}\n"
             f"   - location: {finding.location}\n"
             f"   - expected: {finding.expected}\n"
             f"   - observed: {finding.observed_excerpt}\n"
@@ -575,11 +640,11 @@ def _format_handoff_message(
     findings_block = "\n".join(blocks)
     if bounded:
         summary = f"{_truncate(verdict.summary, 250)} ({header_suffix})"
-        fixed = CRITIC_HANDOFF_TEMPLATE.format(
+        fixed = template.format(
             round_index=round_index, summary=summary, findings_block=""
         )
         findings_block = _truncate(findings_block, CRITIC_SHARED_HANDOFF_MAX_CHARS - len(fixed))
-    return CRITIC_HANDOFF_TEMPLATE.format(
+    return template.format(
         round_index=round_index,
         summary=summary,
         findings_block=findings_block,
@@ -1141,7 +1206,12 @@ def _register_critic_tools(
     )
 
     async def prepare_submit(args: SubmitCritiqueArgs, ctx: ToolContext) -> PreparedTool:
-        valid, reason, usable = _validate_critique_receipts(args, agent.results)
+        verify_warnings = (
+            agent.parent.harness_config.fresh_context_critic_handoff_policy == "verified_warnings"
+        )
+        valid, reason, usable = _validate_critique_receipts(
+            args, agent.results, verify_warnings=verify_warnings
+        )
         if not valid:
             raise ToolError(
                 "INVALID_CRITIQUE",
@@ -1412,6 +1482,7 @@ async def run_fresh_context_critic(
     cfg = parent.harness_config
     mode = cfg.fresh_context_critic_mode
     budget_mode = cfg.fresh_context_critic_budget_mode
+    handoff_policy: FreshContextCriticHandoffPolicy = cfg.fresh_context_critic_handoff_policy
     critic_id = f"critic_r{round_index}_{uuid4().hex[:8]}"
     scratch_dir = f"/tmp/.sw_critic_{uuid4().hex[:12]}"
 
@@ -1703,8 +1774,40 @@ async def run_fresh_context_critic(
         cleanup_ok=cleanup_ok,
     )
     comparison_valid = audit_status == "unchanged" and cleanup_ok
+    blocking_items: list[tuple[CriticFinding, tuple[str, ...]]] = []
+    verified_warning_items: list[tuple[CriticFinding, tuple[str, ...]]] = []
+    warning_count = 0
+    dropped_unverified_warnings = 0
+    for item in verdict.findings:
+        if item.severity == "blocking":
+            ok, matched, _ = _verify_finding_receipts(
+                item, usable_receipts, reject_unknown_ids=False
+            )
+            if ok:
+                blocking_items.append((item, matched))
+        elif item.severity == "warning":
+            warning_count += 1
+            ok, matched, _ = _verify_finding_receipts(
+                item, usable_receipts, reject_unknown_ids=False
+            )
+            if ok:
+                verified_warning_items.append((item, matched))
+            else:
+                dropped_unverified_warnings += 1
+
+    handoff_reason: Literal["blocking_findings", "verified_warnings"] | None = None
+    if mode == "active":
+        if verdict.status == "fail":
+            handoff_reason = "blocking_findings"
+        elif (
+            verdict.status == "pass"
+            and handoff_policy == "verified_warnings"
+            and verified_warning_items
+        ):
+            handoff_reason = "verified_warnings"
+
     handoff_blocked_reason: str | None = None
-    if mode == "active" and verdict.status == "fail" and not comparison_valid:
+    if handoff_reason is not None and not comparison_valid:
         handoff_blocked_reason = (
             "workspace_mutated"
             if audit_status == "mutated"
@@ -1712,6 +1815,7 @@ async def run_fresh_context_critic(
             if not cleanup_ok
             else "workspace_audit_unverified"
         )
+    handoff_triggered = handoff_reason is not None and handoff_blocked_reason is None
 
     blocking_count = sum(1 for item in verdict.findings if item.severity == "blocking")
     serialized_findings = [asdict(item) for item in verdict.findings]
@@ -1722,9 +1826,15 @@ async def run_fresh_context_critic(
         "critic_round": round_index,
         "mode": mode,
         "budget_mode": budget_mode,
+        "handoff_policy": handoff_policy,
+        "handoff_triggered": handoff_triggered,
+        "handoff_reason": handoff_reason,
         "status": verdict.status,
         "summary": verdict.summary,
         "blocking_findings": blocking_count,
+        "warning_findings": warning_count,
+        "verified_warning_findings": len(verified_warning_items),
+        "dropped_unverified_warnings": dropped_unverified_warnings,
         "findings": serialized_findings,
         "stop_reason": verdict.stop_reason,
         "model_calls": verdict.model_calls,
@@ -1750,9 +1860,15 @@ async def run_fresh_context_critic(
         "critic_id": critic_id,
         "mode": mode,
         "budget_mode": budget_mode,
+        "handoff_policy": handoff_policy,
+        "handoff_triggered": handoff_triggered,
+        "handoff_reason": handoff_reason,
         "status": verdict.status,
         "findings": serialized_findings,
         "blocking_findings": blocking_count,
+        "warning_findings": warning_count,
+        "verified_warning_findings": len(verified_warning_items),
+        "dropped_unverified_warnings": dropped_unverified_warnings,
         "candidate_snapshot_sha256": snapshot_sha256,
         "workspace_audit_status": audit_status,
         "cleanup_ok": cleanup_ok,
@@ -1769,7 +1885,7 @@ async def run_fresh_context_critic(
             metadata=meta,
         )
 
-    if verdict.status == "fail":
+    if handoff_reason is not None:
         if handoff_blocked_reason is not None:
             meta["handoff_blocked_reason"] = handoff_blocked_reason
             return CriticHandoff(
@@ -1778,11 +1894,31 @@ async def run_fresh_context_critic(
                 summary=f"Blocked active handoff ({handoff_blocked_reason}): {verdict.summary}",
                 metadata=meta,
             )
+        if handoff_reason == "blocking_findings":
+            handoff_text = _format_handoff_message(
+                round_index,
+                verdict,
+                usable_receipts,
+                bounded=budget_mode == "shared",
+                verified_items=tuple(blocking_items) if blocking_items else None,
+                template=CRITIC_HANDOFF_TEMPLATE,
+            )
+            return CriticHandoff(
+                status="fail",
+                handoff_message=handoff_text,
+                summary=verdict.summary,
+                metadata=meta,
+            )
         handoff_text = _format_handoff_message(
-            round_index, verdict, usable_receipts, bounded=budget_mode == "shared",
+            round_index,
+            verdict,
+            usable_receipts,
+            bounded=budget_mode == "shared",
+            verified_items=tuple(verified_warning_items),
+            template=CRITIC_ADVISORY_HANDOFF_TEMPLATE,
         )
         return CriticHandoff(
-            status="fail",
+            status="pass",
             handoff_message=handoff_text,
             summary=verdict.summary,
             metadata=meta,

@@ -50,6 +50,7 @@ from stellarweaver.runtime.critic import (
     CRITIC_SHARED_HANDOFF_MAX_CHARS,
     CRITIC_VERDICT_RULES,
     PARENT_RESERVE_MODEL_CALLS,
+    CritiqueFindingInput,
     SubmitCritiqueArgs,
     _build_post_probe_script,
     _diff_snapshots,
@@ -2609,3 +2610,410 @@ async def test_shared_verdict_rules_and_manifest_config_sha256_isolation(
     assert manifest_a["fresh_context_critic_prompt_sha256"] != manifest_b["fresh_context_critic_prompt_sha256"]
     assert manifest_a["system_prompt_sha256"] == manifest_b["system_prompt_sha256"]
     assert manifest_a["tools_sha256"] == manifest_b["tools_sha256"]
+
+
+async def test_handoff_policy_parsing_and_config_sha256_isolation(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="fresh_context_critic_handoff_policy"):
+        StellarWeaverHarborAgent(
+            logs_dir=tmp_path / "invalid_policy",
+            fresh_context_critic=True,
+            fresh_context_critic_handoff_policy="always",
+        )
+
+    default_agent = StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "default_policy",
+        fresh_context_critic=True,
+    )
+    assert default_agent.config.harness.fresh_context_critic_handoff_policy == "blocking_only"
+
+    def quick_pass_cb(request: ModelRequest) -> AssistantReply:
+        if any("adversarial completion critic" in m.content for m in request.messages if m.role == "system"):
+            has_bash = any(m.role == "tool" and "ok" in m.content for m in request.messages)
+            if not has_bash:
+                return AssistantReply(
+                    "",
+                    (ToolCall("c_check", "bash", '{"command":"echo ok"}'),),
+                    "tool_calls",
+                    usage=_usage(300, 0, 20),
+                )
+            return AssistantReply(
+                "",
+                (_submit_critique_call("c_sub", status="pass", summary="All verified"),),
+                "tool_calls",
+                usage=_usage(350, 0, 20),
+            )
+        return AssistantReply("Done", stop_reason="stop", usage=_usage(250, 0, 20))
+
+    manifests: dict[str, Any] = {}
+    for policy in ("blocking_only", "VERIFIED_WARNINGS"):
+        logs = tmp_path / f"policy_{policy.lower()}"
+        rep = await StellarWeaverHarborAgent(
+            logs_dir=logs,
+            provider=FakeModel(quick_pass_cb),
+            stream=False,
+            fresh_context_critic=True,
+            fresh_context_critic_mode="active",
+            fresh_context_critic_handoff_policy=policy,
+        ).run("Public task", _MockContainerEnv([TerminalExecResult("ok\n", "", 0)]))
+        assert rep["critic_handoff_policy"] == policy.lower()
+        manifests[policy.lower()] = json.loads((logs / "manifest.json").read_text(encoding="utf-8"))
+
+    m_block = manifests["blocking_only"]
+    m_warn = manifests["verified_warnings"]
+    assert m_block["harness"]["fresh_context_critic_handoff_policy"] == "blocking_only"
+    assert m_warn["harness"]["fresh_context_critic_handoff_policy"] == "verified_warnings"
+    assert m_block["fresh_context_critic_advisory_handoff_template_sha256"]
+    assert m_block["config_sha256"] != m_warn["config_sha256"]
+    assert m_block["system_prompt_sha256"] == m_warn["system_prompt_sha256"]
+    assert m_block["tools_sha256"] == m_warn["tools_sha256"]
+
+
+def test_verified_warnings_submit_validation_enforces_single_receipt_match() -> None:
+    receipt_match = ToolResult(
+        operation_id="op_match",
+        call_id="c_match",
+        tool_name="bash",
+        status="ok",
+        content="",
+        data={"exit_code": 0, "stdout": "unfired session dropped: 21\n", "stderr": ""},
+    )
+    receipt_other = ToolResult(
+        operation_id="op_other",
+        call_id="c_other",
+        tool_name="bash",
+        status="ok",
+        content="",
+        data={"exit_code": 0, "stdout": "unrelated probe output\n", "stderr": ""},
+    )
+    sloppy_warning = CritiqueFindingInput(
+        id="W-sloppy",
+        severity="warning",
+        requirement="Unfired sessions must be preserved",
+        expected="0 dropped",
+        observed_excerpt="text not in stdout at all",
+        observed_exit_code=0,
+        location="src/gc.py:43",
+        minimal_fix_direction="Skip unfired sessions during GC",
+        evidence_call_ids=["c_match"],
+    )
+    args_sloppy = SubmitCritiqueArgs(
+        status="pass", summary="Pass with sloppy warning", findings=[sloppy_warning]
+    )
+    # Default blocking_only behavior keeps pass+warning lenient.
+    ok_legacy, _, _ = _validate_critique_receipts(args_sloppy, [receipt_match], verify_warnings=False)
+    assert ok_legacy is True
+
+    # Under verified_warnings, unmatched warning excerpt must fail validation.
+    ok_strict, reason_strict, _ = _validate_critique_receipts(
+        args_sloppy, [receipt_match], verify_warnings=True
+    )
+    assert ok_strict is False
+    assert "did not jointly match" in reason_strict
+
+    # Unknown call_id on warning also fails strict validation.
+    bad_id_warning = sloppy_warning.model_copy(
+        update={
+            "observed_excerpt": "unfired session dropped: 21",
+            "evidence_call_ids": ["c_match", "c_missing"],
+        }
+    )
+    ok_missing, reason_missing, _ = _validate_critique_receipts(
+        SubmitCritiqueArgs(status="pass", summary="Bad id", findings=[bad_id_warning]),
+        [receipt_match],
+        verify_warnings=True,
+    )
+    assert ok_missing is False
+    assert "invalid/unexecuted bash call_id" in reason_missing
+
+    # Matched warning citing two executed receipts passes strict validation.
+    good_warning = sloppy_warning.model_copy(
+        update={
+            "observed_excerpt": "unfired session dropped: 21",
+            "evidence_call_ids": ["c_match", "c_other"],
+        }
+    )
+    ok_good, _, _ = _validate_critique_receipts(
+        SubmitCritiqueArgs(status="pass", summary="Matched warning", findings=[good_warning]),
+        [receipt_match, receipt_other],
+        verify_warnings=True,
+    )
+    assert ok_good is True
+
+
+async def test_verified_warnings_handoff_routes_only_matched_receipt_and_keeps_pass(
+    tmp_path: Path,
+) -> None:
+    seen_parent_handoffs: list[str] = []
+    critic_submit_attempts = 0
+    invalid_critique_seen = False
+
+    def make_cb(*, policy: str):
+        nonlocal critic_submit_attempts, invalid_critique_seen
+        critic_submit_attempts = 0
+        invalid_critique_seen = False
+
+        def cb(request: ModelRequest) -> AssistantReply:
+            nonlocal critic_submit_attempts, invalid_critique_seen
+            is_critic = any(
+                "adversarial completion critic" in m.content
+                for m in request.messages
+                if m.role == "system"
+            )
+            if not is_critic:
+                user_msgs = [m.content for m in request.messages if m.role == "user"]
+                if len(user_msgs) > 1:
+                    seen_parent_handoffs.append(user_msgs[-1])
+                    return AssistantReply(
+                        "Verified warning against spec and resolved.",
+                        stop_reason="stop",
+                        usage=_usage(500, 300, 40),
+                    )
+                return AssistantReply("Initial solution done.", stop_reason="stop", usage=_usage(300, 0, 20))
+
+            tool_msgs = [m for m in request.messages if m.role == "tool"]
+            bash_ids = {m.tool_call_id for m in tool_msgs if m.tool_call_id}
+            if "c_probe_match" not in bash_ids:
+                return AssistantReply(
+                    "",
+                    (
+                        ToolCall("c_probe_match", "bash", '{"command":"python probe_gc.py"}'),
+                        ToolCall("c_probe_other", "bash", '{"command":"python probe_other.py"}'),
+                    ),
+                    "tool_calls",
+                    usage=_usage(350, 0, 30),
+                )
+            if any("INVALID_CRITIQUE" in m.content for m in tool_msgs):
+                invalid_critique_seen = True
+            critic_submit_attempts += 1
+            # First submit under verified_warnings has a non-matching excerpt -> must trigger INVALID_CRITIQUE.
+            if policy == "verified_warnings" and critic_submit_attempts == 1:
+                bad_warn = {
+                    "id": "W1-gc",
+                    "severity": "warning",
+                    "requirement": "Unfired sessions must not be dropped on GC",
+                    "expected": "0 unfired sessions dropped",
+                    "observed_excerpt": "fabricated summary text",
+                    "observed_exit_code": 0,
+                    "location": "src/gc.py:43",
+                    "minimal_fix_direction": "Preserve unfired sessions in GC",
+                    "evidence_call_ids": ["c_probe_match"],
+                }
+                return AssistantReply(
+                    "",
+                    (_submit_critique_call("c_sub_1", status="pass", summary="Advisory", findings=[bad_warn]),),
+                    "tool_calls",
+                    usage=_usage(400, 300, 40),
+                )
+            # Second submit cites BOTH executed receipts; only c_probe_match matches observed_excerpt.
+            good_warn = {
+                "id": "W1-gc",
+                "severity": "warning",
+                "requirement": "Unfired sessions must not be dropped on GC",
+                "expected": "0 unfired sessions dropped",
+                "observed_excerpt": "unfired session dropped: 21",
+                "observed_exit_code": 0,
+                "location": "src/gc.py:43",
+                "minimal_fix_direction": "Preserve unfired sessions in GC",
+                "evidence_call_ids": ["c_probe_match", "c_probe_other"],
+            }
+            return AssistantReply(
+                "",
+                (_submit_critique_call("c_sub_2", status="pass", summary="Pass with verified warning", findings=[good_warn]),),
+                "tool_calls",
+                usage=_usage(420, 350, 40),
+            )
+
+        return cb
+
+    # 1. verified_warnings: rejects sloppy warning, then routes ONLY c_probe_match to parent while keeping pass.
+    env_warn = _MockContainerEnv(
+        [
+            TerminalExecResult("unfired session dropped: 21\n", "", 0),
+            TerminalExecResult("unrelated other probe ok\n", "", 0),
+        ]
+    )
+    rep_warn = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "verified_warnings_active",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=12, max_wall_seconds=900)),
+        provider=FakeModel(make_cb(policy="verified_warnings")),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="active",
+        fresh_context_critic_budget_mode="shared",
+        fresh_context_critic_handoff_policy="verified_warnings",
+        stream=False,
+    ).run("Public task", env_warn)
+
+    assert invalid_critique_seen is True
+    assert rep_warn["critic_verdicts"] == ["pass"]
+    assert rep_warn["critic_handoff_policy"] == "verified_warnings"
+    assert rep_warn["critic_handoff_triggered"] is True
+    assert rep_warn["critic_warning_findings"] == 1
+    assert rep_warn["critic_verified_warning_findings"] == 1
+    assert rep_warn["post_critic_parent_model_calls"] == 1
+    assert len(seen_parent_handoffs) == 1
+    handoff_msg = seen_parent_handoffs[0]
+    assert "Verify-Before-Changing" in handoff_msg
+    assert "Do NOT modify working deliverables unless you confirm a genuine" in handoff_msg
+    assert "receipt [c_probe_match]" in handoff_msg
+    assert "receipt [c_probe_other]" not in handoff_msg
+
+    # 2. blocking_only (default): same pass + warning must NOT wake parent.
+    seen_parent_handoffs.clear()
+    env_block = _MockContainerEnv(
+        [
+            TerminalExecResult("unfired session dropped: 21\n", "", 0),
+            TerminalExecResult("unrelated other probe ok\n", "", 0),
+        ]
+    )
+    rep_block = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "blocking_only_active",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=12, max_wall_seconds=900)),
+        provider=FakeModel(make_cb(policy="blocking_only")),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="active",
+        fresh_context_critic_budget_mode="shared",
+        fresh_context_critic_handoff_policy="blocking_only",
+        stream=False,
+    ).run("Public task", env_block)
+
+    assert rep_block["critic_verdicts"] == ["pass"]
+    assert rep_block["critic_handoff_policy"] == "blocking_only"
+    assert rep_block["critic_handoff_triggered"] is False
+    assert rep_block["post_critic_parent_model_calls"] == 0
+    assert seen_parent_handoffs == []
+
+
+async def test_verified_warnings_zero_warnings_and_workspace_mutation_block(tmp_path: Path) -> None:
+    def zero_warn_cb(request: ModelRequest) -> AssistantReply:
+        is_critic = any(
+            "adversarial completion critic" in m.content for m in request.messages if m.role == "system"
+        )
+        if not is_critic:
+            return AssistantReply("Parent solved cleanly.", stop_reason="stop", usage=_usage(300, 0, 20))
+        if not any(m.role == "tool" and "all checks passed" in m.content for m in request.messages):
+            return AssistantReply(
+                "",
+                (ToolCall("c_ok", "bash", '{"command":"python check.py"}'),),
+                "tool_calls",
+                usage=_usage(350, 0, 20),
+            )
+        return AssistantReply(
+            "",
+            (_submit_critique_call("c_sub", status="pass", summary="Zero defects", findings=[]),),
+            "tool_calls",
+            usage=_usage(380, 300, 20),
+        )
+
+    rep_zero = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "zero_warn",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=10, max_wall_seconds=900)),
+        provider=FakeModel(zero_warn_cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="active",
+        fresh_context_critic_budget_mode="shared",
+        fresh_context_critic_handoff_policy="verified_warnings",
+        stream=False,
+    ).run("Public task", _MockContainerEnv([TerminalExecResult("all checks passed\n", "", 0)]))
+
+    assert rep_zero["critic_verdicts"] == ["pass"]
+    assert rep_zero["critic_warning_findings"] == 0
+    assert rep_zero["critic_verified_warning_findings"] == 0
+    assert rep_zero["critic_handoff_triggered"] is False
+    assert rep_zero["post_critic_parent_model_calls"] == 0
+
+    # Workspace mutation must block verified_warnings handoff just like blocking handoff.
+    def mutated_warn_cb(request: ModelRequest) -> AssistantReply:
+        is_critic = any(
+            "adversarial completion critic" in m.content for m in request.messages if m.role == "system"
+        )
+        if not is_critic:
+            return AssistantReply("Parent done.", stop_reason="stop", usage=_usage(300, 0, 20))
+        if not any(m.role == "tool" and "warning evidence line" in m.content for m in request.messages):
+            return AssistantReply(
+                "",
+                (ToolCall("c_mut", "bash", '{"command":"python probe.py"}'),),
+                "tool_calls",
+                usage=_usage(350, 0, 20),
+            )
+        warn = {
+            "id": "W-mut",
+            "severity": "warning",
+            "requirement": "Check invariant",
+            "expected": "ok",
+            "observed_excerpt": "warning evidence line",
+            "observed_exit_code": 0,
+            "location": "app.py:1",
+            "minimal_fix_direction": "Verify invariant",
+            "evidence_call_ids": ["c_mut"],
+        }
+        return AssistantReply(
+            "",
+            (_submit_critique_call("c_sub_m", status="pass", summary="Warn", findings=[warn]),),
+            "tool_calls",
+            usage=_usage(380, 300, 20),
+        )
+
+    mutated_env = _MockContainerEnv(
+        [TerminalExecResult("warning evidence line\n", "", 0)],
+        post_snapshot={"/app/deliverable.py": [99, 999, 999, "f" * 64]},
+    )
+    rep_mut = await StellarWeaverHarborAgent(
+        logs_dir=tmp_path / "mutated_warn",
+        config=AppConfig(limits=LimitsConfig(max_model_calls=10, max_wall_seconds=900)),
+        provider=FakeModel(mutated_warn_cb),
+        fresh_context_critic=True,
+        fresh_context_critic_mode="active",
+        fresh_context_critic_budget_mode="shared",
+        fresh_context_critic_handoff_policy="verified_warnings",
+        stream=False,
+    ).run("Public task", mutated_env)
+
+    assert rep_mut["critic_handoff_blocked_reasons"] == ["workspace_mutated"]
+    assert rep_mut["critic_handoff_triggered"] is False
+    assert rep_mut["critic_comparison_valid"] is False
+    assert rep_mut["post_critic_parent_model_calls"] == 0
+
+
+@pytest.mark.parametrize(
+    ("receipt_policy", "manifest_policy", "validation"),
+    [
+        ("verified_warnings", "verified_warnings", "matched"),
+        ("blocking_only", "verified_warnings", "mismatch"),
+        (None, None, "mismatch"),
+        ("invalid", "verified_warnings", "unverified"),
+    ],
+)
+def test_critic_handoff_policy_must_match_frozen_lock(
+    tmp_path: Path,
+    receipt_policy: str | None,
+    manifest_policy: str | None,
+    validation: str,
+) -> None:
+    lock_entry = _critic_lock_entry(
+        "terminal-bench/t0",
+        "sha256:" + "0" * 64,
+        fresh_context_critic=True,
+    )
+    lock_entry["agent"]["kwargs"]["fresh_context_critic_handoff_policy"] = "verified_warnings"
+    (tmp_path / "lock.json").write_text(json.dumps({"trials": [lock_entry]}), encoding="utf-8")
+    _write_harbor_critic_trial(
+        tmp_path, "t0__1", task_name="terminal-bench/t0", reward=1.0, lock_entry=lock_entry
+    )
+    agent_dir = tmp_path / "t0__1" / "agent"
+    report_path = agent_dir / "trial-report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if receipt_policy is not None:
+        report["critic_handoff_policy"] = receipt_policy
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    harness = {"fresh_context_critic": True, "fresh_context_critic_mode": "shadow"}
+    if manifest_policy is not None:
+        harness["fresh_context_critic_handoff_policy"] = manifest_policy
+    (agent_dir / "manifest.json").write_text(json.dumps({"harness": harness}), encoding="utf-8")
+
+    job = summarize_harbor_job(tmp_path)
+    trial = job["trials"][0]
+    assert trial["critic_expected_handoff_policy"] == "verified_warnings"
+    assert trial["critic_config_mismatch"] is (validation == "mismatch")
+    assert trial["critic_config_unverified"] is (validation == "unverified")
+    assert job["summary"]["critic_batch_comparison_valid"] is (validation == "matched")
+    assert job["summary"]["passed"] == 1
