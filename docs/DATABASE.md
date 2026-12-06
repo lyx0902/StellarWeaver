@@ -330,6 +330,26 @@ erDiagram
 
 备份前排空写入任务并停止 API 与 worker，保留数据库服务。用 `pg_dump -Fc` 导出数据库，同一批备份保存工作区状态卷和部署配置。恢复演练使用独立目标数据库和独立状态卷，先检查 `pg_restore --exit-on-error`、迁移版本和历史计数，再核对登录、租户边界和历史线程续接。已完成的阶段验收见[Harness 验收记录](HARNESS_ACCEPTANCE.md#当前实现进度核对)。
 
+生产恢复状态卷时，应保留容器内 `/state` 挂载路径与原目录层级：隔离 worktree 的 `.git` 与 `base.git/worktrees/*/gitdir` 存在双向绝对路径引用。Docker 卷名或宿主机存储位置可以变更，只要容器仍按 `/state` 与原布局挂载即可；若变更容器内挂载路径，需单独核验并更新 worktree 指针。
+
+### 独立联合恢复演练
+
+本机 Docker 有已缓存的 `postgres:17` 时，可以用一条离线命令演练合成数据。程序创建带随机名称、动态回环端口的独立容器，使用新建临时库和状态目录，并在退出时清理容器。演练只接受输出目录，数据库和卷由程序创建。
+
+```powershell
+.\.venv\Scripts\python.exe -m stellarweaver.web.backup_drill --output .validation/recovery-drill-01
+```
+
+输出目录包含 `db.dump`、`state.tar.gz`、`deploy_config.sanitized.json` 和 `manifest.json`。清单记录同批次标识、归档摘要与文件摘要。`report.json` 与 `report.md` 汇总以下场景。缺少归档正文时，Web 仅返回已有预览并标明不完整。批次不一致时记录问题运行与缺失或失配制品，保持恢复未放行。
+
+| 场景 | 核对内容 |
+| --- | --- |
+| A 同批次恢复 | 迁移版本与表计数、16 张租户表的 RLS、已完成和排队状态、分页输出、历史分叉与快照、中断状态和审批失效 |
+| B 缺少制品 | 输出降级为有限预览、分叉快照显式不可用、跨租户读取拒绝 |
+| C 批次不匹配 | 数据库检查点与状态归档不一致，报告待人工核对的运行与制品 |
+
+完整演练的测试开关为 `STELLARWEAVER_TEST_BACKUP_DRILL=1`。常规 Web PostgreSQL 回归使用另建的 `STELLARWEAVER_TEST_DATABASE_DSN`。测试与演练的数据只来自合成项目。
+
 下面的 PowerShell 示例使用[本机启动说明](USAGE.md#已部署实例)中的 `$dc`，将数据库转储文件复制到本地数据目录。每次备份使用单独文件名。
 
 ```powershell

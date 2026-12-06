@@ -220,7 +220,7 @@ uv run --locked stellarweaver exec --workspace . --provider deepseek --env-file 
 
 ## 配置
 
-CLI 可在目标工作区使用 `stellarweaver.toml`，或通过 `--config` 指定文件。Web 模型与执行配置由本机 Compose 环境文件传入。 [CLI 配置模板](stellarweaver.example.toml) · [Web 配置指南](docs/USAGE.md#本机-compose)
+CLI 用 `--config` 显式选择操作者配置。可信工作区可以通过 `--trust-workspace` 启用该项目的 `stellarweaver.toml`。Web 模型与执行配置由本机 Compose 环境文件传入。 [CLI 配置模板](stellarweaver.example.toml) · [配置来源与用法](docs/USAGE.md#cli)
 
 | 配置 | 默认或示例 | 作用 |
 | --- | --- | --- |

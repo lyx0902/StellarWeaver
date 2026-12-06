@@ -10,7 +10,9 @@ uv run stellarweaver doctor --offline
 uv run --offline python -m stellarweaver.demo
 ```
 
-默认 provider 为可脚本化的 FakeModel。使用真实模型时，将仓库根目录的 [.env.example](../.env.example) 复制为 `.env`，设置 `STELLARWEAVER_API_KEY`。可在目标工作区放置由[配置模板](../stellarweaver.example.toml)生成的 `stellarweaver.toml`，也可通过 `--config` 指定配置。进程环境优先于 dotenv；使用 `--env-file` 可显式选择凭据文件。普通 CLI 启动时优先查找启动目录的 `.env`，再按配置回退到工作区。
+默认 provider 为可脚本化的 FakeModel。使用真实模型时，将仓库根目录的 [.env.example](../.env.example) 复制为 `.env`，设置 `STELLARWEAVER_API_KEY`。用 [配置模板](../stellarweaver.example.toml) 生成配置后，通过 `--config <路径>` 显式选择。`run`、`chat` 与 `resume` 默认忽略目标工作区的 `stellarweaver.toml` 配置项并提示被忽略的字段。确认该工作区可信时，也可以传 `--trust-workspace` 接受其配置及相应的扩展信任范围。进程环境优先于 dotenv。`--env-file` 可显式选择凭据文件。普通 CLI 启动时优先查找启动目录的 `.env`，再按配置回退到工作区。
+
+`doctor` 显示配置来源和工作区保护范围。CLI 会话保留配置来源、摘要及能力快照，便于核对启动和恢复时的实际边界。编辑工具保护 `stellarweaver.toml`，实际加载的配置、策略、凭据和扩展配置在工作区内还会做精确路径保护。 [权限矩阵与验收](HARNESS_ACCEPTANCE.md)
 
 ```powershell
 uv run stellarweaver doctor --check-model --provider deepseek --env-file .env
@@ -154,7 +156,7 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 
 ### Harness 增强开关速查
 
-所有 Harness 增强开关默认关闭以保证评测基线可复现。Web 工作台在 `.stellarweaver/workbench.compose.env` 中设为 `1`（或指定值）并重启 `api` / `worker` / `executor` 生效；CLI 在 `stellarweaver.toml` 的 `[harness]` 与 `[context]` 中配置；SWE-bench 批量入口通过对应连字符参数（如 `--multi-edit-tools`、`--sticky-context-checkpoint`）启用。
+所有 Harness 增强开关默认关闭以保证评测基线可复现。Web 工作台在 `.stellarweaver/workbench.compose.env` 中设为 `1`（或指定值）并重启 `api` / `worker` / `executor` 生效。CLI 在显式选择或授信的 TOML 中配置 `[harness]` 与 `[context]`。SWE-bench 批量入口通过对应连字符参数（如 `--multi-edit-tools`、`--sticky-context-checkpoint`）启用。
 
 | Web 环境变量 | CLI `[harness]` 字段 | 作用与依赖说明 |
 | --- | --- | --- |
