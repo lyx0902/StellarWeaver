@@ -583,6 +583,40 @@ def _validate_critique_receipts(
     return True, "", usable
 
 
+def _render_finding_block(
+    idx: int,
+    finding: CriticFinding,
+    receipts: tuple[ToolResult, ...],
+    *,
+    compact: bool = False,
+) -> str:
+    requirement = _truncate(finding.requirement, 80) if compact else finding.requirement
+    location = _truncate(finding.location, 64) if compact else finding.location
+    expected = _truncate(finding.expected, 64) if compact else finding.expected
+    fix = _truncate(finding.minimal_fix_direction, 80) if compact else finding.minimal_fix_direction
+    lines = [
+        f"{idx}. [{finding.id}] ({finding.severity}) {requirement}",
+        f"   - location: {location}",
+        f"   - expected: {expected}",
+    ]
+    if not compact:
+        lines.append(f"   - observed: {finding.observed_excerpt}")
+    lines.extend((f"   - fix_direction: {fix}", "   - verified_receipts:"))
+
+    observed = _normalize_ws(finding.observed_excerpt)
+    for receipt in receipts[:1] if compact else receipts:
+        data = receipt.data if isinstance(receipt.data, dict) else {}
+        command = _truncate(str(data.get("command", "")), 80 if compact else 220)
+        exit_code = data.get("exit_code")
+        # Render the text matched by validation, even if it appeared late in the output.
+        excerpt = observed if _receipt_searchable_text(receipt) else "(no stdout or stderr)"
+        lines.append(f"    - receipt [{receipt.call_id}] exit_code={exit_code} cmd=`{command}`")
+        lines.append(f"      output_excerpt: {_truncate(excerpt, 120 if compact else 400)}")
+    if compact and len(receipts) > 1:
+        lines.append(f"    - (+{len(receipts) - 1} more matched receipt(s) omitted for budget)")
+    return "\n".join(lines)
+
+
 def _format_handoff_message(
     round_index: int,
     verdict: CriticVerdict,
@@ -600,50 +634,47 @@ def _format_handoff_message(
             ok, matched, _ = _verify_finding_receipts(
                 finding, usable_receipts, reject_unknown_ids=False
             )
-            selected.append((finding, matched if ok else finding.evidence_call_ids))
-        items = tuple(selected)
-    else:
-        items = verified_items
+            if ok:
+                selected.append((finding, matched))
+        verified_items = tuple(selected)
 
-    blocks: list[str] = []
-    for idx, (finding, call_ids) in enumerate(items, start=1):
-        receipt_lines: list[str] = []
-        for cid in call_ids:
-            receipt = usable_receipts.get(cid)
-            if receipt is None:
-                continue
-            data = receipt.data if isinstance(receipt.data, dict) else {}
-            cmd = _truncate(str(data.get("command", "")), 220)
-            exit_code = data.get("exit_code")
-            out = str(data.get("stdout", ""))
-            err = str(data.get("stderr", ""))
-            combined = "\n".join(part for part in (out.strip(), err.strip()) if part)
-            receipt_lines.append(
-                f"    - receipt [{cid}] exit_code={exit_code} cmd=`{cmd}`\n"
-                f"      output_excerpt: {_truncate(_normalize_ws(combined), 400)}"
-            )
-        receipts_rendered = "\n".join(receipt_lines) if receipt_lines else "    - (no receipt)"
-        blocks.append(
-            f"{idx}. [{finding.id}] ({finding.severity}) {finding.requirement}\n"
-            f"   - location: {finding.location}\n"
-            f"   - expected: {finding.expected}\n"
-            f"   - observed: {finding.observed_excerpt}\n"
-            f"   - fix_direction: {finding.minimal_fix_direction}\n"
-            f"   - verified_receipts:\n{receipts_rendered}"
-        )
+    items: list[tuple[CriticFinding, tuple[ToolResult, ...]]] = []
+    for finding, call_ids in verified_items:
+        receipts = tuple(usable_receipts[cid] for cid in call_ids if cid in usable_receipts)
+        if receipts:
+            items.append((finding, receipts))
+
     header_suffix = (
         f"Candidate snapshot SHA-256: {verdict.candidate_snapshot_sha256}"
         if verdict.candidate_snapshot_sha256
         else "Candidate snapshot SHA-256: (unavailable)"
     )
-    summary = f"{verdict.summary} ({header_suffix})"
-    findings_block = "\n".join(blocks)
+    summary_text = _truncate(verdict.summary, 250) if bounded else verdict.summary
+    summary = f"{summary_text} ({header_suffix})"
+    findings_block = "\n".join(
+        _render_finding_block(idx, finding, receipts)
+        for idx, (finding, receipts) in enumerate(items, start=1)
+    )
     if bounded:
-        summary = f"{_truncate(verdict.summary, 250)} ({header_suffix})"
-        fixed = template.format(
-            round_index=round_index, summary=summary, findings_block=""
-        )
-        findings_block = _truncate(findings_block, CRITIC_SHARED_HANDOFF_MAX_CHARS - len(fixed))
+        fixed = template.format(round_index=round_index, summary=summary, findings_block="")
+        available = CRITIC_SHARED_HANDOFF_MAX_CHARS - len(fixed)
+        if len(findings_block) > available:
+            compact_blocks = [
+                _render_finding_block(idx, finding, receipts, compact=True)
+                for idx, (finding, receipts) in enumerate(items, start=1)
+            ]
+            findings_block = "\n".join(compact_blocks)
+            if len(findings_block) > available:
+                omission = "{count} finding(s) omitted for handoff budget."
+                remaining = available - len(omission.format(count=len(compact_blocks)))
+                shown: list[str] = []
+                for block in compact_blocks:
+                    block_size = len(block) + 1  # Newline before the next block or omission notice.
+                    if block_size <= remaining:
+                        shown.append(block)
+                        remaining -= block_size
+                omitted = len(compact_blocks) - len(shown)
+                findings_block = "\n".join([*shown, omission.format(count=omitted)])
     return template.format(
         round_index=round_index,
         summary=summary,

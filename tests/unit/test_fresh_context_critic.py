@@ -11,7 +11,7 @@ from dataclasses import asdict
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import pytest
@@ -3017,3 +3017,182 @@ def test_critic_handoff_policy_must_match_frozen_lock(
     assert trial["critic_config_unverified"] is (validation == "unverified")
     assert job["summary"]["critic_batch_comparison_valid"] is (validation == "matched")
     assert job["summary"]["passed"] == 1
+
+
+def test_bounded_handoff_preserves_every_finding_and_matched_receipt() -> None:
+    r1 = ToolResult(
+        operation_id="op_1",
+        call_id="c_receipt_1",
+        tool_name="bash",
+        status="ok",
+        content="",
+        data={
+            "command": "python3 /tmp/probe_one.py " + ("--arg=value " * 25),
+            "exit_code": 0,
+            "stdout": "W1_EVIDENCE_MARKER: " + ("detail " * 80),
+            "stderr": "",
+        },
+    )
+    r2 = ToolResult(
+        operation_id="op_2",
+        call_id="c_receipt_2",
+        tool_name="bash",
+        status="ok",
+        content="",
+        data={
+            "command": "python3 /tmp/probe_two.py " + ("--flag=1 " * 25),
+            "exit_code": 1,
+            "stdout": "W2_EVIDENCE_MARKER: unfired sessions dropped=21 " + ("trace " * 80),
+            "stderr": "",
+        },
+    )
+    w1 = critic_runtime.CriticFinding(
+        id="W1-first-verbose",
+        severity="warning",
+        requirement="First requirement " + ("clause " * 80),
+        expected="First expected " + ("behavior " * 70),
+        observed_excerpt="W1_EVIDENCE_MARKER: " + ("detail " * 60),
+        observed_exit_code=0,
+        location="/app/app/processor.py:28",
+        minimal_fix_direction="First fix direction " + ("step " * 70),
+        evidence_call_ids=("c_receipt_1",),
+    )
+    w2 = critic_runtime.CriticFinding(
+        id="W2-second-critical",
+        severity="warning",
+        requirement="Second requirement " + ("clause " * 60),
+        expected="Second expected " + ("behavior " * 50),
+        observed_excerpt="W2_EVIDENCE_MARKER: unfired sessions dropped=21 " + ("trace " * 40),
+        observed_exit_code=1,
+        location="/app/app/gc.py:43",
+        minimal_fix_direction="Second fix direction preserve live unfired state",
+        evidence_call_ids=("c_receipt_2",),
+    )
+    verdict = critic_runtime.CriticVerdict(
+        status="pass",
+        summary="Long summary " + ("notes " * 80),
+        findings=(w1, w2),
+        verified_requirements=(),
+        unverified_risks=(),
+        stop_reason="submit_critique",
+        model_calls=2,
+        tool_calls=2,
+        bash_tool_calls=2,
+        input_tokens=100,
+        cached_input_tokens=0,
+        output_tokens=50,
+        wall_seconds=1.0,
+        candidate_snapshot_sha256="a" * 64,
+        mode="active",
+    )
+    msg = critic_runtime._format_handoff_message(
+        1,
+        verdict,
+        {"c_receipt_1": r1, "c_receipt_2": r2},
+        bounded=True,
+        verified_items=((w1, ("c_receipt_1",)), (w2, ("c_receipt_2",))),
+        template=critic_runtime.CRITIC_ADVISORY_HANDOFF_TEMPLATE,
+    )
+    assert len(msg) <= CRITIC_SHARED_HANDOFF_MAX_CHARS
+    # Both findings must retain their observed evidence, fix direction, and matched receipt.
+    for marker in (
+        "[W1-first-verbose]",
+        "W1_EVIDENCE_MARKER",
+        "receipt [c_receipt_1]",
+        "[W2-second-critical]",
+        "W2_EVIDENCE_MARKER: unfired sessions dropped=21",
+        "Second fix direction",
+        "receipt [c_receipt_2]",
+    ):
+        assert marker in msg
+
+
+@pytest.mark.parametrize("severity", ["warning", "blocking"])
+def test_bounded_handoff_omits_whole_findings_when_sixteen_exceed_budget(
+    severity: Literal["warning", "blocking"],
+) -> None:
+    findings: list[critic_runtime.CriticFinding] = []
+    receipts: dict[str, ToolResult] = {}
+    for index in range(16):
+        call_id = f"call_{index:026d}"
+        observed = f"probe {index:02d}: expected 1 result, got 2"
+        findings.append(critic_runtime.CriticFinding(
+            id=f"finding-{index:02d}-" + ("x" * 53),
+            severity=severity,
+            requirement="There must be exactly one result for each input. " * 8,
+            expected="Return one result for the provided input. " * 5,
+            observed_excerpt=observed,
+            observed_exit_code=0,
+            location=f"src/file_{index}.py:10",
+            minimal_fix_direction="Verify the failing input and fix the duplicate result. " * 5,
+            evidence_call_ids=(call_id,),
+        ))
+        receipts[call_id] = ToolResult(
+            operation_id=f"op_{index}",
+            call_id=call_id,
+            tool_name="bash",
+            status="ok",
+            content="",
+            data={
+                "command": f"python check_fixture.py {index}",
+                "exit_code": 0,
+                "stdout": ("diagnostic output\n" * 40) + observed,
+                "stderr": "",
+            },
+        )
+
+    status = "pass" if severity == "warning" else "fail"
+    args = critic_runtime.SubmitCritiqueArgs(
+        status=status,
+        summary="Each probe found a duplicate result.",
+        findings=[
+            critic_runtime.CritiqueFindingInput(
+                **{**asdict(finding), "evidence_call_ids": list(finding.evidence_call_ids)}
+            )
+            for finding in findings
+        ],
+    )
+    valid, reason, usable_receipts = critic_runtime._validate_critique_receipts(
+        args, list(receipts.values()), verify_warnings=True,
+    )
+    assert valid, reason
+    verdict = critic_runtime.CriticVerdict(
+        status=status,
+        summary=args.summary,
+        findings=tuple(findings),
+        verified_requirements=(),
+        unverified_risks=(),
+        stop_reason="submit_critique",
+        model_calls=2,
+        tool_calls=16,
+        bash_tool_calls=16,
+        input_tokens=500,
+        cached_input_tokens=0,
+        output_tokens=300,
+        wall_seconds=1.0,
+        candidate_snapshot_sha256="a" * 64,
+        mode="active",
+    )
+    is_warning = severity == "warning"
+    message = critic_runtime._format_handoff_message(
+        1,
+        verdict,
+        usable_receipts,
+        bounded=True,
+        verified_items=(
+            tuple((finding, finding.evidence_call_ids) for finding in findings) if is_warning else None
+        ),
+        template=(
+            critic_runtime.CRITIC_ADVISORY_HANDOFF_TEMPLATE
+            if is_warning else critic_runtime.CRITIC_HANDOFF_TEMPLATE
+        ),
+    )
+    assert len(message) <= CRITIC_SHARED_HANDOFF_MAX_CHARS
+    shown_count = 0
+    for finding in findings:
+        shown = f"[{finding.id}]" in message
+        assert (f"receipt [{finding.evidence_call_ids[0]}] exit_code=0" in message) == shown
+        assert (f"output_excerpt: {finding.observed_excerpt}" in message) == shown
+        shown_count += int(shown)
+    assert 0 < shown_count < len(findings)
+    assert f"{len(findings) - shown_count} finding(s) omitted for handoff budget." in message
