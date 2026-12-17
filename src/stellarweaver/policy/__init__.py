@@ -29,11 +29,12 @@ READ_TOOLS = frozenset(
         "find_references",
         "find_related_tests",
         "delegate_exploration",
+        "update_plan",
         DS_SEARCH,
     }
 )
 EDIT_TOOLS = frozenset({"create_file", "edit_file", "apply_patch"})
-BENCHMARK_TOOLS = (READ_TOOLS - {DS_SEARCH}) | EDIT_TOOLS
+BENCHMARK_TOOLS = (READ_TOOLS - {DS_SEARCH, "update_plan"}) | EDIT_TOOLS
 DEVELOPMENT_TOOLS = frozenset(
     {"run_tests", "discover_tests", "check_syntax", "run_linter", "run_python_snippet"}
 )

@@ -102,6 +102,7 @@ def web_harness_config(*, repair: bool, development_tools: bool) -> HarnessConfi
         issue_navigation=os.getenv("SW_WEB_ISSUE_NAVIGATION") == "1",
         patch_staging=bool(repair and os.getenv("SW_WEB_PATCH_STAGING") == "1"),
         task_evidence=os.getenv("SW_WEB_TASK_EVIDENCE") == "1",
+        task_plan_tool=os.getenv("SW_WEB_TASK_PLAN_TOOL", "1") != "0",
         budget_guidance=os.getenv("SW_WEB_BUDGET_GUIDANCE") == "1",
         pipeline_metrics=os.getenv("SW_WEB_PIPELINE_METRICS") == "1",
         multi_edit_tools=os.getenv("SW_WEB_MULTI_EDIT_TOOLS") == "1",

@@ -372,6 +372,7 @@ async def execute_task(
     extensions: Path | None = None,
     trust_workspace: bool = False,
     skill_dirs: tuple[Path, ...] = (),
+    plan_tool: bool | None = None,
 ) -> int:
     if not task.strip():
         raise ValueError("Task must not be empty")
@@ -382,6 +383,14 @@ async def execute_task(
         workspace, config_path, provider, policy, stream, trust_workspace=trust_workspace
     )
     config = settings.config
+    if plan_tool is not False and not config.harness.task_plan_tool:
+        config = config.model_copy(
+            update={"harness": config.harness.model_copy(update={"task_plan_tool": True})}
+        )
+    elif plan_tool is False and config.harness.task_plan_tool:
+        config = config.model_copy(
+            update={"harness": config.harness.model_copy(update={"task_plan_tool": False})}
+        )
     protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
     has_extensions = extensions is not None or trust_workspace or bool(skill_dirs)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
@@ -445,6 +454,7 @@ async def execute_chat(
     extensions: Path | None = None,
     trust_workspace: bool = False,
     skill_dirs: tuple[Path, ...] = (),
+    plan_tool: bool | None = None,
 ) -> int:
     workspace = await asyncio.to_thread(workspace.resolve, strict=True)
     if not workspace.is_dir():
@@ -453,6 +463,14 @@ async def execute_chat(
         workspace, config_path, provider, policy, stream, trust_workspace=trust_workspace
     )
     config = settings.config
+    if plan_tool is not False and not config.harness.task_plan_tool:
+        config = config.model_copy(
+            update={"harness": config.harness.model_copy(update={"task_plan_tool": True})}
+        )
+    elif plan_tool is False and config.harness.task_plan_tool:
+        config = config.model_copy(
+            update={"harness": config.harness.model_copy(update={"task_plan_tool": False})}
+        )
     protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
     ui = TerminalUI()
@@ -1023,6 +1041,13 @@ def exec_command(
             rich_help_panel="Extensions",
         ),
     ] = None,
+    plan_tool: Annotated[
+        bool,
+        typer.Option(
+            "--plan-tool/--no-plan-tool",
+            help="Expose the read-only update_plan tool for step-by-step progress (default on).",
+        ),
+    ] = True,
 ) -> None:
     """Execute one task without interactive authorization; missing grants stop the run."""
     if (task is None) == (prompt is None):
@@ -1044,6 +1069,7 @@ def exec_command(
         extensions=extensions,
         trust_workspace=trust_workspace,
         skill_dirs=tuple(skill_dir or ()),
+        plan_tool=plan_tool,
     )
 
 
@@ -1085,6 +1111,13 @@ def chat_command(
             rich_help_panel="Extensions",
         ),
     ] = None,
+    plan_tool: Annotated[
+        bool,
+        typer.Option(
+            "--plan-tool/--no-plan-tool",
+            help="Expose the read-only update_plan tool for step-by-step progress (default on).",
+        ),
+    ] = True,
 ) -> None:
     """Continue a conversation with TTY approvals. Use exec for automation."""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -1104,6 +1137,7 @@ def chat_command(
         extensions=extensions,
         trust_workspace=trust_workspace,
         skill_dirs=tuple(skill_dir or ()),
+        plan_tool=plan_tool,
     )
 
 

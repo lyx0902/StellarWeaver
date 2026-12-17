@@ -2,6 +2,7 @@ import { useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Approval, ApprovalDecision, RecoveryClassification, Run, RunEvent } from './api'
+import { extractTaskPlan, PlanCard } from './plan'
 
 const markdownComponents: Components = {
   table: ({ children }) => <div className="answer-table" role="region" aria-label="回复表格" tabIndex={0}>
@@ -49,6 +50,7 @@ const eventNames: Record<string, string> = {
   'review.applying': '正在应用补丁', 'review.applied': '已应用补丁',
   'verification.started': '开始验证', 'verification.completed': '验证完成',
   'repair.diagnostic': '修复诊断', 'harness.profile': '运行配置',
+  'plan.updated': '更新任务计划', 'diff.updated': '实时更新改动',
   'requirement_gate.evaluated': '交卷需求复核', 'requirement_gate.reminded': '交卷前缺口提醒',
   'task.evidence': '任务证据', 'budget.guidance': '预算提示',
   'skill.selected': '指定技能', 'context.prior_evidence': '复核续接证据',
@@ -170,7 +172,7 @@ function Process({ events, settled, onLogs }: {
               )}
               {event.payload.skill_name && <span title={event.payload.skill_source}>{event.payload.skill_name}</span>}
               {event.type === 'context.prior_evidence' && <span>
-                {event.payload.files ?? 0} 个文件 · {event.payload.checks ?? 0} 项检查 · {event.payload.skills ?? 0} 个技能版本
+                {typeof event.payload.files === 'number' ? event.payload.files : 0} 个文件 · {event.payload.checks ?? 0} 项检查 · {event.payload.skills ?? 0} 个技能版本
               </span>}
               {event.type === 'context.compacted' && event.payload.after_tokens_estimated != null && <span>
                 {event.payload.strategy === 'adaptive_complete_rounds' && '自适应压缩 · '}
@@ -244,6 +246,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
   onOpen: () => void; onLogs: () => void; onReview: () => void; onChecks: () => void
 }) {
   const updates = run.inputs?.filter(i => i.kind === 'steer' && ['injected', 'requested'].includes(i.state)) ?? []
+  const plan = focused ? extractTaskPlan(events) : null
   const boundaries = events?.filter(event => event.type === 'input.injected') ?? []
   const lastUpdate = boundaries.at(-1)?.seq ?? 0
   const final = events?.filter(event => event.seq > lastUpdate &&
@@ -277,6 +280,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         <span className="agent-mark" aria-hidden="true">✦</span><strong>StellarWeaver</strong>
         <span className={'status status-' + run.status}>{runLabel(run.status)}</span>
       </div>
+      {plan && <PlanCard plan={plan} active={run.status === 'active'} />}
       {focused && boundaries.map((event, index) => {
         const update = updates.find(item => item.id === event.payload.id)
         const from = boundaries[index - 1]?.seq ?? 0

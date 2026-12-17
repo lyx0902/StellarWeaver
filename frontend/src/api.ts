@@ -90,6 +90,37 @@ export type Run = {
     recovery?: { operations: RecoveryOperation[]; cancelled_approvals: number; requires_attention: boolean }
   } | null
 }
+export type PlanStep = {
+  step: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+export type TaskPlan = {
+  revision: number
+  explanation?: string | null
+  steps: PlanStep[]
+  completed: number
+  in_progress?: number
+  total: number
+}
+export type LiveDiffFile = {
+  path: string
+  status: 'added' | 'modified' | 'deleted'
+  additions: number
+  deletions: number
+  diff: string
+  truncated?: boolean
+}
+export type LiveDiff = {
+  revision: number
+  base?: string | null
+  edits: number
+  verification_state: 'not_run' | 'passed' | 'failed' | 'stale'
+  total_files: number
+  total_additions: number
+  total_deletions: number
+  truncated?: boolean
+  files: LiveDiffFile[]
+}
 export type RunEvent = {
   seq: number; session_id: string; run_id: string; type: string; schema_version: number
   payload: Partial<Approval> & {
@@ -100,7 +131,12 @@ export type RunEvent = {
     staged_patch?: string
     archive_streams?: OutputStream[]
     skill_name?: string; skill_source?: string
-    files?: number; checks?: number; skills?: number
+    files?: number | LiveDiffFile[]; checks?: number; skills?: number
+    revision?: number; explanation?: string | null; steps?: PlanStep[]
+    completed?: number; in_progress?: number; total?: number
+    base?: string | null; edits?: number
+    verification_state?: LiveDiff['verification_state']
+    total_files?: number; total_additions?: number; total_deletions?: number; truncated?: boolean
     strategy?: string; before_tokens_estimated?: number; after_tokens_estimated?: number; input_budget?: number
     exit_code?: number; status_code?: number
     request_index?: number

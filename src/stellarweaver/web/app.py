@@ -355,6 +355,7 @@ def public_event(event: JSONDict) -> JSONDict:
                 "repair_controller",
                 "patch_staging",
                 "task_evidence",
+                "task_plan_tool",
                 "budget_guidance",
                 "calibrated_context_budget",
                 "sticky_context_checkpoint",
@@ -365,6 +366,28 @@ def public_event(event: JSONDict) -> JSONDict:
             if key in payload
         }
         visible.update(budget_guidance=False, budget_guidance_configured=payload.get("budget_guidance", False))
+    elif kind == "plan.updated":
+        visible = {
+            k: payload[k]
+            for k in ("revision", "explanation", "steps", "completed", "in_progress", "total")
+            if k in payload
+        }
+    elif kind == "diff.updated":
+        visible = {
+            k: payload[k]
+            for k in (
+                "revision",
+                "base",
+                "edits",
+                "verification_state",
+                "total_files",
+                "total_additions",
+                "total_deletions",
+                "truncated",
+                "files",
+            )
+            if k in payload
+        }
     elif kind == "budget.guidance":
         visible = {
             "content": f"{payload['phase']} · 剩余工具调用 {payload['tool_calls_remaining']}",

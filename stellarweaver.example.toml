@@ -51,6 +51,7 @@ issue_navigation = false
 repair_controller = "off"
 patch_staging = false
 task_evidence = false
+task_plan_tool = true
 budget_guidance = false
 pipeline_metrics = false
 multi_edit_tools = false

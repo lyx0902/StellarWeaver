@@ -123,6 +123,7 @@ class HarnessConfig(StrictConfig):
     repair_controller: Literal["off", "feedback", "enforce"] = "off"
     patch_staging: bool = False
     task_evidence: bool = False
+    task_plan_tool: bool = False
     budget_guidance: bool = False
     pipeline_metrics: bool = False
     multi_edit_tools: bool = False

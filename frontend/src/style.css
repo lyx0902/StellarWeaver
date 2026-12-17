@@ -350,3 +350,17 @@ a { color: var(--accent); }
 .skill-picker-selected button { max-width: 100%; padding: 3px 6px; }
 .skill-library-link { justify-self: start; }
 .undo-file { margin-bottom: 1rem; }
+.plan-card { margin: 8px 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font-size: 13px; }
+.plan-card.settled summary { cursor: pointer; list-style: none; }
+.plan-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin-bottom: 6px; }
+.plan-note { margin: 2px 0 6px; font-size: 12px; }
+.plan-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.plan-step { display: flex; gap: 7px; align-items: baseline; line-height: 1.45; }
+.plan-mark { width: 14px; text-align: center; flex-shrink: 0; font-size: 12px; }
+.plan-completed { color: var(--muted); }
+.plan-completed .plan-mark { color: #146655; font-weight: 700; }
+.plan-in_progress { font-weight: 600; color: var(--ink); }
+.plan-in_progress .plan-mark { color: var(--accent); }
+.plan-pending .plan-mark { color: var(--muted); }
+.live-diff-badge { border: 1px solid #c6d0e2; background: #eef4ff; color: #24468c; font-weight: 600; }
+.live-diff-panel .diff-stats { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }

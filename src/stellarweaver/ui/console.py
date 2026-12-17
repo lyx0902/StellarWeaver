@@ -80,6 +80,19 @@ class TerminalUI:
             self.notice("Retrying the model request within the remaining budget.")
         elif event.type == "model.started" and event.payload.get("stream_fallback"):
             self.notice("Provider streaming unavailable; using a complete response.")
+        elif event.type == "plan.updated":
+            self._close_line()
+            steps = event.payload.get("steps")
+            if isinstance(steps, list) and steps:
+                rev = event.payload.get("revision", "?")
+                done = event.payload.get("completed", 0)
+                total = event.payload.get("total", len(steps))
+                self.console.print(f"Plan (rev {rev}, {done}/{total}):", markup=False, style="bold cyan")
+                marks = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]"}
+                for item in steps:
+                    if isinstance(item, dict):
+                        mark = marks.get(str(item.get("status", "pending")), "[ ]")
+                        self.console.print(f"  {mark} {item.get('step', '')}", markup=False)
         elif event.type == "tool.started":
             self._close_line()
             name = event.payload.get("tool", event.payload.get("tool_name", ""))

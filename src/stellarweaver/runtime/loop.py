@@ -312,6 +312,18 @@ class Agent:
         self.harness_config = harness_config or HarnessConfig()
         is_terminal_minimal = self.harness_config.profile == "terminal-minimal"
         self.system_prompt = system_prompt if system_prompt is not None else SYSTEM
+        if (
+            system_prompt is None
+            and not is_terminal_minimal
+            and any(
+                schema.get("function", {}).get("name") == "update_plan"
+                for schema in registry.schemas()
+            )
+        ):
+            self.system_prompt = (
+                self.system_prompt
+                + "\nFor multi-step tasks, call update_plan early with a short step checklist and update it as steps finish or user updates arrive; skip it for trivial single-turn questions."
+            )
         self.project_context = project_context and not is_terminal_minimal
         self.capture_host_changes = capture_host_changes and not is_terminal_minimal
         self.registry = registry
@@ -559,6 +571,12 @@ class Agent:
         ]
         self.messages.append(model_message)
         await self._publish(event)
+        if (
+            result.tool_name == "update_plan"
+            and result.status == "ok"
+            and isinstance(result.data.get("steps"), list)
+        ):
+            await self._emit("plan.updated", dict(result.data))
 
     async def _cancel_pending(self) -> None:
         for call in tuple(self._pending_calls):

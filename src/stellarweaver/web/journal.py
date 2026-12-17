@@ -412,6 +412,17 @@ class PgJournal:
             self._message(conn, Message("tool", body, tool_call_id=result.call_id))
         if self.delivery is not None:
             self.delivery.result(result)
+            if (
+                (
+                    result.tool_name in {"edit_file", "create_file", "apply_patch"}
+                    and result.status == "ok"
+                )
+                or result.tool_name in {"run_command", "run_tests", "check_syntax", "run_linter"}
+            ):
+                live = self.delivery.live_diff()
+                if live["total_files"] > 0 or self.delivery.edits > 0:
+                    with self.execution_scope() as conn:
+                        self.add_event_in_transaction(conn, "diff.updated", live)
         return event
 
     def load_events(self) -> tuple[AgentEvent, ...]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
@@ -11,15 +12,55 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from stellarweaver.domain import JSONDict, ToolResult
-from stellarweaver.tools.workspace import Workspace
-from stellarweaver.web.isolation import snapshot_hashes
+from stellarweaver.tools.workspace import ToolError, Workspace
+from stellarweaver.web.isolation import git, snapshot_hashes
 
 MAX_ENTRIES = 6000
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PATCH = 24000
 MAX_OUTPUT = 6000
+MAX_LIVE_FILES = 40
+MAX_LIVE_TOTAL_BYTES = 128 * 1024
+MAX_LIVE_FILE_BYTES = 24 * 1024
+_DIFF_OPTIONS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
 _CHECK_TOOLS = {"run_command", "run_tests", "check_syntax", "run_linter"}
 _FILE_FIELDS = ("path", "action", "before_sha256", "after_sha256")
+
+
+def _count_diff_lines(patch: str) -> tuple[int, int]:
+    added = removed = 0
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("@@ "):
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return added, removed
+
+
+def _untracked_diff(root: Path, relative: str) -> tuple[str, int]:
+    path = root / relative
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+            return f"--- /dev/null\n+++ b/{relative}\n[file too large or non-regular]\n", 0
+        raw = path.read_bytes()
+    except OSError:
+        return "", 0
+    if b"\x00" in raw:
+        return f"--- /dev/null\n+++ b/{relative}\n[binary file]\n", 0
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"--- /dev/null\n+++ b/{relative}\n[binary file]\n", 0
+    lines = text.splitlines(keepends=True)
+    diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{relative}"))
+    return diff, len(lines)
 
 
 def content_snapshot(root: Path, state_dir: Path) -> dict[str, str] | None:
@@ -90,6 +131,7 @@ class Delivery:
     patches: list[JSONDict] = field(default_factory=list)
     checks: list[JSONDict] = field(default_factory=list)
     edits: int = 0
+    live_revision: int = 0
     isolated: bool = False
     required_commands: tuple[tuple[str, ...], ...] = ()
 
@@ -164,6 +206,118 @@ class Delivery:
                     "unchanged_during_check": verified is not None and verified == after,
                 }
             )
+
+    def _live_verification_state(self) -> str:
+        if not self.checks:
+            return "not_run"
+        current = [check for check in self.checks if check.get("edit_generation") == self.edits]
+        if not current:
+            return "stale"
+        for check in reversed(current):
+            if (
+                check.get("code") == "COMMAND_TIMEOUT"
+                or check.get("status") in {"error", "cancelled", "unknown"}
+                or (check.get("exit_code") not in {None, 0})
+            ):
+                return "failed"
+        if any(check.get("status") == "ok" and check.get("exit_code") in {None, 0} for check in current):
+            return "passed"
+        return "not_run"
+
+    def live_diff(self) -> JSONDict:
+        """Build a bounded, strictly read-only live diff snapshot without mutating Git index."""
+        self.live_revision += 1
+        base: str | None = None
+        raw_entries: list[tuple[str, str, str, int, int]] = []
+        truncated = False
+        if self.isolated:
+            try:
+                workspace = Workspace(self.workspace)
+                base = git(self.workspace, "rev-parse", "HEAD").decode().strip()
+                status_raw = git(
+                    self.workspace, "diff", *_DIFF_OPTIONS, "--name-status", "-z", "HEAD", "--"
+                )
+                tokens = [tok.decode("utf-8", errors="replace") for tok in status_raw.split(b"\0")[:-1]]
+                idx = 0
+                while idx + 1 < len(tokens):
+                    code = tokens[idx]
+                    rel = tokens[idx + 1]
+                    idx += 2
+                    kind = "deleted" if code.startswith("D") else "added" if code.startswith("A") else "modified"
+                    try:
+                        workspace.resolve(rel, must_exist=False)
+                    except ToolError:
+                        continue
+                    patch_bytes = git(self.workspace, "diff", *_DIFF_OPTIONS, "HEAD", "--", rel)
+                    patch_text = patch_bytes.decode("utf-8", errors="replace")
+                    added, removed = _count_diff_lines(patch_text)
+                    raw_entries.append((rel, kind, patch_text, added, removed))
+                untracked_raw = git(self.workspace, "ls-files", "--others", "--exclude-standard", "-z")
+                for raw_path in untracked_raw.split(b"\0")[:-1]:
+                    rel = raw_path.decode("utf-8", errors="replace")
+                    try:
+                        workspace.resolve(rel)
+                    except ToolError:
+                        continue
+                    patch_text, added = _untracked_diff(self.workspace, rel)
+                    raw_entries.append((rel, "added", patch_text, added, 0))
+            except (ToolError, OSError):
+                raw_entries = []
+        else:
+            by_path: dict[str, tuple[str, str, int, int]] = {}
+            for entry in self.patches:
+                rel = str(entry.get("path") or "")
+                if not rel:
+                    continue
+                patch_text = str(entry.get("diff") or "")
+                added, removed = _count_diff_lines(patch_text)
+                kind = "added" if entry.get("before_sha256") is None else "modified"
+                by_path[rel] = (kind, patch_text, added, removed)
+            for rel, (kind, patch_text, added, removed) in by_path.items():
+                raw_entries.append((rel, kind, patch_text, added, removed))
+
+        total_files = len(raw_entries)
+        total_additions = sum(item[3] for item in raw_entries)
+        total_deletions = sum(item[4] for item in raw_entries)
+        if total_files > MAX_LIVE_FILES:
+            truncated = True
+        files_out: list[JSONDict] = []
+        used_bytes = 0
+        for rel, kind, patch_text, added, removed in raw_entries[:MAX_LIVE_FILES]:
+            clipped = patch_text
+            file_truncated = False
+            if len(clipped.encode("utf-8")) > MAX_LIVE_FILE_BYTES:
+                clipped = clip(clipped, MAX_LIVE_FILE_BYTES)
+                file_truncated = True
+                truncated = True
+            encoded_len = len(clipped.encode("utf-8"))
+            if used_bytes + encoded_len > MAX_LIVE_TOTAL_BYTES:
+                remaining = max(0, MAX_LIVE_TOTAL_BYTES - used_bytes)
+                clipped = clip(clipped, remaining) if remaining > 256 else "[diff omitted due to size limit]"
+                file_truncated = True
+                truncated = True
+            used_bytes += len(clipped.encode("utf-8"))
+            files_out.append(
+                {
+                    "path": rel,
+                    "status": kind,
+                    "additions": added,
+                    "deletions": removed,
+                    "diff": clipped,
+                    "truncated": file_truncated,
+                }
+            )
+        return {
+            "revision": self.live_revision,
+            "base": base,
+            "edits": self.edits,
+            "verification_state": self._live_verification_state(),
+            "total_files": total_files,
+            "total_additions": total_additions,
+            "total_deletions": total_deletions,
+            "truncated": truncated,
+            "files": files_out,
+        }
 
     def report(self, run_id: str, outcome: JSONDict) -> JSONDict:
         current = self.snapshot()

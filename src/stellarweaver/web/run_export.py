@@ -59,6 +59,28 @@ def _event(event: JSONDict) -> JSONDict:
         }
     elif event["type"].startswith("input."):
         payload = _pick(body, "id", "kind", "next_run_id", "reason", "request_index")
+    elif event["type"] == "plan.updated":
+        payload = _pick(body, "revision", "explanation", "steps", "completed", "in_progress", "total")
+    elif event["type"] == "diff.updated":
+        raw_files = body.get("files") if isinstance(body.get("files"), list) else []
+        payload = {
+            **_pick(
+                body,
+                "revision",
+                "base",
+                "edits",
+                "verification_state",
+                "total_files",
+                "total_additions",
+                "total_deletions",
+                "truncated",
+            ),
+            "files": [
+                _pick(item, "path", "status", "additions", "deletions", "truncated")
+                for item in raw_files
+                if isinstance(item, dict)
+            ],
+        }
     elif event["type"] in {"assistant.completed", "run.started"}:
         payload = _pick(body, "content", "task", "request_index")
     else:

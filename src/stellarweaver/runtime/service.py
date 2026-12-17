@@ -14,6 +14,7 @@ from stellarweaver.session.journal import RunJournal
 from stellarweaver.tools.commands import CommandRunner
 from stellarweaver.tools.development import register_development_tools
 from stellarweaver.tools.navigation import register_navigation
+from stellarweaver.tools.plan import register_plan_tool
 from stellarweaver.tools.registry import ToolRegistry
 from stellarweaver.tools.staging import register_apply_patch, register_staging
 
@@ -54,6 +55,8 @@ def attach_harness(registry: ToolRegistry, config: AppConfig) -> None:
         register_staging(registry)
     if config.harness.multi_file_apply:
         register_apply_patch(registry)
+    if config.harness.task_plan_tool:
+        register_plan_tool(registry)
 
 
 def build_agent(

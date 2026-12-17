@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
-import type { Delivery, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
+import type { Delivery, LiveDiff, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
 import { eventLabel, eventStatus } from './conversation'
+import { extractLiveDiff } from './plan'
 import { RunReceipt } from './runReceipt'
 
 const candidateEvidence: Record<string, string> = {
@@ -19,6 +20,12 @@ const legacyProof: Record<string, string> = {
   passed: 'candidate_verified', failed: 'candidate_failed_check', not_run: 'no_check_run',
   stale: 'candidate_snapshot_changed', unconfirmed: 'check_evidence_incomplete',
   cancelled: 'check_cancelled', timed_out: 'check_timed_out',
+}
+const liveVerifyLabels: Record<LiveDiff['verification_state'], string> = {
+  not_run: '尚未验证', passed: '最近检查通过', failed: '存在未通过检查', stale: '改动后验证已过期',
+}
+const fileStatusLabels: Record<'added' | 'modified' | 'deleted', string> = {
+  added: '新增', modified: '修改', deleted: '删除',
 }
 
 export type InspectorTab = 'changes' | 'checks' | 'logs'
@@ -112,6 +119,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
   const [actionError, setActionError] = useState('')
   const [preview, setPreview] = useState<{ key: string; result: PatchPreflight } | null>(null)
   const files = delivery?.review?.files ?? []
+  const liveDiff = extractLiveDiff(events)
   const all = files.flatMap(file => file.hunks.map(hunk => hunk.id))
   const reviewed = isReview && delivery?.verification === 'passed'
   const selected = selection ?? (reviewed ? all : [])
@@ -232,7 +240,41 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
               {renderArchive?.(event)}
             </li>)}
         </ol>
-      </> : !delivery ? <p className="muted">本轮尚无交付报告。</p> : <section aria-label="交付报告">
+      </> : !delivery && active === 'changes' && liveDiff ? <section className="live-diff-panel" aria-label="运行中实时改动">
+        <div className="report-head">
+          <div>
+            <h2>运行中实时改动</h2>
+            <span className={'check-status check-' + liveDiff.verification_state} data-testid="live-verification">
+              {liveVerifyLabels[liveDiff.verification_state]}
+            </span>
+          </div>
+          <span className="diff-stats muted">+{liveDiff.total_additions} / -{liveDiff.total_deletions}</span>
+        </div>
+        <p className="muted">
+          {liveDiff.base && <>相对基线 <code>{liveDiff.base.slice(0, 12)}</code> · </>}
+          {liveDiff.total_files} 个文件 · 发现方向偏差可直接在下方发送「立即补充」。
+        </p>
+        {liveDiff.truncated && <p className="muted">改动较大，部分超长差异已截断，任务结束后可查看完整交付补丁。</p>}
+        {!liveDiff.files.length && <p className="muted">当前工作区相对基线暂无改动。</p>}
+        {liveDiff.files.map(file => <details className="diff-file" key={file.path} open={liveDiff.files.length <= 3}>
+          <summary>
+            <code>{file.path}</code>
+            <span className="muted"> · {fileStatusLabels[file.status]} · +{file.additions} / -{file.deletions}</span>
+          </summary>
+          {file.truncated && <p className="muted">该文件差异已截断。</p>}
+          <Diff patch={file.diff} />
+        </details>)}
+      </section> : !delivery && active === 'checks' && liveDiff ? <section aria-label="运行中验证状态">
+        <div className="report-head">
+          <div>
+            <h2>运行中验证状态</h2>
+            <span className={'check-status check-' + liveDiff.verification_state}>
+              {liveVerifyLabels[liveDiff.verification_state]}
+            </span>
+          </div>
+        </div>
+        <p className="muted">当前已累计修改 {liveDiff.total_files} 个文件（+{liveDiff.total_additions} / -{liveDiff.total_deletions}），任务完成后将生成正式交付验证报告。</p>
+      </section> : !delivery ? <p className="muted">本轮尚无交付报告。</p> : <section aria-label="交付报告">
         <div className="report-head">
           <div><h2>{active === 'changes' ? '交付改动' : '验证结果'}</h2>
             <span className={'check-status check-' + delivery.verification} data-testid="verification">{delivery.verification}</span></div>
