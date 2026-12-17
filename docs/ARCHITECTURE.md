@@ -368,7 +368,11 @@ FastAPI 使用 `Principal` 确定租户、成员、访问范围及能否修改�
 
 **窗口与用量。** 默认 200,000 token 窗口约束一次模型请求。Web 关闭 Agent 的单次运行累计预算，仍按成员周额度管理 DeepSeek 用量，默认每周 1 亿 token，按 UTC 周一划界。每次请求开始时按估算输入与输出上限预留，收到用量后按服务端用量或估算结算。请求中断且缺少可靠用量时，账本保留对应预留或估算状态。 [额度默认值](../src/stellarweaver/web/identity.py) · [用量事务](../src/stellarweaver/web/db.py) · [PostgreSQL Journal](../src/stellarweaver/web/journal.py)
 
-**运行中输入。** 只有 [Web 普通任务](../src/stellarweaver/web/execution.py) 装配 [WebInbox](../src/stellarweaver/web/inputs.py)。共享循环的 `steering` 默认为空。API 接收、审批、工具启动、批量消费与关闭输入均锁定同一个 `runs` 行。Worker 额外校验领取者和尝试号。收到补充后，尚未开始的旧计划用 `SUPERSEDED_BY_USER_INPUT` 补齐每个工具结果，跳过计入日志，避免触发重复失败停机。已开始的操作按原路径结算。模型返回最终文本和收尾时会再次检查，只有无待处理补充时才能关闭输入。
+**运行中输入。** Web 普通任务装配 [WebInbox](../src/stellarweaver/web/inputs.py)，交互式 CLI `chat` 装配本地 SQLite v3 持久化的 [CliSteeringInbox](../src/stellarweaver/ui/steering.py) 与终端焦点协调器 `TerminalFocusController`（`cli exec`、SWE-bench、Terminal-Bench、Critic 和探索子 Agent 的 `steering` 均保持默认关闭）。Web 侧的 API 接收、审批、工具启动、批量消费与关闭输入均锁定同一个 `runs` 行；CLI 侧在终端审批期间自动暂停后台输入协程，收到新补充时使待审操作按 `SUPERSEDED_BY_USER_INPUT` 让步。收到补充后，尚未开始的旧计划用 `SUPERSEDED_BY_USER_INPUT` 补齐每个工具结果，跳过计入日志，避免触发重复失败停机。已开始的操作按原路径结算。模型返回最终文本和收尾时会再次检查，只有无待处理补充时才能关闭输入。
+
+**交卷前需求复核与写后语义诊断。** 共享运行时提供两项默认关闭的确定性增强：1）`requirement_completion_gate`（[requirement_gate.py](../src/stellarweaver/runtime/requirement_gate.py)）严格从公开题面和运行中补充提取需求与负约束，结合当前候选与工具收据一次性核对过期验证、未解失败、负约束冲突和无据通过宣称；2）`post_edit_lsp_diagnostics`（[lsp_diagnostics.py](../src/stellarweaver/tools/lsp_diagnostics.py)）在 `create_file`、`edit_file`、`apply_patch` 写后语法检查通过后，经标准 stdio LSP 做编辑前后基线差分诊断（过滤已有错误），并在压缩时与 `[syntax_diagnostic]` 同等保护 `[lsp_diagnostic]` 提示。
+
+**实验看板 Critic 遥测。** [terminal_experiments.py](../src/stellarweaver/web/terminal_experiments.py) 与 [experiment.tsx](../frontend/src/experiment.tsx) 在兼容历史报告的前提下，进一步投影并展示 Terminal-Bench Critic 的回传策略、blocking/warning（含已验证告警）数量、是否触发回传、回传后主 Agent 模型/工具调用、Critic 与复核耗时及估算费用。
 
 原始任务和真实补充共同用于任务证据，并在压缩时保留。历史续接只加入已消费的补充，按轮次保留原有重置边界。排队追问不参与当前上下文。父运行终态事务复用 `db.submit` 在保存点中提交队首，保留权限、配额、工作区和上一轮身份检查，余下的追问转到下一轮等待。拒绝时保留父轮结果并暂停队列。SSE 的 `input.*` 事件只携带标识和状态，客户端从权限过滤后的快照读取正文。
 

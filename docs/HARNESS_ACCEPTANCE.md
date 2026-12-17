@@ -326,7 +326,20 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 - 前端生产构建通过。[运行中输入](../frontend/tests/run-inputs.spec.ts)、输入框布局、历史工作台升级共 7 项 Edge Playwright 用例通过，使用模拟 HTTP 和 SSE 验证交互、刷新、编辑、撤回、自动跳转和暂停取回。Ruff 及所改运行源码的 mypy 检查通过。
 - CLI、共享循环、上下文、SWE-bench 与 Terminal-Bench 共 216 项定向回归，分批复测后 215 项通过。Windows 不允许测试夹具创建符号链接，1 项跳过。Critic 探针在仓库内的临时目录会发现外层 Git 根目录，改用仓库外的临时目录后 Critic 全部 48 项通过。SWE 合成沙箱用例使用固定镜像补验通过。
 
-**部署。** 新增 [`g15_run_inputs`](../src/stellarweaver/web/migrations/versions/g15_run_inputs.py)。升级时应先完成迁移，再一起切换 API、Worker 和前端。此次验证未迁移日常工作台数据卷、未重部署现有实例、未调用付费模型或运行真实榜单任务。
+**部署。** 新增 [`g15_run_inputs`](../src/stellarweaver/web/migrations/versions/g15_run_inputs.py)。已于 2026-12-17 完成本机 Compose 迁移（`stellarweaver-migrate-1` exit 0）并重建部署 `api`、`worker`、`executor`，保留原有 PostgreSQL 数据卷与状态卷，`127.0.0.1:8787/healthz` 返回 `{"status":"ok"}`。
+
+## 实验看板 Critic 遥测、CLI P1.1 并发控制、交卷需求复核与 LSP 写后诊断（2026-12-17）
+
+在 Web P0.1–P0.3 上线后，继续落地 `HARNESS_REVIEW_2026-12-12.md` 中的四项高优先级改进（除交互式 CLI `chat` 与 Web 实验看板外，所有新增 Harness 增强默认关闭，评测基线零侵入）：
+
+| 改进项 | 核心实现 | 关键验证 |
+|---|---|---|
+| Web 实验看板 Critic 遥测 | [terminal_experiments.py](../src/stellarweaver/web/terminal_experiments.py) 与 [experiment.tsx](../frontend/src/experiment.tsx) 投影并展示 Critic 回传策略、blocking/warning/verified_warning 计数、是否触发回传、回传后主 Agent 模型/工具调用、Critic 与复核耗时及估算费用，完全兼容既有历史报告。 | [test_experiment_records.py](../tests/unit/test_experiment_records.py) 6 项通过；[experiment-dashboard.spec.ts](../frontend/tests/experiment-dashboard.spec.ts) 与 [run-inputs.spec.ts](../frontend/tests/run-inputs.spec.ts) Edge Playwright 3 项全绿；前端生产构建通过。 |
+| CLI P1.1 交互同步 | [store.py](../src/stellarweaver/session/store.py) 升级 SQLite 至 v3（新增 `run_inputs` 表与 v2→v3 平滑迁移）；[steering.py](../src/stellarweaver/ui/steering.py) 实现本地 `CliSteeringInbox` 与 `TerminalFocusController`；[chat.py](../src/stellarweaver/ui/chat.py) 与 [cli.py](../src/stellarweaver/cli.py) 仅在交互式 `chat` 启用并发 `/steer`、`/queue`、`/unqueue`、`/cancel` 与审批焦点让步。 | [test_cli_steering.py](../tests/unit/test_cli_steering.py) 5 项全绿（覆盖 v2→v3 迁移、并发 steer/queue/unqueue、取消暂停、审批焦点暂停与 `SUPERSEDED_BY_USER_INPUT`）；既有 `test_chat.py` 与 `test_session_m3.py` 全通过。 |
+| 交卷前需求与证据复核 | 新增 [requirement_gate.py](../src/stellarweaver/runtime/requirement_gate.py) 与默认关闭开关 `requirement_completion_gate`（Web：`SW_WEB_REQUIREMENT_COMPLETION_GATE=1`），严格从公开题面和运行中补充提取需求与负约束，一次性核查过期验证、未解失败、负约束冲突、缺失交付物与无据宣称通过。 | [test_requirement_completion_gate.py](../tests/unit/test_requirement_completion_gate.py) 4 项全绿（含提取、四类缺口检出、单次提醒不循环、关闭态与无缺口零额外调用）。 |
+| LSP 写后语义诊断 | 新增 [lsp_diagnostics.py](../src/stellarweaver/tools/lsp_diagnostics.py) 与默认关闭开关 `post_edit_lsp_diagnostics`（Web 修复模式：`SW_WEB_POST_EDIT_LSP_DIAGNOSTICS=1`），在 `create_file`、`edit_file`、`apply_patch` 写后语法检查通过后通过 stdio JSON-RPC LSP 对 Python/TypeScript 执行编辑前后基线差分诊断（过滤已有错误），并在压缩时保留 `[lsp_diagnostic]` 提示；无服务器或崩溃时无阻塞降级。 | [test_lsp_diagnostics.py](../tests/unit/test_lsp_diagnostics.py) 3 项全绿（真实 stdio 模拟 LSP 子进程基线差分、错误优先截断、服务器崩溃优雅降级）。 |
+
+**综合离线验证。** `ruff check src tests` 零告警；`mypy src` 117 个源码文件零报错；10 组定向 Python 离线回归（含实验记录、CLI steering/chat/session、需求复核、LSP、Fresh-Context Critic、Web 上下文保护、配置来源与安全矩阵）**107 通过、1 跳过**（Windows 符号链接限制）；前端生产构建及 3 项 Edge Playwright 用例全部通过。
 
 ## 后续验证
 

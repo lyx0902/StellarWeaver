@@ -44,6 +44,7 @@ uv run stellarweaver resume SESSION_ID --provider deepseek --env-file .env --pro
 | `/diff` | 查看相对启动基线的新增变化、已记录的内置编辑，以及待核对的操作。 |
 | `/undo` | 按逆序撤销最后一项符合条件的内置修改。重新检查文件哈希、备份和授权，Git index 保持原状态。有后续外部修改时返回冲突，维护者按记录处理。 |
 | `/skill`、`/help`、`/exit` | 查看或选择技能、查询命令、退出交互。 |
+| `/steer`、`/queue`、`/unqueue`、`/cancel` | 在交互式 CLI `chat` 中运行中补充当前要求（执行期间直接输入非斜杠文本也作为补充）、查看或排队下一轮追问、按序号或 `all` 移出队列、取消当前任务并暂停队列；消息持久化于本地 SQLite v3 `run_inputs` 表，审批等待期间自动让出终端输入焦点并在收到新补充时使旧审批失效。 |
 
 `read-only` 供源码阅读。`ask` 按策略请求确认。`workspace-edit` 允许受控文件编辑，命令仍走相应授权规则。需要交互批准的操作在无 TTY 时停止。本地 stdio MCP 的发现、调用及关闭流程由[集成测试](../tests/integration/test_mcp_extensions.py)覆盖。配置字段见[示例配置](../stellarweaver.example.toml)，加载与协议边界见[架构](ARCHITECTURE.md#模型上下文与扩展)。
 
@@ -183,6 +184,7 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 | `SW_WEB_PIPELINE_METRICS` | `pipeline_metrics` | 记录本地输入估算与服务端真实 token 的误差比，以及沙箱打包、校验、创建、执行与清理分段耗时。 |
 | `SW_WEB_MULTI_EDIT_TOOLS` | `multi_edit_tools` | 扩展 `edit_file` 支持单文件一次最多 64 处非重叠精确替换，一次原子落盘。 |
 | `SW_WEB_POST_EDIT_SYNTAX_HOOK` | `post_edit_syntax_hook` | 写入 `.py` 文件后执行内存 `ast.parse`，语法错误随当次工具结果返回并在压缩时保留。 |
+| `SW_WEB_POST_EDIT_LSP_DIAGNOSTICS` | `post_edit_lsp_diagnostics` | 语法检查通过后调用本机或隔离环境中的 Python（`basedpyright`/`pyright`/`pylsp`）或 TypeScript（`typescript-language-server`）stdio LSP 获取增量写后语义诊断，自动过滤编辑前已有报错、受超时与条数上限约束、并在缺少语言服务器或异常时零阻塞降级（可通过 `post_edit_lsp_timeout_seconds` / `post_edit_lsp_max_diagnostics` 调节）。 |
 | `SW_WEB_SMART_TOOL_TRUNCATION` | `smart_tool_truncation` | 上下文压缩时对超长工具输出按 35% 头 + 65% 尾保留，并为 `stdout`/`stderr` 双流分配配额。 |
 | `SW_WEB_NAVIGATION_PREFILTER` | `navigation_prefilter` | 超过 100 个 `.py` 文件时先按符号名全仓库预筛并缓存源文件元数据，再做 AST 解析（依赖 `issue_navigation`）。 |
 | `SW_WEB_MULTI_FILE_APPLY` | `multi_file_apply` | 开放跨文件事务写回工具 `apply_patch`（最多 12 文件，支持修改/新建/删除、I/O 补偿回滚与成组撤销）。 |
@@ -196,6 +198,7 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 | `SW_WEB_PROTECT_FRESH_TOOL_OUTPUT` | `protect_fresh_tool_output` | 压缩时逐字节保留最近 `SW_WEB_FRESH_TOOL_ROUNDS`（CLI `[context].fresh_tool_rounds`，默认 `2`）轮完整工具输出。 |
 | `SW_WEB_INCLUDE_LINTER` | `include_linter` | 默认 `1`；设为 `0` 时跳过注册 `run_linter`（适用于验证镜像未安装 `ruff` 的场景；保留 `1` 时缺 `ruff` 也会优雅降级）。 |
 | `SW_WEB_SOFT_TEST_FAILURE_REMINDER` | `soft_test_failure_reminder` | 当存在尚未复测通过的失败测试且模型试图结束时，最多注入 1 次轻量软提醒（`convergence.reminder`）。 |
+| `SW_WEB_REQUIREMENT_COMPLETION_GATE` | `requirement_completion_gate` | 交卷前基于公开题面与运行中补充确定性提取需求清单，对照当前候选快照与真实执行收据检查过期验证、未解失败、负约束冲突、缺失交付物与无据宣称通过；仅在发现缺口时一次性注入结构化复核提醒（`requirement_gate.evaluated` / `requirement_gate.reminded`），零缺口不增加模型调用。 |
 | `SW_WEB_MAX_LENGTH_CONTINUATIONS` | `max_length_continuations` | 触发 `length`/`max_tokens` 截断时的安全续写上限（默认 `0` 关闭，推荐 `3`；丢弃不完整工具调用并防止空助手消息）。 |
 | `SW_WEB_STREAM_REPETITION_DETECTION` | `stream_repetition_detection` | 仅针对 `reasoning_content` 尾部启用低开销流式复读检测，命中后触发可重试中断并退避重试。 |
 | `SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD` / `SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD` | `repeated_failure_soft_threshold` / `repeated_failure_hard_threshold` | 双级重复失败阈值（默认 `3` / `3`，推荐 `3` / `6`）；达到软阈值时在工具结果尾部追加软引导，达到硬阈值后停机（须满足 `hard >= soft`）。 |
