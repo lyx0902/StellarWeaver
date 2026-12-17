@@ -6,13 +6,18 @@ import difflib
 import hashlib
 import json
 import os
-import re
 import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from stellarweaver.domain import JSONDict, ToolResult
+from stellarweaver.runtime.verification_receipts import (
+    CheckIdentity,
+    check_identity_from_record,
+    classify_delivery_check,
+    extract_test_count,
+)
 from stellarweaver.tools.workspace import ToolError, Workspace
 from stellarweaver.web.isolation import git_bounded, snapshot_hashes
 
@@ -232,10 +237,13 @@ class Delivery:
             attempt = self.test_inputs.pop(result.operation_id, {})
             verified = attempt.get("input_sha256")
             after = manifest_sha(self.snapshot())
-            summary = re.findall(r"^Ran (\d+) tests? in ", data.get("stderr", ""), re.MULTILINE)
+            stdout_raw = str(data.get("stdout", ""))
+            stderr_raw = str(data.get("stderr", ""))
+            test_count, _ = extract_test_count(stdout_raw, stderr_raw)
             self.checks.append(
                 {
                     "operation_id": result.operation_id,
+                    "seq_index": len(self.checks),
                     "tool": result.tool_name,
                     "supplemental": result.tool_name != "run_command",
                     "diagnostic": data.get("diagnostic"),
@@ -243,14 +251,14 @@ class Delivery:
                     "exit_code": data.get("exit_code"),
                     "status": result.status,
                     "code": data.get("code"),
-                    "test_count": int(summary[-1]) if summary else None,
+                    "test_count": test_count,
                     "cleanup_confirmed": data.get("process_management", {}).get(
                         "cleanup_confirmed"
                     ),
                     "argv": data.get("argv") or attempt.get("argv"),
-                    "cwd": ".",
-                    "stdout": clip(data.get("stdout", ""), MAX_OUTPUT),
-                    "stderr": clip(data.get("stderr", ""), MAX_OUTPUT),
+                    "cwd": str(data.get("cwd") or attempt.get("cwd") or "."),
+                    "stdout": clip(stdout_raw, MAX_OUTPUT),
+                    "stderr": clip(stderr_raw, MAX_OUTPUT),
                     "input_sha256": verified,
                     "output_sha256": after,
                     "unchanged_during_check": verified is not None and verified == after,
@@ -258,43 +266,27 @@ class Delivery:
             )
 
     @staticmethod
-    def _check_identity(check: JSONDict) -> tuple[object, ...]:
-        if not check.get("supplemental"):
-            return ("cmd", tuple(check.get("argv") or ()))
-        diag = check.get("diagnostic")
-        if isinstance(diag, dict):
-            return (
-                "sup",
-                check.get("tool"),
-                diag.get("target"),
-                diag.get("selector"),
-                diag.get("keyword"),
-            )
-        return ("sup", check.get("tool"), tuple(check.get("argv") or ()))
+    def _check_identity(check: JSONDict) -> CheckIdentity:
+        return check_identity_from_record(
+            str(check.get("tool") or ""),
+            check,
+            fallback_argv=check.get("argv") if isinstance(check.get("argv"), list) else None,
+            fallback_cwd=str(check.get("cwd") or "."),
+        )
 
     def _classify_checks(
         self, final_sha: str | None, *, require_final_sha: bool
     ) -> list[JSONDict]:
         checks: list[JSONDict] = []
         for check in self.checks:
-            if check["status"] == "cancelled":
-                state = "cancelled"
-            elif check["code"] == "COMMAND_TIMEOUT":
-                state = "timed_out"
-            elif check["status"] == "unknown" or check["exit_code"] is None:
-                state = "unconfirmed"
-            elif check["test_count"] == 0:
-                state = "unconfirmed"
-            elif check["exit_code"] != 0 or check["status"] != "ok":
-                state = "failed"
-            elif not check["test_count"] and not (
-                self.isolated and check["cleanup_confirmed"] and check["input_sha256"]
-            ):
-                state = "unconfirmed"
-            else:
-                state = "passed"
-            effective = state
-            if state in {"passed", "failed"}:
+            observed_raw, skipped, zero_tests = classify_delivery_check(
+                check, isolated=self.isolated
+            )
+            observed: str = (
+                "unconfirmed" if observed_raw in {"skipped", "not_executed"} else observed_raw
+            )
+            effective: str = observed
+            if observed in {"passed", "failed"}:
                 if require_final_sha and None in (
                     final_sha,
                     check["input_sha256"],
@@ -307,7 +299,15 @@ class Delivery:
                     or not check["unchanged_during_check"]
                 ):
                     effective = "stale"
-            checks.append({**check, "state": effective, "observed": state})
+            checks.append(
+                {
+                    **check,
+                    "state": effective,
+                    "observed": observed,
+                    "skipped": skipped,
+                    "zero_tests": zero_tests,
+                }
+            )
         for operation_id, attempt in self.test_inputs.items():
             checks.append(
                 {
@@ -316,8 +316,10 @@ class Delivery:
                     "supplemental": attempt["tool"] != "run_command",
                     "state": "unconfirmed",
                     "observed": "unconfirmed",
+                    "skipped": False,
+                    "zero_tests": False,
                     "exit_code": None,
-                    "cwd": ".",
+                    "cwd": str(attempt.get("cwd") or "."),
                     "stdout": "",
                     "stderr": "",
                 }
@@ -329,6 +331,8 @@ class Delivery:
         checks: list[JSONDict],
         *,
         run_status: str | None = None,
+        final_sha: str | None = None,
+        require_final_sha: bool = False,
     ) -> tuple[str, str, int, int, JSONDict]:
         """Compute formal verification state, live state, coverage counts, and continuation safety."""
         required_count = len(self.required_commands)
@@ -380,15 +384,36 @@ class Delivery:
                 "timed_out": "check_timed_out",
             }.get(verification, "check_evidence_incomplete")
 
-        # Live & continuation safety: group ALL checks (formal + supplemental) by command identity,
-        # taking the latest run per command so a rerun that passes clears an earlier failure.
+        # Track unresolved failures in true execution order independently from candidate freshness:
+        # editing a file turns a check stale but NEVER resolves an observed failure; only a later
+        # valid, executed, passing rerun with matching identity (including framework/selector/keyword)
+        # on a stable snapshot resolves it.
+        unresolved_failures: dict[CheckIdentity, JSONDict] = {}
+        for check in checks:
+            if check.get("operation_id") in self.test_inputs:
+                continue
+            ident = self._check_identity(check)
+            obs = str(check.get("observed") or "")
+            if obs in {"failed", "timed_out", "cancelled"}:
+                unresolved_failures[ident] = check
+            elif (
+                obs == "passed"
+                and not check.get("skipped")
+                and not check.get("zero_tests")
+                and check.get("status") == "ok"
+                and check.get("exit_code") == 0
+                and (check.get("unchanged_during_check") or check.get("input_sha256") is None)
+            ):
+                resolved_keys = [
+                    prior_id for prior_id in unresolved_failures if ident.can_resolve(prior_id)
+                ]
+                for key in resolved_keys:
+                    unresolved_failures.pop(key, None)
+
         current_checks = [check for check in checks if check.get("edit_generation") == self.edits]
-        latest_current: dict[tuple[object, ...], str] = {}
+        latest_current: dict[CheckIdentity, str] = {}
         for check in current_checks:
             latest_current[self._check_identity(check)] = str(check["state"])
-        latest_any: dict[tuple[object, ...], str] = {}
-        for check in checks:
-            latest_any[self._check_identity(check)] = str(check["state"])
 
         if not checks:
             live_state = "not_run"
@@ -396,11 +421,20 @@ class Delivery:
             live_state = "stale"
         else:
             vals = set(latest_current.values())
-            if "failed" in vals:
+            if "failed" in vals or any(
+                str(c.get("observed")) == "failed" for c in unresolved_failures.values()
+                if c.get("edit_generation") == self.edits
+            ):
                 live_state = "failed"
-            elif "timed_out" in vals:
+            elif "timed_out" in vals or any(
+                str(c.get("observed")) == "timed_out" for c in unresolved_failures.values()
+                if c.get("edit_generation") == self.edits
+            ):
                 live_state = "timed_out"
-            elif "cancelled" in vals:
+            elif "cancelled" in vals or any(
+                str(c.get("observed")) == "cancelled" for c in unresolved_failures.values()
+                if c.get("edit_generation") == self.edits
+            ):
                 live_state = "cancelled"
             elif self.isolated:
                 latest_formal_curr = {
@@ -410,38 +444,46 @@ class Delivery:
                 }
                 if (
                     self.required_commands
-                    and all(latest_formal_curr.get(argv) == "passed" for argv in self.required_commands)
+                    and all(
+                        latest_formal_curr.get(argv) == "passed" for argv in self.required_commands
+                    )
+                    and not unresolved_failures
                 ):
                     live_state = "passed"
-                elif any(state == "passed" for state in vals) or any(
-                    check.get("status") == "ok" and check.get("exit_code") in {None, 0}
-                    for check in current_checks
-                ):
+                elif any(state == "passed" for state in vals):
                     live_state = "partial"
                 else:
                     live_state = "unconfirmed"
-            elif "passed" in vals:
+            elif "passed" in vals and not unresolved_failures:
                 live_state = "passed"
-            elif any(
-                check.get("status") == "ok" and check.get("exit_code") in {None, 0}
-                for check in current_checks
-            ):
+            elif any(state == "passed" for state in vals):
                 live_state = "partial"
             else:
                 live_state = "unconfirmed"
 
-        has_unresolved_failure = any(
-            state in {"failed", "timed_out", "cancelled"} for state in latest_any.values()
-        )
+        has_unresolved_failure = bool(unresolved_failures)
         has_unconfirmed_operation = bool(self.test_inputs) or any(
             check.get("status") == "unknown" for check in checks
+        )
+        required_stale = bool(
+            self.required_commands and self.edits > 0 and verification == "stale"
+        )
+        final_candidate_unconfirmable = bool(
+            require_final_sha and final_sha is None and (self.edits > 0 or bool(self.patches))
+        )
+        safe_to_continue = (
+            not has_unresolved_failure
+            and not has_unconfirmed_operation
+            and not required_stale
+            and not final_candidate_unconfirmable
         )
         summary: JSONDict = {
             "state": verification,
             "live_state": live_state,
             "has_unresolved_failure": has_unresolved_failure,
+            "unresolved_failure_count": len(unresolved_failures),
             "has_unconfirmed_operation": has_unconfirmed_operation,
-            "safe_to_continue": not has_unresolved_failure and not has_unconfirmed_operation,
+            "safe_to_continue": safe_to_continue,
         }
         return verification, reason, required_count, covered_count, summary
 
@@ -709,7 +751,12 @@ class Delivery:
         final_sha = manifest_sha(current)
         checks = self._classify_checks(final_sha, require_final_sha=True)
         verification, reason, required_count, covered_count, verification_summary = (
-            self._summarize_verification(checks, run_status=str(outcome["run_status"]))
+            self._summarize_verification(
+                checks,
+                run_status=str(outcome["run_status"]),
+                final_sha=final_sha,
+                require_final_sha=True,
+            )
         )
         return {
             "schema_version": 1,

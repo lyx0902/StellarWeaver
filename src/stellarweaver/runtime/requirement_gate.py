@@ -10,6 +10,11 @@ from typing import Literal
 from stellarweaver.domain import JSONDict, ToolResult
 from stellarweaver.policy.risk import fingerprint
 from stellarweaver.runtime.task_evidence import TaskEvidence
+from stellarweaver.runtime.verification_receipts import (
+    CheckIdentity,
+    VerificationCategory,
+    parse_tool_receipt,
+)
 from stellarweaver.tools.workspace import ToolError, Workspace
 
 RequirementKind = Literal[
@@ -29,7 +34,6 @@ RequirementVerdict = Literal[
     "not_applicable",
 ]
 ConstraintScope = Literal["paths", "any_file", "semantic"]
-VerificationCategory = Literal["test", "build", "lint", "typecheck", "generic"]
 
 _MAX_INTERNAL_REQUIREMENTS = 64
 _MAX_REMINDER_REQUIREMENTS = 12
@@ -81,21 +85,31 @@ _CAT_TYPE_RE = re.compile(
     r"(?:\b(?:typecheck|mypy|pyright|basedpyright|tsc\s+--noemit)\b|类型检查)",
     re.IGNORECASE,
 )
-_PASS_CLAIM_RE = re.compile(
-    r"(?:\b(?:all\s+tests?\s+(?:pass|passed)|tests?\s+(?:pass|passed)|build\s+(?:succeeded|passed)|all\s+checks?\s+(?:pass|passed)|verified\s+passing)\b|"
-    r"(?:全部|所有)?测试(?:均)?(?:已)?通过|验证(?:已)?通过|编译(?:已)?通过|构建(?:已)?成功)",
+_CLAIM_TEST_RE = re.compile(
+    r"(?:\b(?:all\s+tests?\s+(?:pass|passed)|tests?\s+(?:pass|passed)|pytest\s+(?:pass|passed)|unittest\s+(?:pass|passed))\b|"
+    r"(?:全部|所有)?(?:测试|单测)(?:均)?(?:已)?通过)",
+    re.IGNORECASE,
+)
+_CLAIM_BUILD_RE = re.compile(
+    r"(?:\b(?:build\s+(?:succeeded|passed)|compiled?\s+(?:successfully|cleanly))\b|"
+    r"(?:编译|构建)(?:均)?(?:已)?(?:通过|成功))",
+    re.IGNORECASE,
+)
+_CLAIM_LINT_RE = re.compile(
+    r"(?:\b(?:lint(?:er|ing)?\s+(?:pass|passed|clean)|ruff\s+(?:pass|passed|clean))\b|"
+    r"(?:代码规范|风格检查|lint)\s*(?:均)?(?:已)?通过)",
+    re.IGNORECASE,
+)
+_CLAIM_TYPE_RE = re.compile(
+    r"(?:\b(?:typecheck(?:ing)?\s+(?:pass|passed|clean)|mypy\s+(?:pass|passed|clean)|pyright\s+(?:pass|passed|clean))\b|"
+    r"类型检查(?:均)?(?:已)?通过)",
+    re.IGNORECASE,
+)
+_CLAIM_GENERIC_RE = re.compile(
+    r"(?:\b(?:all\s+checks?\s+(?:pass|passed)|verified\s+passing)\b|验证(?:均)?(?:已)?通过)",
     re.IGNORECASE,
 )
 _EDIT_TOOLS = frozenset({"edit_file", "create_file", "apply_patch"})
-_STRUCTURED_VERIFY_TOOLS = frozenset(
-    {"run_tests", "run_visible_tests", "run_reproduction", "run_command", "run_linter", "check_syntax"}
-)
-_BASH_VERIFY_RE = re.compile(
-    r"\b(?:pytest|python\s+-m\s+(?:pytest|unittest|mypy|py_compile)|unittest|ruff|eslint|mypy|pyright|basedpyright|"
-    r"(?:npm|pnpm|yarn)\s+(?:test|run\s+(?:build|test|lint|typecheck))|vite\s+build|tsc|"
-    r"cargo\s+(?:test|build|check)|go\s+(?:test|build)|make\s+(?:test|build)|ctest|mvn\s+test|gradle\s+test)\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -416,74 +430,20 @@ def extract_public_requirements(
     return tuple(items)
 
 
-def _command_text(result: ToolResult) -> str:
-    if result.tool_name == "bash":
-        return str(result.data.get("command") or "")
-    if result.tool_name == "run_command":
-        argv = result.data.get("argv")
-        if isinstance(argv, list):
-            return " ".join(str(part) for part in argv[:12])
-    return ""
-
-
-def _is_verification_result(result: ToolResult) -> bool:
-    if result.tool_name in _STRUCTURED_VERIFY_TOOLS:
-        if result.tool_name == "run_command":
-            joined = _command_text(result)
-            return bool(_VERIFY_REQUEST_RE.search(joined) or _BASH_VERIFY_RE.search(joined))
-        return True
-    if result.tool_name == "bash":
-        return bool(_BASH_VERIFY_RE.search(_command_text(result)))
-    return False
-
-
-def _result_verification_categories(result: ToolResult) -> set[VerificationCategory]:
-    cats: set[VerificationCategory] = {"generic"}
-    if result.tool_name in {"run_tests", "run_visible_tests", "run_reproduction"}:
-        cats.add("test")
-        return cats
-    if result.tool_name == "run_linter":
-        cats.add("lint")
-        return cats
-    if result.tool_name == "check_syntax":
-        return cats
-    cmd = _command_text(result)
-    if _CAT_TEST_RE.search(cmd):
-        cats.add("test")
-    if _CAT_BUILD_RE.search(cmd):
-        cats.add("build")
-    if _CAT_LINT_RE.search(cmd):
-        cats.add("lint")
-    if _CAT_TYPE_RE.search(cmd):
-        cats.add("typecheck")
-    return cats
-
-
-def _verification_passed(result: ToolResult) -> bool:
-    exit_code = result.data.get("exit_code")
-    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
-        return result.status == "ok" and exit_code == 0
-    return result.status == "ok"
-
-
-def _verification_failed(result: ToolResult) -> bool:
-    exit_code = result.data.get("exit_code")
-    if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
-        return True
-    return result.status in {"error", "cancelled", "unknown"} or result.data.get("code") == "COMMAND_TIMEOUT"
-
-
-def _verification_key(result: ToolResult) -> str:
-    if result.tool_name == "bash":
-        return "bash:" + " ".join(str(result.data.get("command") or "").split())[:120]
-    if result.tool_name == "run_command":
-        argv = result.data.get("argv")
-        if isinstance(argv, list):
-            return "cmd:" + " ".join(str(part) for part in argv[:8])
-    diag = result.data.get("diagnostic")
-    if isinstance(diag, dict):
-        return f"{result.tool_name}:{diag.get('target', '')}:{diag.get('selector', '')}:{diag.get('keyword', '')}"
-    return result.tool_name
+def _claimed_categories(final_text: str) -> set[VerificationCategory]:
+    text = final_text or ""
+    claimed: set[VerificationCategory] = set()
+    if _CLAIM_TEST_RE.search(text):
+        claimed.add("test")
+    if _CLAIM_BUILD_RE.search(text):
+        claimed.add("build")
+    if _CLAIM_LINT_RE.search(text):
+        claimed.add("lint")
+    if _CLAIM_TYPE_RE.search(text):
+        claimed.add("typecheck")
+    if _CLAIM_GENERIC_RE.search(text):
+        claimed.add("generic")
+    return claimed
 
 
 def _edited_paths_from_result(result: ToolResult) -> list[str]:
@@ -566,37 +526,68 @@ def evaluate_completion_gate(
     post_edit_passes = 0
     passed_categories: set[VerificationCategory] = set()
     any_verification_executed = False
-    unresolved_by_key: dict[str, ToolResult] = {}
+    parsed_operation_ids: set[str] = set()
+    parsed_legacy_keys: set[tuple[str, str, str, str]] = set()
+    unresolved_identities: dict[CheckIdentity, str] = {}
+    unresolved_labels: dict[str, str] = {}
+
     for idx, result in enumerate(results):
-        if _is_verification_result(result):
+        receipt = parse_tool_receipt(result, idx)
+        if not receipt.is_verification:
+            continue
+        parsed_operation_ids.add(receipt.operation_id)
+        if receipt.identity.kind == "structured":
+            parsed_legacy_keys.add(
+                (
+                    receipt.identity.tool,
+                    receipt.identity.target,
+                    receipt.identity.selector,
+                    receipt.identity.keyword,
+                )
+            )
+        elif receipt.identity.kind == "command":
+            parsed_legacy_keys.add(
+                (
+                    "run_command",
+                    receipt.identity.cwd,
+                    " ".join(receipt.identity.argv[:6]),
+                    "",
+                )
+            )
+        if receipt.executed:
             any_verification_executed = True
-        if idx <= last_edit_index:
-            if _is_verification_result(result) and _verification_passed(result):
+        if receipt.observed in {"failed", "timed_out", "cancelled"}:
+            unresolved_identities[receipt.identity] = receipt.identity.label()
+        elif receipt.valid_pass:
+            resolved_keys = [
+                prior_id
+                for prior_id in unresolved_identities
+                if receipt.identity.can_resolve(prior_id)
+            ]
+            for prior_id in resolved_keys:
+                unresolved_identities.pop(prior_id, None)
+            if idx <= last_edit_index:
                 last_pass_index = idx
-            continue
-        if not _is_verification_result(result):
-            continue
-        key = _verification_key(result)
-        if _verification_passed(result):
-            last_pass_index = idx
-            post_edit_passes += 1
-            passed_categories.update(_result_verification_categories(result))
-            unresolved_by_key.pop(key, None)
-        elif _verification_failed(result):
-            unresolved_by_key[key] = result
+            else:
+                last_pass_index = idx
+                post_edit_passes += 1
+                passed_categories.update(receipt.categories)
+                if receipt.categories - {"syntax"}:
+                    passed_categories.add("generic")
+
+    for label in unresolved_identities.values():
+        unresolved_labels[label] = label
 
     if evidence is not None:
         for test_key, failure in evidence.unresolved_failures.items():
+            op_id = failure.get("operation_id")
+            if isinstance(op_id, str) and op_id in parsed_operation_ids:
+                continue
+            if test_key in parsed_legacy_keys:
+                continue
             label = ":".join(part for part in test_key if part)
-            if label and label not in unresolved_by_key:
-                unresolved_by_key[label] = ToolResult(
-                    call_id="evidence",
-                    operation_id="evidence",
-                    tool_name=str(failure.get("tool", "run_tests")),
-                    status="error",
-                    content=f"exit_code={failure.get('exit_code')}",
-                    data=failure,
-                )
+            if label and label not in unresolved_labels:
+                unresolved_labels[label] = label
 
     observed = _observed_paths(results)
     gaps: list[CompletionGap] = []
@@ -611,8 +602,8 @@ def evaluate_completion_gate(
             )
         )
 
-    if unresolved_by_key:
-        sample_names = ", ".join(list(unresolved_by_key.keys())[:3])
+    if unresolved_labels:
+        sample_names = ", ".join(list(unresolved_labels.keys())[:3])
         gaps.append(
             CompletionGap(
                 code="UNRESOLVED_CHECK_FAILURE",
@@ -620,15 +611,25 @@ def evaluate_completion_gate(
             )
         )
 
-    if _PASS_CLAIM_RE.search(final_text or "") and (
-        post_edit_passes == 0 or bool(unresolved_by_key)
-    ):
-        gaps.append(
-            CompletionGap(
-                code="UNSUPPORTED_PASS_CLAIM",
-                summary="The final response claims tests or checks passed, but no clean passing verification receipt exists for the current candidate.",
-            )
+    claimed = _claimed_categories(final_text or "")
+    if claimed:
+        unsupported_claims = sorted(
+            cat
+            for cat in claimed
+            if cat not in passed_categories or bool(unresolved_labels)
         )
+        if unsupported_claims or post_edit_passes == 0:
+            detail = (
+                f"unverified category claim(s): {', '.join(unsupported_claims)}"
+                if unsupported_claims
+                else "no clean passing verification receipt exists for the current candidate"
+            )
+            gaps.append(
+                CompletionGap(
+                    code="UNSUPPORTED_PASS_CLAIM",
+                    summary=f"The final response claims checks passed ({detail}).",
+                )
+            )
 
     for req in requirements:
         if req.kind == "negative_constraint":
@@ -754,7 +755,7 @@ def evaluate_completion_gate(
                 continue
             needed = req.categories or ("generic",)
             missing_cats = [cat for cat in needed if cat not in passed_categories]
-            if post_edit_passes > 0 and not unresolved_by_key and not missing_cats:
+            if post_edit_passes > 0 and not unresolved_labels and not missing_cats:
                 statuses.append(
                     RequirementStatus(
                         req.id,
