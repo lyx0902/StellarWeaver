@@ -128,8 +128,8 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
         <dt>配置指纹</dt><dd><code title={settings.config_sha256}>{settings.config_sha256.slice(0, 16)}</code></dd>
         {model && <>
           <dt>模型设置</dt><dd>单次输出上限 {number(model.max_output_tokens)} Token
-            {model.thinking === 'enabled' && model.reasoning_effort && ` · 思考强度 ${model.reasoning_effort}`}
-            {model.thinking === 'disabled' && ' · 关闭思考'}</dd>
+            {model.thinking === 'enabled' && model.reasoning_effort && ` · 思考强度 ${model.reasoning_effort === 'xhigh' ? 'extra high' : model.reasoning_effort}`}
+            {model.thinking === 'disabled' && ' · 思考强度 null'}</dd>
           <dt>请求限制</dt><dd>{model.request_timeout_seconds ? `${model.request_timeout_seconds} 秒 · ` : ''}
             最多重试 {settings.retry?.max_retries ?? 0} 次{budget.approval_ttl_seconds ? ` · 审批有效 ${budget.approval_ttl_seconds} 秒` : ''}</dd>
           <dt>单次累计预算</dt><dd>{budget.cumulative_run_limits ? '启用' : '未启用'}</dd>

@@ -10,10 +10,10 @@ test('composer model selector and thinking-level selector adapt per model, submi
       label: 'DeepSeek Flash',
       available: true,
       thinking_options: [
-        { id: 'off', label: '关闭思考' },
-        { id: 'low', label: '低思考' },
-        { id: 'high', label: '高思考' },
-        { id: 'max', label: '最高思考' },
+        { id: 'off', label: 'null' },
+        { id: 'low', label: 'low' },
+        { id: 'high', label: 'high' },
+        { id: 'max', label: 'max' },
       ],
       default_thinking: 'high',
     },
@@ -24,10 +24,10 @@ test('composer model selector and thinking-level selector adapt per model, submi
       label: 'Gemini 4 Neon',
       available: true,
       thinking_options: [
-        { id: 'low', label: '低思考' },
-        { id: 'medium', label: '中思考' },
-        { id: 'high', label: '高思考' },
-        { id: 'xhigh', label: '极高思考' },
+        { id: 'low', label: 'low' },
+        { id: 'medium', label: 'medium' },
+        { id: 'high', label: 'high' },
+        { id: 'xhigh', label: 'extra high' },
       ],
       default_thinking: 'high',
     },
@@ -38,10 +38,10 @@ test('composer model selector and thinking-level selector adapt per model, submi
       label: 'Gemini 4 Hydrogen',
       available: true,
       thinking_options: [
-        { id: 'low', label: '低思考' },
-        { id: 'medium', label: '中思考' },
-        { id: 'high', label: '高思考' },
-        { id: 'xhigh', label: '极高思考' },
+        { id: 'low', label: 'low' },
+        { id: 'medium', label: 'medium' },
+        { id: 'high', label: 'high' },
+        { id: 'xhigh', label: 'extra high' },
       ],
       default_thinking: 'high',
     },
@@ -106,13 +106,13 @@ test('composer model selector and thinking-level selector adapt per model, submi
   await expect(thinkingSelect).toBeVisible()
   await expect(modelSelect).toHaveValue('deepseek-flash')
   await expect(thinkingSelect).toHaveValue('high')
-  await expect(thinkingSelect.locator('option')).toHaveText(['关闭思考', '低思考', '高思考', '最高思考'])
+  await expect(thinkingSelect.locator('option')).toHaveText(['null', 'low', 'high', 'max'])
 
-  // Choose DeepSeek Flash '最高思考' (max), then switch to Gemini 4 Neon -> resets to Neon's default '高思考' (high)
+  // Choose DeepSeek Flash 'max', then switch to Gemini 4 Neon -> resets to Neon's default 'high'
   await thinkingSelect.selectOption('max')
   await expect(thinkingSelect).toHaveValue('max')
   await modelSelect.selectOption('gemini-4-neon')
-  await expect(thinkingSelect.locator('option')).toHaveText(['低思考', '中思考', '高思考', '极高思考'])
+  await expect(thinkingSelect.locator('option')).toHaveText(['low', 'medium', 'high', 'extra high'])
   await expect(thinkingSelect).toHaveValue('high')
 
   // Select '极高思考' (xhigh) on Neon, then switch to Hydrogen -> preserves 'xhigh'

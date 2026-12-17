@@ -109,11 +109,23 @@ def test_gemini_catalog_and_thinking_options_keep_200k_window(
         "high",
         "max",
     ]
+    assert [o["label"] for o in by_id["deepseek-flash"]["thinking_options"]] == [
+        "null",
+        "low",
+        "high",
+        "max",
+    ]
     assert [o["id"] for o in by_id["gemini-4-neon"]["thinking_options"]] == [
         "low",
         "medium",
         "high",
         "xhigh",
+    ]
+    assert [o["label"] for o in by_id["gemini-4-neon"]["thinking_options"]] == [
+        "low",
+        "medium",
+        "high",
+        "extra high",
     ]
     assert [o["id"] for o in by_id["gemini-4-hydrogen"]["thinking_options"]] == [
         "low",

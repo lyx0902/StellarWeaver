@@ -37,17 +37,17 @@ class WebModelSpec:
 
 
 DEEPSEEK_THINKING_OPTIONS: tuple[ThinkingOption, ...] = (
-    ThinkingOption("off", "关闭思考", "disabled", "low"),
-    ThinkingOption("low", "低思考", "enabled", "low"),
-    ThinkingOption("high", "高思考", "enabled", "high"),
-    ThinkingOption("max", "最高思考", "enabled", "max"),
+    ThinkingOption("off", "null", "disabled", "low"),
+    ThinkingOption("low", "low", "enabled", "low"),
+    ThinkingOption("high", "high", "enabled", "high"),
+    ThinkingOption("max", "max", "enabled", "max"),
 )
 
 GEMINI_4_THINKING_OPTIONS: tuple[ThinkingOption, ...] = (
-    ThinkingOption("low", "低思考", "enabled", "low"),
-    ThinkingOption("medium", "中思考", "enabled", "medium"),
-    ThinkingOption("high", "高思考", "enabled", "high"),
-    ThinkingOption("xhigh", "极高思考", "enabled", "xhigh"),
+    ThinkingOption("low", "low", "enabled", "low"),
+    ThinkingOption("medium", "medium", "enabled", "medium"),
+    ThinkingOption("high", "high", "enabled", "high"),
+    ThinkingOption("xhigh", "extra high", "enabled", "xhigh"),
 )
 
 ONLINE_MODEL_SPECS: tuple[WebModelSpec, ...] = (
