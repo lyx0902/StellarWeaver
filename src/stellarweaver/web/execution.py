@@ -352,7 +352,9 @@ async def run(
             async def run_agent() -> RunOutcome:
                 async with AsyncExitStack() as stack:
                     catalog: tuple[JSONDict, ...] = ()
-                    if roots:
+                    if roots and not journal.chat:
+                        # Chat-only mode skips automatic global skill catalog discovery;
+                        # explicitly user-selected skills are still injected above.
                         extensions = await stack.enter_async_context(
                             ExtensionManager(agent.registry, journal, configured_skill_roots=roots)
                         )
