@@ -180,6 +180,7 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 | `SW_WEB_REPAIR_CONTROLLER` | `repair_controller` | 设为 `feedback`（提供错误分类与建议）或 `enforce`（同候选连续 3 次同签名失败停机），默认 `off`。 |
 | `SW_WEB_PATCH_STAGING` | `patch_staging` | 开放只读暂存多文件补丁工具 `stage_patch`（仅导出审阅，不改工作区）。 |
 | `SW_WEB_TASK_EVIDENCE` | `task_evidence` | 在上下文中维护运行内已核验的文件哈希、测试状态与暂存补丁证据。 |
+| `SW_WEB_TASK_PLAN_TOOL` | `task_plan_tool` | 注册 L0 只读元工具 `update_plan`（1–12 步，最多 1 步 `in_progress`），实时向 Web 对话区和 CLI 终端推送 `plan.updated` 任务进度。Web 与 CLI `chat`/`exec` 默认启用（Web 设 `0`、CLI 传 `--no-plan-tool` 可关闭）；评测入口默认关闭。 |
 | `SW_WEB_BUDGET_GUIDANCE` | `budget_guidance` | 阶段与余量提示依赖运行累计预算。当前 Web 关闭累计预算，开启此项时运行收据显示「已配置，当前不适用」。 |
 | `SW_WEB_PIPELINE_METRICS` | `pipeline_metrics` | 记录本地输入估算与服务端真实 token 的误差比，以及沙箱打包、校验、创建、执行与清理分段耗时。 |
 | `SW_WEB_MULTI_EDIT_TOOLS` | `multi_edit_tools` | 扩展 `edit_file` 支持单文件一次最多 64 处非重叠精确替换，一次原子落盘。 |

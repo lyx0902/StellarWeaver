@@ -343,6 +343,14 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 
 **Web 工作台正式启用与容器实测（2026-12-17）。** [deploy/Dockerfile](../deploy/Dockerfile) 已在 `workbench` 镜像内预装 `basedpyright-langserver`（Python）与 `typescript@5` + `typescript-language-server`（TS/JS），[deploy/compose.g5.yaml](../deploy/compose.g5.yaml) 已透传 `SW_WEB_POST_EDIT_LSP_DIAGNOSTICS` 与 `SW_WEB_REQUIREMENT_COMPLETION_GATE`，前端时间线同步显示「交卷需求复核 / 交卷前缺口提醒」。本机 `.stellarweaver/workbench.compose.env` 已启用两项开关并重部署，在运行中的 `stellarweaver-worker-1` 容器内实测探针通过：`basedpyright-langserver` 精准检出新引入未定义变量并过滤 3 条历史错误，`typescript-language-server` 经 `initializationOptions.tsserver.path` 精准检出 TS 类型错误（`TS2322`），进程组清理 `CLOSED_OK` 正常退出。
 
+## Web 实时任务计划与运行中实时 Diff 聚合（2026-12-17）
+
+对照 [HARNESS_REVIEW_2026-12-12.md](HARNESS_REVIEW_2026-12-12.md) §4.2 借鉴点二与 §7 Web Batch 1，在不新增数据库迁移的前提下通过现有持久化 `sw.events` / SSE 链路落地：
+
+- **实时任务计划**：新增 L0 只读元工具 [plan.py](../src/stellarweaver/tools/plan.py)（`update_plan`，1–12 步、最多 1 步 `in_progress`），在 Web（`SW_WEB_TASK_PLAN_TOOL=1` 默认开启）与 CLI `chat`/`exec`（`--plan-tool/--no-plan-tool`，默认开启）暴露，评测入口（SWE-bench、Terminal-Bench、Critic）默认关闭并从 `BENCHMARK_TOOLS` 排除。前端新增 [plan.tsx](../frontend/src/plan.tsx) 在对话轮次内实时展示计划进度，CLI 在 [console.py](../src/stellarweaver/ui/console.py) 同步输出计划摘要。
+- **运行中实时 Diff 聚合**：[delivery.py](../src/stellarweaver/web/delivery.py) 新增纯只读 `live_diff()`（不调用 `git add`、不改动 Git index；有界 40 文件 / 128 KiB 保护；实时计算 `not_run` / `passed` / `failed` / `stale` 验证状态），在文件修改与验证完成后经 [journal.py](../src/stellarweaver/web/journal.py) 发射 `diff.updated`。前端顶栏展示「改动 · N」徽标且不自动强弹侧栏，点击后在右侧 [inspector.tsx](../frontend/src/inspector.tsx) 实时浏览聚合 Diff，任务结束后无缝切换正式交付报告。
+- **验证**：[test_live_plan_and_diff.py](../tests/unit/test_live_plan_and_diff.py) 与既有技能/CLI/能力快照/安全矩阵离线回归全通过（含 Git index 零修改断言）；`ruff`、`mypy`（118 源码文件）、前端生产构建及 Edge Playwright（[live-plan-diff.spec.ts](../frontend/tests/live-plan-diff.spec.ts)、`run-inputs.spec.ts`、`experiment-dashboard.spec.ts` 共 4 项）全部通过。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。

@@ -374,6 +374,8 @@ FastAPI 使用 `Principal` 确定租户、成员、访问范围及能否修改�
 
 **实验看板 Critic 遥测。** [terminal_experiments.py](../src/stellarweaver/web/terminal_experiments.py) 与 [experiment.tsx](../frontend/src/experiment.tsx) 在兼容历史报告的前提下，进一步投影并展示 Terminal-Bench Critic 的回传策略、blocking/warning（含已验证告警）数量、是否触发回传、回传后主 Agent 模型/工具调用、Critic 与复核耗时及估算费用。
 
+**实时任务计划与运行中实时 Diff。** L0 只读元工具 [plan.py](../src/stellarweaver/tools/plan.py)（`update_plan`，Web 与 CLI 默认启用，评测入口默认关闭）在运行期间通过 `plan.updated` 事件向 Web 计划卡（[plan.tsx](../frontend/src/plan.tsx)）与 CLI 终端实时汇报步骤进度；[delivery.py](../src/stellarweaver/web/delivery.py) 的纯只读 `live_diff()` 在每次文件修改或验证完成后聚合当前相对 `HEAD` 的统一 Diff（含未跟踪新建文件且不改动 Git index）和实时 `verification_state`，以 `diff.updated` 推送至 Web 顶栏「改动 · N」徽标与右侧实时改动面板，任务完成后无缝切换正式交付报告。
+
 原始任务和真实补充共同用于任务证据，并在压缩时保留。历史续接只加入已消费的补充，按轮次保留原有重置边界。排队追问不参与当前上下文。父运行终态事务复用 `db.submit` 在保存点中提交队首，保留权限、配额、工作区和上一轮身份检查，余下的追问转到下一轮等待。拒绝时保留父轮结果并暂停队列。SSE 的 `input.*` 事件只携带标识和状态，客户端从权限过滤后的快照读取正文。
 
 **审批、取消与恢复。** 策略要求审批时，`ApprovalGate` 将操作及指纹登记为待审，worker 等待用户决定。批准需匹配当前运行、操作、指纹和有效期，消费后再复检文件、指令或命令边界。取消排队任务可直接保存终态。任务已领取时，API 写入取消标志，worker 的监控据此中止当前执行，并由执行层报告清理结果。Worker 重启会将遗留的已领取运行标记为中断，保留原操作记录和未确认状态供用户核查。 [审批与取消](../src/stellarweaver/web/approval.py) · [中断恢复](../src/stellarweaver/web/worker.py)
