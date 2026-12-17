@@ -59,8 +59,10 @@ class _BlockingLsp:
         before_bytes: bytes | None,
         after_bytes: bytes,
         after_sha256: str | None = None,
+        budget_seconds: float | None = None,
+        max_items: int | None = None,
     ) -> dict[str, Any]:
-        del path, relative, before_bytes, after_bytes, after_sha256
+        del path, relative, before_bytes, after_bytes, after_sha256, budget_seconds, max_items
         self.entered.set()
         try:
             await asyncio.Future[None]()

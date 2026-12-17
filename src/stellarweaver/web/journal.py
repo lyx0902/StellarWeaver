@@ -26,7 +26,11 @@ from stellarweaver.web.db import (
     unconfirmed_operations,
     update_thread_title,
 )
-from stellarweaver.web.delivery import Delivery, attach_candidate_proof
+from stellarweaver.web.delivery import (
+    Delivery,
+    attach_candidate_proof,
+    reconcile_final_verification,
+)
 from stellarweaver.web.history import capture_workspace
 from stellarweaver.web.isolation import saved_worktree
 from stellarweaver.web.review import candidate
@@ -419,14 +423,22 @@ class PgJournal:
                 )
                 or result.tool_name in {"run_command", "run_tests", "check_syntax", "run_linter"}
             ):
+                prepared: tuple[JSONDict, str] | None = None
                 try:
-                    live = self.delivery.live_diff_if_changed()
-                    if live is not None and (live["total_files"] > 0 or self.delivery.edits > 0):
+                    prepared = self.delivery.prepare_live_diff_if_changed()
+                except (ToolError, OSError, ValueError):
+                    # Live diff calculation is advisory UI telemetry; never fail a run or mask DB errors.
+                    prepared = None
+                if prepared is not None:
+                    live, live_fp = prepared
+                    if (
+                        live["total_files"] > 0
+                        or self.delivery.edits > 0
+                        or live.get("diff_status") != "complete"
+                    ):
                         with self.execution_scope() as conn:
                             self.add_event_in_transaction(conn, "diff.updated", live)
-                except Exception:
-                    # Live diff is strictly advisory UI telemetry and must never fail a run.
-                    pass
+                        self.delivery.commit_live_diff_fingerprint(live_fp)
         return event
 
     def load_events(self) -> tuple[AgentEvent, ...]:
@@ -627,11 +639,15 @@ class PgJournal:
             workspace_snapshot = None
             if report is not None:
                 report["run_status"] = "cancelled"
-                if report["verification"] == "passed":
-                    report["verification"] = "stale"
-                    if isinstance(report.get("proof"), dict):
-                        report["proof"].update(state="stale", reason="run_cancelled")
-                outcome["verification_status"] = report["verification"]
+                reconcile_final_verification(
+                    report,
+                    outcome,
+                    verification=(
+                        "stale" if report.get("verification") == "passed" else str(report.get("verification"))
+                    ),
+                    reason="run_cancelled" if report.get("verification") == "passed" else None,
+                    force_unsafe=True,
+                )
         if (
             conn.execute(
                 text("""

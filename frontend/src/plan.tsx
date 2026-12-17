@@ -29,26 +29,55 @@ export function extractTaskPlan(events?: RunEvent[]): TaskPlan | null {
   return null
 }
 
+function inferDiffStatus(payload: RunEvent['payload']): 'complete' | 'partial' | 'unavailable' {
+  if (
+    payload.diff_status === 'complete' ||
+    payload.diff_status === 'partial' ||
+    payload.diff_status === 'unavailable'
+  ) {
+    return payload.diff_status
+  }
+  return payload.truncated || payload.stats_partial ? 'partial' : 'complete'
+}
+
 export function extractLiveDiff(events?: RunEvent[]): LiveDiff | null {
   if (!events?.length) return null
-  for (let i = events.length - 1; i >= 0; i--) {
+  let latest: RunEvent | null = null
+  let lastValid: RunEvent | null = null
+  for (let i = 0; i < events.length; i++) {
     const event = events[i]
     if (event.type !== 'diff.updated') continue
-    const files = Array.isArray(event.payload.files) ? (event.payload.files as LiveDiffFile[]) : []
-    return {
-      revision: typeof event.payload.revision === 'number' ? event.payload.revision : 1,
-      base: typeof event.payload.base === 'string' ? event.payload.base : null,
-      edits: typeof event.payload.edits === 'number' ? event.payload.edits : 0,
-      verification_state: event.payload.verification_state ?? 'not_run',
-      total_files: typeof event.payload.total_files === 'number' ? event.payload.total_files : files.length,
-      total_additions: typeof event.payload.total_additions === 'number' ? event.payload.total_additions : 0,
-      total_deletions: typeof event.payload.total_deletions === 'number' ? event.payload.total_deletions : 0,
-      truncated: Boolean(event.payload.truncated),
-      stats_partial: Boolean(event.payload.stats_partial),
-      files,
+    latest = event
+    const status = inferDiffStatus(event.payload)
+    if (status !== 'unavailable') {
+      lastValid = event
     }
   }
-  return null
+  if (!latest) return null
+  const status = inferDiffStatus(latest.payload)
+  const rawFiles = Array.isArray(latest.payload.files) ? (latest.payload.files as LiveDiffFile[]) : []
+  const fallbackFiles =
+    status === 'unavailable' && rawFiles.length === 0 && lastValid && Array.isArray(lastValid.payload.files)
+      ? (lastValid.payload.files as LiveDiffFile[])
+      : null
+  const files = fallbackFiles ?? rawFiles
+  const sourcePayload = fallbackFiles && lastValid ? lastValid.payload : latest.payload
+  return {
+    revision: typeof latest.payload.revision === 'number' ? latest.payload.revision : 1,
+    base: typeof sourcePayload.base === 'string' ? sourcePayload.base : null,
+    edits: typeof latest.payload.edits === 'number' ? latest.payload.edits : 0,
+    verification_state: latest.payload.verification_state ?? 'not_run',
+    diff_status: status,
+    diff_reason: typeof latest.payload.diff_reason === 'string' ? latest.payload.diff_reason : null,
+    stale_snapshot: Boolean(fallbackFiles),
+    total_files:
+      typeof sourcePayload.total_files === 'number' ? sourcePayload.total_files : files.length,
+    total_additions: typeof sourcePayload.total_additions === 'number' ? sourcePayload.total_additions : 0,
+    total_deletions: typeof sourcePayload.total_deletions === 'number' ? sourcePayload.total_deletions : 0,
+    truncated: Boolean(latest.payload.truncated),
+    stats_partial: Boolean(sourcePayload.stats_partial),
+    files,
+  }
 }
 
 const stepSymbols: Record<PlanStep['status'], string> = {

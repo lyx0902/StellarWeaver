@@ -31,6 +31,12 @@ const liveVerifyLabels: Record<LiveDiff['verification_state'], string> = {
   stale: '改动后验证已过期',
   unconfirmed: '验证待确认',
 }
+const diffReasonLabels: Record<string, string> = {
+  time_budget_exceeded: '实时改动扫描超时',
+  git_failed: '暂时无法读取工作区 Git 差异',
+  file_limit: '修改文件数超过实时展示上限',
+  size_limit: '改动体积超过实时展示上限',
+}
 const fileStatusLabels: Record<'added' | 'modified' | 'deleted', string> = {
   added: '新增', modified: '修改', deleted: '删除',
 }
@@ -263,8 +269,14 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
           {liveDiff.base && <>相对基线 <code>{liveDiff.base.slice(0, 12)}</code> · </>}
           {liveDiff.total_files} 个文件 · 发现方向偏差可直接在下方发送「立即补充」。
         </p>
-        {liveDiff.truncated && <p className="muted">改动较大，部分超长差异已截断，任务结束后可查看完整交付补丁。</p>}
-        {!liveDiff.files.length && <p className="muted">当前工作区相对基线暂无改动。</p>}
+        {liveDiff.diff_status === 'unavailable' && <p className="notice" role="status">
+          {diffReasonLabels[liveDiff.diff_reason ?? ''] ?? '暂时无法读取实时改动'}
+          {liveDiff.stale_snapshot ? '；以下保留最近一次已知改动，可能已过期。' : '；任务结束后将生成正式交付补丁。'}
+        </p>}
+        {liveDiff.diff_status !== 'unavailable' && liveDiff.truncated && <p className="muted">
+          {diffReasonLabels[liveDiff.diff_reason ?? ''] ?? '改动较大'}，当前仅展示部分差异，任务结束后可查看完整交付补丁。
+        </p>}
+        {liveDiff.diff_status === 'complete' && !liveDiff.files.length && <p className="muted">当前工作区相对基线暂无改动。</p>}
         {liveDiff.files.map(file => <details className="diff-file" key={file.path} open={liveDiff.files.length <= 3}>
           <summary>
             <code>{file.path}</code>
@@ -296,6 +308,9 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
         <div className="candidate-proof" aria-label="当前候选的验证证据">
           <p>{candidateEvidence[proof?.reason ?? legacyProof[delivery.verification]]
             ?? '当前候选的验证结果需要确认。'}</p>
+          {delivery.verification_summary?.has_unresolved_failure && delivery.verification !== 'failed' && <p className="notice" role="status">
+            存在未解决的辅助检查失败（未通过检查 {delivery.verification_summary.unresolved_failure_count ?? 1} 项），自动排队追问已暂停。
+          </p>}
           {(proof?.snapshot_sha256 || proof?.patch_sha256 || Boolean(proof?.required_checks)) && <p><small>
             {proof?.snapshot_sha256 && <>候选快照 <code title={proof.snapshot_sha256}>{proof.snapshot_sha256.slice(0, 12)}</code>{' '}</>}
             {proof?.patch_sha256 && <>补丁 <code title={proof.patch_sha256}>{proof.patch_sha256.slice(0, 12)}</code>{' '}</>}

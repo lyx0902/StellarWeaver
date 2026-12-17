@@ -107,6 +107,9 @@ function App() {
   const currentReport = delivery?.run_id === runId ? delivery : null
   const liveDiff = extractLiveDiff(visibleEvents)
   const liveChangedFiles = !currentReport && liveDiff && liveDiff.total_files > 0 ? liveDiff.total_files : 0
+  const showLiveDiffBadge = Boolean(
+    !currentReport && liveDiff && (liveChangedFiles > 0 || liveDiff.diff_status === 'unavailable')
+  )
   const skillKey = run?.session_id ?? selectedWorkspace ?? ''
   const pickedSkills = skillDraft?.key === skillKey
     ? skillDraft.items : newest?.skills ?? run?.skills ?? []
@@ -693,11 +696,15 @@ function App() {
           </div>
         </div>
         {run?.can_fork && writable && <button type="button" onClick={() => setForkTarget(run)}>从此轮分叉</button>}
-        {run && liveChangedFiles > 0 && <button className="live-diff-badge" type="button"
+        {run && showLiveDiffBadge && <button className="live-diff-badge" type="button"
           aria-expanded={panel === 'changes'} aria-controls={panel ? 'run-inspector' : undefined}
-          onClick={() => setPanel(panel === 'changes' ? null : 'changes')}>改动 · {liveChangedFiles}</button>}
+          onClick={() => setPanel(panel === 'changes' ? null : 'changes')}>
+          {liveDiff?.diff_status === 'unavailable' && liveChangedFiles === 0
+            ? '改动 · 暂不可用'
+            : `改动 · ${liveChangedFiles}`}
+        </button>}
         {run && <button className="panel-toggle" type="button" aria-expanded={Boolean(panel)} aria-controls={panel ? 'run-inspector' : undefined}
-          onClick={() => setPanel(panel ? null : (run.has_report || liveChangedFiles > 0) ? 'changes' : 'logs')}>运行详情</button>}
+          onClick={() => setPanel(panel ? null : (run.has_report || showLiveDiffBadge) ? 'changes' : 'logs')}>运行详情</button>}
       </header>
 
       <div className="chat-scroll" ref={scroll}

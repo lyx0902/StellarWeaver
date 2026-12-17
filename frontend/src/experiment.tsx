@@ -188,6 +188,7 @@ type TerminalBatch = {
     critic_warning_findings?: number | null; critic_verified_warning_findings?: number | null
     critic_total_wall_seconds?: number | null; post_critic_parent_wall_seconds?: number | null
     critic_total_estimated_cost_usd?: number | null
+    critic_telemetry_coverage?: Record<string, { observed: number; total: number }> | null
   }
   trials: TerminalTrial[]
 }
@@ -367,9 +368,35 @@ function criticSummaryLine(row: TerminalTrial): string {
   return [verdicts, handoff].filter(Boolean).join(' · ')
 }
 
+function formatCoveredCount(
+  value: number | null | undefined,
+  coverage: { observed: number; total: number } | undefined,
+  unit: string,
+): string {
+  if (value == null) return '未采集'
+  if (coverage && coverage.total > 0 && coverage.observed < coverage.total) {
+    return `已采集 ${value} ${unit}（覆盖 ${coverage.observed}/${coverage.total}）`
+  }
+  if (!coverage) return `${value} ${unit}（历史覆盖未知）`
+  return `${value} ${unit}`
+}
+
+function formatCoveredCost(
+  value: number | null | undefined,
+  coverage: { observed: number; total: number } | undefined,
+): string {
+  if (value == null) return 'Critic 估算费用 未采集'
+  if (coverage && coverage.total > 0 && coverage.observed < coverage.total) {
+    return `已采集 Critic 费用 ${formatUsd(value)}（覆盖 ${coverage.observed}/${coverage.total}）`
+  }
+  if (!coverage) return `Critic 估算费用 ${formatUsd(value)}（历史覆盖未知）`
+  return `Critic 估算费用 ${formatUsd(value)}`
+}
+
 function TerminalDetail({ report }: { report: TerminalBatch }) {
   const [filter, setFilter] = useState<TerminalVerdict | ''>('')
   const summary = report.summary
+  const cov = summary.critic_telemetry_coverage ?? undefined
   const trials = report.trials.filter(row => !filter || row.verdict === filter)
   const hasCritic = summary.critic_batch_comparison_valid != null
     || report.trials.some(row => row.critic_mode != null || (row.critic_run_state != null && row.critic_run_state !== 'not_run'))
@@ -391,15 +418,17 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
       <h3>Critic 审查与回传</h3>
       <p className="muted">
         {criticPolicies.length > 0 && `回传策略 ${criticPolicies.map(p => criticPolicyLabels[p] ?? p).join(' / ')} · `}
-        {summary.critic_handoff_trials != null && `触发回传 ${summary.critic_handoff_trials} 题 · `}
-        阻断 {summary.critic_blocking_findings != null ? `${summary.critic_blocking_findings} 条` : '未采集'} · 告警 {summary.critic_warning_findings != null ? `${summary.critic_warning_findings} 条` : '未采集'}
-        {summary.critic_verified_warning_findings != null && `（已验证 ${summary.critic_verified_warning_findings} 条）`}
+        触发回传 {formatCoveredCount(summary.critic_handoff_trials, cov?.handoff_triggered, '题')} ·{' '}
+        阻断 {formatCoveredCount(summary.critic_blocking_findings, cov?.blocking_findings, '条')} ·{' '}
+        告警 {formatCoveredCount(summary.critic_warning_findings, cov?.warning_findings, '条')}
+        {summary.critic_verified_warning_findings != null && `（已验证 ${formatCoveredCount(summary.critic_verified_warning_findings, cov?.verified_warning_findings, '条')}）`}
       </p>
-      {(summary.critic_total_wall_seconds != null || summary.post_critic_parent_wall_seconds != null || summary.critic_total_estimated_cost_usd != null) &&
+      {(summary.critic_total_wall_seconds != null || summary.post_critic_parent_wall_seconds != null || summary.critic_total_estimated_cost_usd != null || cov != null) &&
         <p className="muted">
-          Critic 耗时 {summary.critic_total_wall_seconds != null ? formatTerminalDuration(summary.critic_total_wall_seconds * 1000) : '—'}
-          {' · '}回传后复核耗时 {summary.post_critic_parent_wall_seconds != null ? formatTerminalDuration(summary.post_critic_parent_wall_seconds * 1000) : '—'}
-          {' · '}Critic 估算费用 {formatUsd(summary.critic_total_estimated_cost_usd)}
+          Critic 耗时 {summary.critic_total_wall_seconds != null ? formatTerminalDuration(summary.critic_total_wall_seconds * 1000) : '未采集'}
+          {cov?.wall_seconds && cov.wall_seconds.observed > 0 && cov.wall_seconds.observed < cov.wall_seconds.total && `（覆盖 ${cov.wall_seconds.observed}/${cov.wall_seconds.total}）`}
+          {' · '}回传后复核耗时 {summary.post_critic_parent_wall_seconds != null ? formatTerminalDuration(summary.post_critic_parent_wall_seconds * 1000) : '未采集'}
+          {' · '}{formatCoveredCost(summary.critic_total_estimated_cost_usd, cov?.estimated_cost_usd)}
         </p>}
     </section>}
     <h3>用量来源</h3>

@@ -97,15 +97,18 @@ def _count_diff_lines(patch: str) -> tuple[int, int]:
     return added, removed
 
 
-def _untracked_diff(root: Path, relative: str) -> tuple[str, int]:
+def _untracked_diff(root: Path, relative: str, *, max_bytes: int = 256 * 1024) -> tuple[str, int]:
     path = root / relative
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
             return f"--- /dev/null\n+++ b/{relative}\n[file too large or non-regular]\n", 0
-        raw = path.read_bytes()
+        with path.open("rb") as stream:
+            raw = stream.read(max_bytes + 1)
     except OSError:
         return "", 0
+    if len(raw) > max_bytes:
+        return f"--- /dev/null\n+++ b/{relative}\n[file too large or non-regular]\n", 0
     if b"\x00" in raw:
         return f"--- /dev/null\n+++ b/{relative}\n[binary file]\n", 0
     try:
@@ -498,41 +501,60 @@ class Delivery:
         self.live_revision += 1
         return {"revision": self.live_revision, **payload}
 
-    def live_diff_if_changed(
+    def prepare_live_diff_if_changed(
         self, *, budget_seconds: float = MAX_LIVE_BUDGET_SECONDS
-    ) -> JSONDict | None:
-        """Return a new live diff snapshot only if its content or verification state changed."""
+    ) -> tuple[JSONDict, str] | None:
+        """Prepare a live diff payload + content fingerprint without mutating dedup state yet."""
         payload = self._build_live_diff_payload(budget_seconds=budget_seconds)
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
         if digest == self._last_live_fingerprint:
             return None
+        return {"revision": self.live_revision + 1, **payload}, digest
+
+    def commit_live_diff_fingerprint(self, digest: str) -> None:
+        """Record fingerprint and advance revision only after the event is durably published."""
         self._last_live_fingerprint = digest
         self.live_revision += 1
-        return {"revision": self.live_revision, **payload}
+
+    def live_diff_if_changed(
+        self, *, budget_seconds: float = MAX_LIVE_BUDGET_SECONDS
+    ) -> JSONDict | None:
+        """Return a new live diff snapshot only if its content or verification state changed."""
+        prepared = self.prepare_live_diff_if_changed(budget_seconds=budget_seconds)
+        if prepared is None:
+            return None
+        snapshot, digest = prepared
+        self.commit_live_diff_fingerprint(digest)
+        return snapshot
 
     def _build_live_diff_payload(self, *, budget_seconds: float) -> JSONDict:
-        deadline = time.monotonic() + max(0.1, float(budget_seconds))
+        deadline = time.monotonic() + max(0.05, float(budget_seconds))
         base: str | None = None
         raw_entries: list[tuple[str, str, str, int, int]] = []
         truncated = False
         stats_partial = False
+        timed_out = False
+        git_failed = False
+        diff_reason: str | None = None
         total_files = 0
 
         if self.isolated:
             try:
                 workspace = Workspace(self.workspace)
                 rem = deadline - time.monotonic()
-                if rem > 0.05:
+                if rem > 0.02:
                     base_raw, base_trunc = git_bounded(
                         self.workspace, "rev-parse", "HEAD", timeout=rem, max_bytes=4096
                     )
                     if not base_trunc:
                         base = base_raw.decode("utf-8", errors="replace").strip() or None
+                else:
+                    timed_out = True
                 rem = deadline - time.monotonic()
                 tracked_candidates: list[tuple[str, str]] = []
-                if rem > 0.05:
+                if rem > 0.02 and not timed_out:
                     status_raw, status_trunc = git_bounded(
                         self.workspace,
                         "diff",
@@ -547,12 +569,19 @@ class Delivery:
                     if status_trunc:
                         truncated = True
                         stats_partial = True
+                        if time.monotonic() >= deadline:
+                            timed_out = True
                     tokens = [
                         tok.decode("utf-8", errors="replace")
                         for tok in status_raw.split(b"\0")[:-1]
                     ]
                     idx = 0
                     while idx + 1 < len(tokens):
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            truncated = True
+                            stats_partial = True
+                            break
                         code = tokens[idx]
                         rel = tokens[idx + 1]
                         idx += 2
@@ -569,12 +598,13 @@ class Delivery:
                             continue
                         tracked_candidates.append((rel, kind))
                 else:
+                    timed_out = True
                     truncated = True
                     stats_partial = True
 
                 rem = deadline - time.monotonic()
                 untracked_candidates: list[str] = []
-                if rem > 0.05:
+                if rem > 0.02 and not timed_out:
                     untracked_raw, untracked_trunc = git_bounded(
                         self.workspace,
                         "ls-files",
@@ -587,14 +617,22 @@ class Delivery:
                     if untracked_trunc:
                         truncated = True
                         stats_partial = True
+                        if time.monotonic() >= deadline:
+                            timed_out = True
                     for raw_path in untracked_raw.split(b"\0")[:-1]:
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            truncated = True
+                            stats_partial = True
+                            break
                         rel = raw_path.decode("utf-8", errors="replace")
                         try:
                             workspace.resolve(rel)
                         except ToolError:
                             continue
                         untracked_candidates.append(rel)
-                else:
+                elif not timed_out:
+                    timed_out = True
                     truncated = True
                     stats_partial = True
 
@@ -602,6 +640,7 @@ class Delivery:
                 if total_files > MAX_LIVE_FILES:
                     truncated = True
                     stats_partial = True
+                    diff_reason = diff_reason or "file_limit"
 
                 selected_tracked = tracked_candidates[:MAX_LIVE_FILES]
                 remaining_slots = max(0, MAX_LIVE_FILES - len(selected_tracked))
@@ -609,7 +648,7 @@ class Delivery:
 
                 if selected_tracked:
                     rem = deadline - time.monotonic()
-                    if rem > 0.05:
+                    if rem > 0.02 and not timed_out:
                         tracked_paths = [rel for rel, _ in selected_tracked]
                         batch_raw, batch_trunc = git_bounded(
                             self.workspace,
@@ -626,14 +665,21 @@ class Delivery:
                         if batch_trunc:
                             truncated = True
                             stats_partial = True
+                            if time.monotonic() >= deadline:
+                                timed_out = True
                         split_map = _split_batch_diff(
                             batch_raw.decode("utf-8", errors="replace"), tracked_paths
                         )
                         for rel, kind in selected_tracked:
+                            if time.monotonic() >= deadline:
+                                timed_out = True
+                                truncated = True
+                                stats_partial = True
+                                break
                             patch_text = split_map.get(rel)
                             if patch_text is None and not batch_trunc:
                                 rem_single = deadline - time.monotonic()
-                                if rem_single > 0.05:
+                                if rem_single > 0.02:
                                     single_raw, single_trunc = git_bounded(
                                         self.workspace,
                                         "-c",
@@ -651,6 +697,7 @@ class Delivery:
                                         stats_partial = True
                                     patch_text = single_raw.decode("utf-8", errors="replace")
                                 else:
+                                    timed_out = True
                                     truncated = True
                                     stats_partial = True
                                     patch_text = "[diff omitted due to time budget]"
@@ -659,11 +706,13 @@ class Delivery:
                             added, removed = _count_diff_lines(patch_text)
                             raw_entries.append((rel, kind, patch_text, added, removed))
                     else:
+                        timed_out = True
                         truncated = True
                         stats_partial = True
 
                 for rel in selected_untracked:
                     if time.monotonic() >= deadline:
+                        timed_out = True
                         truncated = True
                         stats_partial = True
                         break
@@ -674,6 +723,7 @@ class Delivery:
                 total_files = 0
                 truncated = True
                 stats_partial = True
+                git_failed = True
         else:
             by_path: dict[str, tuple[str, str, int, int]] = {}
             for entry in self.patches:
@@ -688,6 +738,7 @@ class Delivery:
             if total_files > MAX_LIVE_FILES:
                 truncated = True
                 stats_partial = True
+                diff_reason = "file_limit"
             for rel, (kind, patch_text, added, removed) in list(by_path.items())[:MAX_LIVE_FILES]:
                 raw_entries.append((rel, kind, patch_text, added, removed))
 
@@ -699,6 +750,7 @@ class Delivery:
             clipped, file_truncated = clip_utf8_bytes(patch_text, MAX_LIVE_FILE_BYTES)
             if file_truncated:
                 truncated = True
+                diff_reason = diff_reason or "size_limit"
             encoded_len = len(clipped.encode("utf-8"))
             if used_bytes + encoded_len > MAX_LIVE_TOTAL_BYTES:
                 remaining = max(0, MAX_LIVE_TOTAL_BYTES - used_bytes)
@@ -713,6 +765,7 @@ class Delivery:
                     )
                 file_truncated = True
                 truncated = True
+                diff_reason = diff_reason or "size_limit"
             used_bytes += len(clipped.encode("utf-8"))
             files_out.append(
                 {
@@ -724,10 +777,29 @@ class Delivery:
                     "truncated": file_truncated,
                 }
             )
+
+        if git_failed:
+            diff_status = "unavailable"
+            diff_reason = "git_failed"
+        elif timed_out and not files_out and total_files == 0:
+            diff_status = "unavailable"
+            diff_reason = "time_budget_exceeded"
+        elif timed_out:
+            diff_status = "partial"
+            diff_reason = "time_budget_exceeded"
+        elif truncated or stats_partial:
+            diff_status = "partial"
+            diff_reason = diff_reason or "size_limit"
+        else:
+            diff_status = "complete"
+            diff_reason = None
+
         return {
             "base": base,
             "edits": self.edits,
             "verification_state": self._live_verification_state(),
+            "diff_status": diff_status,
+            "diff_reason": diff_reason,
             "total_files": total_files,
             "total_additions": total_additions,
             "total_deletions": total_deletions,
@@ -785,6 +857,41 @@ class Delivery:
         }
 
 
+def reconcile_final_verification(
+    report: JSONDict,
+    outcome: JSONDict | None = None,
+    *,
+    verification: str | None = None,
+    reason: str | None = None,
+    clear_snapshot_binding: bool = False,
+    force_unsafe: bool = False,
+) -> None:
+    """Single source of truth for calibrating final report/proof/summary/outcome verification state."""
+    if verification is not None:
+        report["verification"] = verification
+    state = str(report.get("verification") or "unconfirmed")
+
+    proof = report.get("proof")
+    if isinstance(proof, dict):
+        proof["state"] = state
+        if reason is not None:
+            proof["reason"] = reason
+        if clear_snapshot_binding:
+            proof["snapshot_sha256"] = None
+            proof["covered_checks"] = 0
+
+    summary = report.get("verification_summary")
+    if isinstance(summary, dict):
+        summary["state"] = state
+        if state in {"stale", "unconfirmed", "cancelled"} and summary.get("live_state") == "passed":
+            summary["live_state"] = state
+        if force_unsafe or state in {"failed", "timed_out", "cancelled"}:
+            summary["safe_to_continue"] = False
+
+    if outcome is not None:
+        outcome["verification_status"] = state
+
+
 def attach_candidate_proof(report: JSONDict, delivery: Delivery) -> None:
     """Bind recorded verification to the exact candidate diff offered for handoff."""
     proof = report.get("proof")
@@ -795,16 +902,23 @@ def attach_candidate_proof(report: JSONDict, delivery: Delivery) -> None:
     if files:
         observed = manifest_sha(delivery.snapshot())
         if observed is None or observed != proof["snapshot_sha256"]:
-            proof["snapshot_sha256"] = None
-            proof["covered_checks"] = 0
-            if report["verification"] in {"passed", "failed"}:
-                report["verification"] = "unconfirmed" if observed is None else "stale"
-                proof.update(
-                    state=report["verification"],
-                    reason="check_evidence_incomplete"
-                    if observed is None
-                    else "candidate_snapshot_changed",
-                )
+            new_state = (
+                ("unconfirmed" if observed is None else "stale")
+                if report.get("verification") in {"passed", "failed"}
+                else ("unconfirmed" if observed is None else str(report.get("verification")))
+            )
+            new_reason = (
+                "check_evidence_incomplete"
+                if observed is None
+                else "candidate_snapshot_changed"
+            )
+            reconcile_final_verification(
+                report,
+                verification=new_state,
+                reason=new_reason,
+                clear_snapshot_binding=True,
+                force_unsafe=True,
+            )
         diff = "".join(
             file["header"] + "".join(hunk["diff"] for hunk in file["hunks"]) for file in files
         )

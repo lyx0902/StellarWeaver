@@ -14,6 +14,7 @@ from stellarweaver.tools.lsp_diagnostics import (
     PATCH_LSP_MAX_FILES,
     PATCH_LSP_MAX_TOTAL_DIAGNOSTICS,
     PATCH_LSP_TOTAL_BUDGET_SECONDS,
+    language_for_path,
     lsp_hint,
 )
 from stellarweaver.tools.patch_write import (
@@ -282,89 +283,101 @@ async def prepare_apply_patch(args: StagePatchArgs, ctx: ToolContext) -> Prepare
         diagnostics = []
         lsp_items: list[JSONDict] = []
         lsp_hints: list[str] = []
-        lsp_meta: JSONDict | None = None
         lsp_deadline = time.monotonic() + PATCH_LSP_TOTAL_BUDGET_SECONDS
         lsp_diagnosed_files = 0
         lsp_skipped_files = 0
+        lsp_stop_status: str | None = None
+        lsp_baseline_statuses: set[str] = set()
+        lsp_error_name: str | None = None
+        lsp_started_any = False
+
         for change in writes:
-            if change.after.content is not None:
-                target_path = ctx.workspace.root / change.path
-                diagnostic = syntax_diagnostic(
-                    ctx, target_path, change.path, change.after.content
-                ).get("syntax_diagnostic")
-                if diagnostic is not None:
-                    diagnostics.append(diagnostic)
-                elif ctx.lsp_diagnostics is not None:
-                    remaining_budget = lsp_deadline - time.monotonic()
-                    remaining_items = PATCH_LSP_MAX_TOTAL_DIAGNOSTICS - len(lsp_items)
-                    if (
-                        lsp_diagnosed_files >= PATCH_LSP_MAX_FILES
-                        or remaining_budget <= 0.2
-                        or remaining_items <= 0
-                    ):
-                        lsp_skipped_files += 1
-                        lsp_meta = {
-                            "status": "budget_exhausted",
-                            "diagnosed_files": lsp_diagnosed_files,
-                            "skipped_files": lsp_skipped_files,
-                            "reported_count": len(lsp_items),
-                        }
-                        continue
-                    lsp_diagnosed_files += 1
-                    lsp_timeout = float(
-                        getattr(ctx.lsp_diagnostics, "timeout_seconds", PATCH_LSP_TOTAL_BUDGET_SECONDS)
-                    )
-                    try:
-                        lsp = await ctx.lsp_diagnostics.diagnose_edit(
-                            target_path,
-                            change.path,
-                            before_bytes=change.before.content,
-                            after_bytes=change.after.content,
-                            after_sha256=sha256_bytes(change.after.content),
-                            budget_seconds=min(lsp_timeout, remaining_budget),
-                            max_items=remaining_items,
-                        )
-                    except TypeError:
-                        # Support test doubles implementing the original 5-arg signature.
-                        try:
-                            lsp = await ctx.lsp_diagnostics.diagnose_edit(
-                                target_path,
-                                change.path,
-                                before_bytes=change.before.content,
-                                after_bytes=change.after.content,
-                                after_sha256=sha256_bytes(change.after.content),
-                            )
-                        except asyncio.CancelledError:
-                            lsp_meta = {"status": "cancelled", "reported_count": len(lsp_items)}
-                            break
-                        except Exception as exc:
-                            lsp_meta = {
-                                "status": "server_error",
-                                "error": type(exc).__name__,
-                                "reported_count": len(lsp_items),
-                            }
-                            continue
-                    except asyncio.CancelledError:
-                        lsp_meta = {"status": "cancelled", "reported_count": len(lsp_items)}
-                        break
-                    except Exception as exc:
-                        lsp_meta = {
-                            "status": "server_error",
-                            "error": type(exc).__name__,
-                            "reported_count": len(lsp_items),
-                        }
-                        continue
-                    raw_file_meta = lsp.get("lsp_meta")
-                    file_meta: JSONDict = raw_file_meta if isinstance(raw_file_meta, dict) else {}
-                    bstatus = str(file_meta.get("baseline_status", "available"))
-                    if isinstance(lsp.get("lsp_diagnostics"), list):
-                        for item in lsp["lsp_diagnostics"][:remaining_items]:
-                            lsp_items.append(item)
-                            lsp_hints.append(lsp_hint(item, baseline_status=bstatus))
-                    if file_meta:
-                        lsp_meta = file_meta
-                        if file_meta.get("status") == "cancelled":
-                            break
+            if change.after.content is None:
+                continue
+            target_path = ctx.workspace.root / change.path
+            diagnostic = syntax_diagnostic(
+                ctx, target_path, change.path, change.after.content
+            ).get("syntax_diagnostic")
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
+                continue
+            if ctx.lsp_diagnostics is None:
+                continue
+            supports_fn = getattr(ctx.lsp_diagnostics, "supports_path", None)
+            if callable(supports_fn):
+                if not supports_fn(target_path):
+                    continue
+            elif language_for_path(target_path) is None:
+                continue
+            remaining_budget = lsp_deadline - time.monotonic()
+            remaining_items = PATCH_LSP_MAX_TOTAL_DIAGNOSTICS - len(lsp_items)
+            if (
+                lsp_diagnosed_files >= PATCH_LSP_MAX_FILES
+                or remaining_budget <= 0.05
+                or remaining_items <= 0
+            ):
+                lsp_skipped_files += 1
+                if lsp_stop_status is None:
+                    lsp_stop_status = "budget_exhausted"
+                continue
+            lsp_diagnosed_files += 1
+            lsp_started_any = True
+            lsp_timeout = float(
+                getattr(ctx.lsp_diagnostics, "timeout_seconds", PATCH_LSP_TOTAL_BUDGET_SECONDS)
+            )
+            try:
+                lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                    target_path,
+                    change.path,
+                    before_bytes=change.before.content,
+                    after_bytes=change.after.content,
+                    after_sha256=sha256_bytes(change.after.content),
+                    budget_seconds=min(lsp_timeout, remaining_budget),
+                    max_items=remaining_items,
+                )
+            except asyncio.CancelledError:
+                lsp_stop_status = "cancelled"
+                break
+            except Exception as exc:
+                lsp_stop_status = "server_error"
+                lsp_error_name = type(exc).__name__
+                continue
+            raw_file_meta = lsp.get("lsp_meta")
+            file_meta: JSONDict = raw_file_meta if isinstance(raw_file_meta, dict) else {}
+            bstatus = str(file_meta.get("baseline_status", "available"))
+            lsp_baseline_statuses.add(bstatus)
+            if isinstance(lsp.get("lsp_diagnostics"), list):
+                for item in lsp["lsp_diagnostics"][:remaining_items]:
+                    lsp_items.append(item)
+                    lsp_hints.append(lsp_hint(item, baseline_status=bstatus))
+            file_status = str(file_meta.get("status") or "")
+            if file_status == "cancelled":
+                lsp_stop_status = "cancelled"
+                break
+            if file_status in {"timed_out", "server_error", "budget_exhausted"} and lsp_stop_status is None:
+                lsp_stop_status = file_status
+                if isinstance(file_meta.get("error"), str):
+                    lsp_error_name = file_meta["error"]
+
+        lsp_meta: JSONDict | None = None
+        if lsp_started_any or lsp_skipped_files > 0:
+            batch_status = lsp_stop_status or "completed"
+            baseline_summary = (
+                "timed_out"
+                if "timed_out" in lsp_baseline_statuses
+                else "unavailable"
+                if "unavailable" in lsp_baseline_statuses
+                else "available"
+            )
+            lsp_meta = {
+                "status": batch_status,
+                "baseline_status": baseline_summary,
+                "diagnosed_files": lsp_diagnosed_files,
+                "skipped_files": lsp_skipped_files,
+                "reported_count": len(lsp_items),
+            }
+            if lsp_error_name is not None:
+                lsp_meta["error"] = lsp_error_name
         data = {**metadata, "diff": patch, "workspace_applied": True}
         if diagnostics:
             data["syntax_diagnostics"] = diagnostics

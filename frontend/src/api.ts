@@ -30,6 +30,14 @@ export type ApprovalDecision = 'approve' | 'approve-session' | 'deny'
 export type Delivery = {
   run_id: string; verification: string; scope: string
   baseline_comparable: boolean; changed_paths: string[]
+  verification_summary?: {
+    state: string
+    live_state: string
+    has_unresolved_failure: boolean
+    unresolved_failure_count?: number
+    has_unconfirmed_operation: boolean
+    safe_to_continue: boolean
+  }
   proof?: {
     state: string; reason: string; snapshot_sha256: string | null; patch_sha256?: string
     required_checks: number; covered_checks: number
@@ -119,11 +127,15 @@ export type LiveVerificationState =
   | 'cancelled'
   | 'stale'
   | 'unconfirmed'
+export type LiveDiffStatus = 'complete' | 'partial' | 'unavailable'
 export type LiveDiff = {
   revision: number
   base?: string | null
   edits: number
   verification_state: LiveVerificationState
+  diff_status?: LiveDiffStatus
+  diff_reason?: string | null
+  stale_snapshot?: boolean
   total_files: number
   total_additions: number
   total_deletions: number
@@ -146,6 +158,7 @@ export type RunEvent = {
     completed?: number; in_progress?: number; total?: number
     base?: string | null; edits?: number
     verification_state?: LiveDiff['verification_state']
+    diff_status?: LiveDiffStatus; diff_reason?: string | null
     total_files?: number; total_additions?: number; total_deletions?: number
     truncated?: boolean; stats_partial?: boolean
     strategy?: string; before_tokens_estimated?: number; after_tokens_estimated?: number; input_budget?: number

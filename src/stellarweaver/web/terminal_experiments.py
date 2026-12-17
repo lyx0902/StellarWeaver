@@ -86,6 +86,7 @@ class TerminalSummary(_Projection):
     critic_total_wall_seconds: NonNegFloat | None = None
     post_critic_parent_wall_seconds: NonNegFloat | None = None
     critic_total_estimated_cost_usd: NonNegFloat | None = None
+    critic_telemetry_coverage: dict[str, dict[str, Count]] | None = None
 
 
 class TerminalTrial(_Projection):
@@ -288,8 +289,8 @@ def _nonneg_float(value: object) -> float | None:
     return None
 
 
-def _nonneg_int(value: object) -> int:
-    return value if type(value) is int and value >= 0 else 0
+def _opt_nonneg_int(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
 
 
 def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
@@ -306,6 +307,32 @@ def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
     )
     if not has_critic:
         return {}
+    total = len(planned)
+    audited_vals = [
+        row
+        for row in planned
+        if row.get("critic_run_state") not in {None, "not_run"} or row.get("critic_mode") is not None
+    ]
+    handoff_vals = [
+        row["critic_handoff_triggered"]
+        for row in planned
+        if isinstance(row.get("critic_handoff_triggered"), bool)
+    ]
+    blocking_vals = [
+        val
+        for row in planned
+        if (val := _opt_nonneg_int(row.get("critic_blocking_findings"))) is not None
+    ]
+    warning_vals = [
+        val
+        for row in planned
+        if (val := _opt_nonneg_int(row.get("critic_warning_findings"))) is not None
+    ]
+    verified_warning_vals = [
+        val
+        for row in planned
+        if (val := _opt_nonneg_int(row.get("critic_verified_warning_findings"))) is not None
+    ]
     critic_costs = [
         cost
         for row in planned
@@ -321,23 +348,28 @@ def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
         for row in planned
         if (sec := _nonneg_float(row.get("post_critic_parent_wall_seconds"))) is not None
     ]
+    agg_audited = _opt_nonneg_int(agg.get("critic_audited_trials"))
+    audited_count = agg_audited if agg_audited is not None else (len(audited_vals) if audited_vals else None)
     return {
-        "critic_audited_trials": _nonneg_int(agg.get("critic_audited_trials")),
-        "critic_handoff_trials": sum(
-            1 for row in planned if row.get("critic_handoff_triggered") is True
-        ),
-        "critic_blocking_findings": sum(
-            _nonneg_int(row.get("critic_blocking_findings")) for row in planned
-        ),
-        "critic_warning_findings": sum(
-            _nonneg_int(row.get("critic_warning_findings")) for row in planned
-        ),
-        "critic_verified_warning_findings": sum(
-            _nonneg_int(row.get("critic_verified_warning_findings")) for row in planned
+        "critic_audited_trials": audited_count,
+        "critic_handoff_trials": sum(1 for flag in handoff_vals if flag) if handoff_vals else None,
+        "critic_blocking_findings": sum(blocking_vals) if blocking_vals else None,
+        "critic_warning_findings": sum(warning_vals) if warning_vals else None,
+        "critic_verified_warning_findings": (
+            sum(verified_warning_vals) if verified_warning_vals else None
         ),
         "critic_total_wall_seconds": round(sum(critic_wall), 3) if critic_wall else None,
         "post_critic_parent_wall_seconds": round(sum(post_wall), 3) if post_wall else None,
         "critic_total_estimated_cost_usd": round(sum(critic_costs), 4) if critic_costs else None,
+        "critic_telemetry_coverage": {
+            "handoff_triggered": {"observed": len(handoff_vals), "total": total},
+            "blocking_findings": {"observed": len(blocking_vals), "total": total},
+            "warning_findings": {"observed": len(warning_vals), "total": total},
+            "verified_warning_findings": {"observed": len(verified_warning_vals), "total": total},
+            "wall_seconds": {"observed": len(critic_wall), "total": total},
+            "post_parent_wall_seconds": {"observed": len(post_wall), "total": total},
+            "estimated_cost_usd": {"observed": len(critic_costs), "total": total},
+        },
     }
 
 

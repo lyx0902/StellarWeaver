@@ -70,6 +70,8 @@ def _event(event: JSONDict) -> JSONDict:
                 "base",
                 "edits",
                 "verification_state",
+                "diff_status",
+                "diff_reason",
                 "total_files",
                 "total_additions",
                 "total_deletions",

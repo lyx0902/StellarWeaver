@@ -423,61 +423,80 @@ class _StdioLspSession:
         language_id: LanguageId,
         text: str,
         *,
-        budget_seconds: float,
+        deadline: float,
     ) -> tuple[list[Any], bool]:
+        loop = asyncio.get_running_loop()
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return [], True
         version = self._doc_versions.get(uri, 0) + 1
         self._doc_versions[uri] = version
-        waiter: asyncio.Future[tuple[int | None, list[Any]]] = asyncio.get_running_loop().create_future()
-        self._publish_waiters.setdefault(uri, []).append(waiter)
-        if version == 1:
-            await self._notify(
-                "textDocument/didOpen",
-                {
-                    "textDocument": {
-                        "uri": uri,
-                        "languageId": language_id,
-                        "version": version,
-                        "text": text,
-                    }
-                },
-            )
-        else:
-            await self._notify(
-                "textDocument/didChange",
-                {
-                    "textDocument": {"uri": uri, "version": version},
-                    "contentChanges": [{"text": text}],
-                },
-            )
-        if self._supports_pull:
-            try:
-                pulled = await self._request(
-                    "textDocument/diagnostic",
-                    {"textDocument": {"uri": uri}},
-                    budget_seconds=budget_seconds,
-                )
-                items = pulled.get("items")
-                if isinstance(items, list):
-                    return items, False
-            except Exception:
-                pass
+        created_waiters: list[asyncio.Future[tuple[int | None, list[Any]]]] = []
+
+        def _new_waiter() -> asyncio.Future[tuple[int | None, list[Any]]]:
+            fut: asyncio.Future[tuple[int | None, list[Any]]] = loop.create_future()
+            created_waiters.append(fut)
+            self._publish_waiters.setdefault(uri, []).append(fut)
+            return fut
+
         try:
-            deadline = asyncio.get_running_loop().time() + budget_seconds
-            while True:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
+            waiter = _new_waiter()
+            if version == 1:
+                await self._notify(
+                    "textDocument/didOpen",
+                    {
+                        "textDocument": {
+                            "uri": uri,
+                            "languageId": language_id,
+                            "version": version,
+                            "text": text,
+                        }
+                    },
+                )
+            else:
+                await self._notify(
+                    "textDocument/didChange",
+                    {
+                        "textDocument": {"uri": uri, "version": version},
+                        "contentChanges": [{"text": text}],
+                    },
+                )
+            if self._supports_pull:
+                pull_rem = deadline - loop.time()
+                if pull_rem <= 0:
                     return [], True
-                pub_ver, diags = await asyncio.wait_for(waiter, timeout=remaining)
-                if pub_ver is None or pub_ver >= version:
-                    return diags, False
-                waiter = asyncio.get_running_loop().create_future()
-                self._publish_waiters.setdefault(uri, []).append(waiter)
-        except TimeoutError:
-            return [], True
+                try:
+                    pulled = await self._request(
+                        "textDocument/diagnostic",
+                        {"textDocument": {"uri": uri}},
+                        budget_seconds=pull_rem,
+                    )
+                    items = pulled.get("items")
+                    if isinstance(items, list):
+                        return items, False
+                except TimeoutError:
+                    return [], True
+                except Exception:
+                    pass
+            try:
+                while True:
+                    push_rem = deadline - loop.time()
+                    if push_rem <= 0:
+                        return [], True
+                    pub_ver, diags = await asyncio.wait_for(waiter, timeout=push_rem)
+                    if pub_ver is None or pub_ver >= version:
+                        return diags, False
+                    waiter = _new_waiter()
+            except TimeoutError:
+                return [], True
         finally:
             waiters = self._publish_waiters.get(uri)
-            if waiters and waiter in waiters:
-                waiters.remove(waiter)
+            if waiters:
+                for fut in created_waiters:
+                    if fut in waiters:
+                        waiters.remove(fut)
+                if not waiters:
+                    self._publish_waiters.pop(uri, None)
 
     async def diagnose(
         self,
@@ -491,13 +510,22 @@ class _StdioLspSession:
         budget_seconds: float,
         max_items: int,
     ) -> LspDiagnoseOutcome:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.01, float(budget_seconds))
         async with self._lock:
-            await self.start(budget_seconds)
+            start_rem = deadline - loop.time()
+            if start_rem <= 0:
+                return LspDiagnoseOutcome([], 0, False, "timed_out", after_timed_out=True)
+            await self.start(start_rem)
             before_diags: list[LspDiagnostic] = []
             baseline_status: BaselineStatus = "available"
             if before_text is not None:
+                rem = deadline - loop.time()
+                if rem <= 0:
+                    return LspDiagnoseOutcome([], 0, False, "timed_out", after_timed_out=True)
+                before_deadline = loop.time() + (rem / 2.0)
                 raw_before, before_timed_out = await self._sync_and_collect(
-                    uri, language_id, before_text, budget_seconds=max(0.5, budget_seconds / 2)
+                    uri, language_id, before_text, deadline=before_deadline
                 )
                 if before_timed_out:
                     baseline_status = "timed_out"
@@ -505,8 +533,10 @@ class _StdioLspSession:
                     before_diags = _parse_lsp_diagnostics(
                         raw_before, relative=relative, after_sha256=None
                     )
+            if deadline - loop.time() <= 0:
+                return LspDiagnoseOutcome([], 0, False, baseline_status, after_timed_out=True)
             raw_after, after_timed_out = await self._sync_and_collect(
-                uri, language_id, after_text, budget_seconds=budget_seconds
+                uri, language_id, after_text, deadline=deadline
             )
             after_diags = _parse_lsp_diagnostics(
                 raw_after, relative=relative, after_sha256=after_sha256
@@ -587,6 +617,14 @@ class LspDiagnosticManager:
         self.server_commands = dict(server_commands) if server_commands is not None else None
         self._sessions: dict[ServerFamily, _StdioLspSession] = {}
 
+    def supports_path(self, path: Path) -> bool:
+        """Return True iff the file's language is supported AND a server binary is available."""
+        lang = language_for_path(path)
+        if lang is None:
+            return False
+        family, _ = lang
+        return resolve_server_command(family, self.server_commands) is not None
+
     async def diagnose_edit(
         self,
         path: Path,
@@ -612,8 +650,27 @@ class LspDiagnosticManager:
             return {}
 
         effective_budget = (
-            max(0.2, float(budget_seconds)) if budget_seconds is not None else self.timeout_seconds
+            min(self.timeout_seconds, float(budget_seconds))
+            if budget_seconds is not None
+            else self.timeout_seconds
         )
+        server_name = Path(command[0]).name if command[0] != sys.executable else "python-lsp"
+        if effective_budget <= 0.01:
+            return {
+                "lsp_meta": {
+                    "language": language_id,
+                    "server": server_name,
+                    "after_sha256": after_sha256,
+                    "status": "budget_exhausted",
+                    "baseline_status": "unavailable",
+                    "new_count": 0,
+                    "reported_count": 0,
+                    "preexisting_filtered": 0,
+                    "truncated": False,
+                    "diagnostic_ms": 0,
+                    "cleanup_ms": 0,
+                }
+            }
         effective_max_items = (
             max(1, int(max_items)) if max_items is not None else self.max_diagnostics
         )
@@ -625,10 +682,14 @@ class LspDiagnosticManager:
                 init_options=_initialization_options(family, command),
             )
             self._sessions[family] = session
-        server_name = Path(command[0]).name if command[0] != sys.executable else "python-lsp"
         diag_task: asyncio.Task[LspDiagnoseOutcome] | None = None
+        loop = asyncio.get_running_loop()
+        diag_start = loop.time()
         try:
             uri = (await asyncio.to_thread(path.resolve)).as_uri()
+            rem_after_resolve = effective_budget - (loop.time() - diag_start)
+            if rem_after_resolve <= 0:
+                raise TimeoutError()
             diag_task = asyncio.create_task(
                 session.diagnose(
                     uri,
@@ -637,15 +698,18 @@ class LspDiagnosticManager:
                     before_text=before_text,
                     after_text=after_text,
                     after_sha256=after_sha256,
-                    budget_seconds=effective_budget,
+                    budget_seconds=rem_after_resolve,
                     max_items=effective_max_items,
                 )
             )
             outcome = await asyncio.wait_for(
                 asyncio.shield(diag_task),
-                timeout=effective_budget + 2.0,
+                timeout=max(0.01, effective_budget - (loop.time() - diag_start)),
             )
+            diag_ms = int((loop.time() - diag_start) * 1000)
         except asyncio.CancelledError:
+            diag_ms = int((loop.time() - diag_start) * 1000)
+            cleanup_start = loop.time()
             if diag_task is not None and not diag_task.done():
                 diag_task.cancel()
                 await asyncio.gather(diag_task, return_exceptions=True)
@@ -654,6 +718,7 @@ class LspDiagnosticManager:
                 await asyncio.wait_for(asyncio.shield(session.aclose()), timeout=2.0)
             except BaseException:
                 pass
+            cleanup_ms = int((loop.time() - cleanup_start) * 1000)
             return {
                 "lsp_meta": {
                     "language": language_id,
@@ -662,16 +727,25 @@ class LspDiagnosticManager:
                     "status": "cancelled",
                     "baseline_status": "unavailable",
                     "new_count": 0,
+                    "reported_count": 0,
                     "preexisting_filtered": 0,
                     "truncated": False,
+                    "diagnostic_ms": diag_ms,
+                    "cleanup_ms": cleanup_ms,
                 }
             }
         except TimeoutError:
+            diag_ms = int((loop.time() - diag_start) * 1000)
+            cleanup_start = loop.time()
             if diag_task is not None and not diag_task.done():
                 diag_task.cancel()
                 await asyncio.gather(diag_task, return_exceptions=True)
             self._sessions.pop(family, None)
-            await session.aclose()
+            try:
+                await asyncio.wait_for(session.aclose(), timeout=2.0)
+            except BaseException:
+                pass
+            cleanup_ms = int((loop.time() - cleanup_start) * 1000)
             return {
                 "lsp_meta": {
                     "language": language_id,
@@ -680,17 +754,26 @@ class LspDiagnosticManager:
                     "status": "timed_out",
                     "baseline_status": "timed_out",
                     "new_count": 0,
+                    "reported_count": 0,
                     "preexisting_filtered": 0,
                     "truncated": False,
+                    "diagnostic_ms": diag_ms,
+                    "cleanup_ms": cleanup_ms,
                 }
             }
         except Exception as exc:
             # Language server failure must never block or fail normal file edits.
+            diag_ms = int((loop.time() - diag_start) * 1000)
+            cleanup_start = loop.time()
             if diag_task is not None and not diag_task.done():
                 diag_task.cancel()
                 await asyncio.gather(diag_task, return_exceptions=True)
             self._sessions.pop(family, None)
-            await session.aclose()
+            try:
+                await asyncio.wait_for(session.aclose(), timeout=2.0)
+            except BaseException:
+                pass
+            cleanup_ms = int((loop.time() - cleanup_start) * 1000)
             return {
                 "lsp_meta": {
                     "language": language_id,
@@ -700,11 +783,21 @@ class LspDiagnosticManager:
                     "baseline_status": "unavailable",
                     "error": type(exc).__name__,
                     "new_count": 0,
+                    "reported_count": 0,
                     "preexisting_filtered": 0,
                     "truncated": False,
+                    "diagnostic_ms": diag_ms,
+                    "cleanup_ms": cleanup_ms,
                 }
             }
         if outcome.after_timed_out and not outcome.items:
+            cleanup_start = loop.time()
+            self._sessions.pop(family, None)
+            try:
+                await asyncio.wait_for(session.aclose(), timeout=2.0)
+            except BaseException:
+                pass
+            cleanup_ms = int((loop.time() - cleanup_start) * 1000)
             return {
                 "lsp_meta": {
                     "language": language_id,
@@ -713,8 +806,11 @@ class LspDiagnosticManager:
                     "status": "timed_out",
                     "baseline_status": outcome.baseline_status,
                     "new_count": 0,
+                    "reported_count": 0,
                     "preexisting_filtered": 0,
                     "truncated": False,
+                    "diagnostic_ms": diag_ms,
+                    "cleanup_ms": cleanup_ms,
                 }
             }
         if not outcome.items:
@@ -731,6 +827,8 @@ class LspDiagnosticManager:
                 "reported_count": len(outcome.items),
                 "preexisting_filtered": outcome.preexisting_filtered,
                 "truncated": outcome.truncated,
+                "diagnostic_ms": diag_ms,
+                "cleanup_ms": 0,
             },
         }
 
