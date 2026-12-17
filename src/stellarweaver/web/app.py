@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +49,7 @@ from stellarweaver.web.experiment_records import (
 )
 from stellarweaver.web.identity import Access, Member
 from stellarweaver.web.journal import PgJournal
+from stellarweaver.web.models import available_web_providers, catalog_payload, resolve_selection
 from stellarweaver.web.oidc import (
     CALLBACK,
     FLOW_COOKIE,
@@ -170,6 +171,9 @@ class Submit(BaseModel):
     acknowledge_interrupted: bool = False
     skills: Annotated[list[SkillRef], Field(max_length=3)] | None = None
     fork_from_run_id: UUID | None = None
+    provider: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    model: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    reasoning_effort: Annotated[str, Field(min_length=1, max_length=16)] | None = None
 
 
 HunkId = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -458,6 +462,8 @@ def create_app(
     *,
     provider: str = "fake",
     api_key: str | None = None,
+    api_keys: Mapping[str, str] | None = None,
+    enabled_providers: Collection[str] | None = None,
     enable_repair: bool = False,
     approval_ttl: float = 90,
     queued: bool = False,
@@ -488,12 +494,24 @@ def create_app(
         or legacy_owner.member.role != "admin"
     ):
         raise ValueError("Legacy threads require the authenticated local administrator")
-    if provider not in {"fake", "deepseek"} or (
-        not queued and provider == "deepseek" and not api_key
+    key_map: dict[str, str] = {
+        k: v for k, v in (api_keys or {}).items() if isinstance(v, str) and v.strip()
+    }
+    if api_key and api_key.strip() and provider not in key_map:
+        key_map[provider] = api_key.strip()
+    if provider not in {"fake", "deepseek", "gemini"} or (
+        not queued and provider != "fake" and not key_map.get(provider)
     ):
-        raise ValueError("Choose FakeModel or configure the DeepSeek key")
+        raise ValueError("Choose FakeModel or configure the provider API key")
     if any(part.is_relative_to(state_dir) for p in identities for part in p.workspaces):
         raise ValueError("Web state directory cannot contain a registered workspace")
+    enabled_provider_set = available_web_providers(
+        provider,
+        api_keys=key_map if not queued else None,
+        enabled_providers=enabled_providers,
+    )
+    if not queued and provider != "fake":
+        enabled_provider_set = frozenset(p for p in enabled_provider_set if p == "fake" or key_map.get(p))
     context_window = web_model_config(provider).context_window_tokens
     tasks: set[asyncio.Task[None]] = set()
     controls: dict[tuple[str, str], Event] = {}
@@ -766,8 +784,11 @@ def create_app(
                 }
                 for item in p.local_projects
             ]
+        models, default_model = catalog_payload(provider, available_providers=enabled_provider_set)
         return {
             "provider": provider,
+            "default_model": default_model,
+            "models": models,
             "context_window_tokens": context_window,
             "repair_enabled": enable_repair and p.can_write,
             "can_submit": p.can_write,
@@ -931,6 +952,31 @@ def create_app(
                 {**ref, "name": skill["name"], "source": skill["source"]}
                 for ref, skill in zip(refs, loaded, strict=True)
             ]
+        if undo is not None:
+            run_provider, run_model, run_effort = provider, None, None
+        elif (
+            body.provider is None
+            and body.model is None
+            and body.reasoning_effort is None
+        ):
+            run_provider, run_model, run_effort = resolve_selection(
+                provider, available_providers=enabled_provider_set
+            )
+            if run_provider == "fake":
+                run_model, run_effort = None, None
+        else:
+            try:
+                run_provider, run_model, run_effort = resolve_selection(
+                    provider,
+                    provider=body.provider,
+                    model=body.model,
+                    reasoning_effort=body.reasoning_effort,
+                    available_providers=enabled_provider_set,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            if run_provider == "fake":
+                run_model, run_effort = None, None
         async with submission_lock:
             busy = repair and root in repair_roots
             try:
@@ -941,7 +987,7 @@ def create_app(
                     workspace_id,
                     str(body.request_id),
                     prompt,
-                    provider,
+                    run_provider,
                     body.mode,
                     allow_create=queued or (not busy and len(tasks) < 4),
                     enqueue=queued,
@@ -955,6 +1001,8 @@ def create_app(
                     undo=undo,
                     context_window_tokens=context_window if undo is None else None,
                     fork_from_run_id=str(body.fork_from_run_id) if body.fork_from_run_id else None,
+                    model=run_model,
+                    reasoning_effort=run_effort,
                 )
             except db.RequestConflict as exc:
                 raise HTTPException(409, "Request ID already used with different input") from exc
@@ -1006,8 +1054,8 @@ def create_app(
                         journal,
                         prompt,
                         stop,
-                        provider,
-                        api_key,
+                        run_provider,
+                        key_map.get(run_provider),
                         approval_ttl,
                         None,
                         body.continuation if body.session_id else None,
@@ -1015,6 +1063,8 @@ def create_app(
                         skill_roots=library.roots,
                         selected_skills=selected,
                         context_window_tokens=context_window,
+                        model_name=run_model,
+                        reasoning_effort=run_effort,
                     )
                 )
                 tasks.add(task)
@@ -1343,6 +1393,9 @@ def create_app(
                 session_id=UUID(row["session_id"]),
                 prompt=prompt,
                 mode=row["mode"],
+                provider=row.get("provider"),
+                model=row.get("model"),
+                reasoning_effort=row.get("reasoning_effort"),
             ),
             p,
             expected_previous_run=str(run_id),

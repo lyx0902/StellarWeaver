@@ -20,24 +20,28 @@ class StrictConfig(BaseModel):
 
 
 def _default_output_tokens(data: dict[str, object]) -> int:
+    if data.get("provider") == "gemini":
+        return 16384
     if data.get("provider") == "deepseek" and data.get("thinking") == "enabled":
         return 16384
     return 4096
 
 
 def _default_request_timeout(data: dict[str, object]) -> int:
+    if data.get("provider") == "gemini":
+        return 240
     if data.get("provider") == "deepseek" and data.get("thinking") == "enabled":
         return 240
     return 90
 
 
 class ModelConfig(StrictConfig):
-    provider: Literal["fake", "deepseek", "openai-compatible-chat"] = "fake"
+    provider: Literal["fake", "deepseek", "gemini", "openai-compatible-chat"] = "fake"
     base_url: str = "https://api.deepseek.com"
     model: str = "deepseek-flash"
     api_key_env: str = "STELLARWEAVER_API_KEY"
     thinking: Literal["enabled", "disabled"] = "enabled"
-    reasoning_effort: Literal["low", "high", "max"] = "high"
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     context_window_tokens: int = Field(default=DEFAULT_CONTEXT_WINDOW_TOKENS, ge=2048)
     max_output_tokens: int = Field(default_factory=_default_output_tokens, ge=1)
     request_timeout_seconds: int = Field(default_factory=_default_request_timeout, ge=1, le=900)

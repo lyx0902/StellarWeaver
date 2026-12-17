@@ -2,8 +2,22 @@ export type Workspace = {
   id: string; label: string; kind?: 'chat' | 'project'; path?: string | null
   alias?: string | null; default_label?: string
 }
+export type ThinkingOption = {
+  id: string
+  label: string
+}
+export type ModelOption = {
+  id: string
+  provider: string
+  model: string
+  label: string
+  available: boolean
+  thinking_options: ThinkingOption[]
+  default_thinking: string | null
+}
 export type Workspaces = {
   provider: string; repair_enabled: boolean; isolated?: boolean;
+  default_model?: string; models?: ModelOption[]
   context_window_tokens: number; workspaces: Workspace[]
   can_submit?: boolean; account?: { name: string; role: 'admin' | 'member' | 'viewer' } | null
   manage_workspaces?: boolean
@@ -74,6 +88,7 @@ export type RunInput = {
 export type Run = {
   inputs?: RunInput[]; updates?: string[]; inputs_closed?: boolean
   run_id: string; session_id: string; status: string; prompt: string; provider?: string
+  model?: string | null; reasoning_effort?: string | null
   thread_title?: string | null
   context_window_tokens?: number | null
   mode?: Mode; cancel_requested?: boolean; pending_approval?: Approval | null; through_seq?: number

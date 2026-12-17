@@ -18,6 +18,7 @@ from stellarweaver.web.execution import execute
 from stellarweaver.web.history import restore_workspace
 from stellarweaver.web.isolation import DockerRunner, Isolation, saved_worktree, task_worktree
 from stellarweaver.web.journal import PgJournal
+from stellarweaver.web.models import available_web_providers, resolve_selection
 from stellarweaver.web.remote_runner import RemoteRunner
 from stellarweaver.web.thread_cleanup import purge_deleted_thread
 
@@ -59,13 +60,19 @@ def run_worker(
     *,
     provider: str,
     api_key: str | None = None,
+    api_keys: Mapping[str, str] | None = None,
     enable_repair: bool = False,
     once: bool = False,
     shutdown: Event | None = None,
     isolation: Isolation | None = None,
 ) -> None:
-    if provider not in {"fake", "deepseek"} or (provider == "deepseek" and not api_key):
-        raise ValueError("Choose FakeModel or configure the DeepSeek key")
+    key_map = {k: v for k, v in (api_keys or {}).items() if isinstance(v, str) and v.strip()}
+    if api_key and api_key.strip() and provider not in key_map:
+        key_map[provider] = api_key.strip()
+    if provider not in {"fake", "deepseek", "gemini"} or (
+        provider != "fake" and not key_map.get(provider)
+    ):
+        raise ValueError("Choose FakeModel or configure the provider API key")
     if any(root.is_relative_to(state_dir) for root in workspaces.values()):
         raise ValueError("Web state directory cannot contain a registered workspace")
     owner = str(uuid4())
@@ -91,12 +98,13 @@ def run_worker(
                 workspaces,
                 state_dir,
                 provider,
-                api_key,
+                key_map.get(provider),
                 enable_repair,
                 stop,
                 isolation,
                 owner,
                 job,
+                api_keys=key_map,
             )
             if once:
                 return
@@ -116,6 +124,7 @@ def _execute_claimed(
     job: JSONDict,
     remote: tuple[str, str] | None = None,
     local: local_accounts.LocalConfig | None = None,
+    api_keys: Mapping[str, str] | None = None,
 ) -> None:
     root = workspaces.get(job["workspace_id"])
     chat = False
@@ -142,12 +151,39 @@ def _execute_claimed(
         and db.project_skill_trust(engine, tenant, job["member_id"], job["workspace_id"])
         else None
     )
+    key_map = {k: v for k, v in (api_keys or {}).items() if isinstance(v, str) and v.strip()}
+    if api_key and api_key.strip() and provider not in key_map:
+        key_map[provider] = api_key.strip()
+    worker_providers = available_web_providers(provider, api_keys=key_map)
+    if provider != "fake":
+        worker_providers = frozenset(p for p in worker_providers if p == "fake" or key_map.get(p))
+    job_provider = str(job["provider"])
+    job_model = job.get("model")
+    job_effort = job.get("reasoning_effort")
+    resolved_model: str | None = None
+    resolved_effort: str | None = None
+    model_ok = True
+    if job["review"] is None and job["undo"] is None:
+        try:
+            job_provider, resolved_model, resolved_effort = resolve_selection(
+                provider,
+                provider=job_provider,
+                model=job_model if isinstance(job_model, str) else None,
+                reasoning_effort=job_effort if isinstance(job_effort, str) else None,
+                available_providers=worker_providers,
+            )
+        except ValueError:
+            model_ok = False
+        if job_provider != "fake" and not key_map.get(job_provider):
+            model_ok = False
+    else:
+        model_ok = job_provider in worker_providers
     configured = (
         root is not None
         and root.is_dir()
         and root.resolve() == root
         and (not repair or (enable_repair and not chat))
-        and job["provider"] == provider
+        and model_ok
         and job["isolated"] == (isolation is not None and not chat)
     )
     if (
@@ -187,7 +223,7 @@ def _execute_claimed(
         claim=(owner, job["attempt"]),
         isolated=job["isolated"],
         member_id=job["member_id"],
-        metered=provider == "deepseek",
+        metered=job_provider != "fake",
         chat=chat,
         snapshot_enabled=configured and not chat and job["isolated"] and job["review"] is None,
     )
@@ -211,8 +247,8 @@ def _execute_claimed(
             journal,
             job["prompt"],
             stop,
-            provider,
-            api_key,
+            job_provider,
+            key_map.get(job_provider),
             90,
             runner,
             job["continuation"],
@@ -222,6 +258,8 @@ def _execute_claimed(
             skill_project=skill_project,
             undo=job["undo"],
             context_window_tokens=job["context_window_tokens"],
+            model_name=resolved_model,
+            reasoning_effort=resolved_effort,
         )
 
 
@@ -232,6 +270,7 @@ def run_team_worker(
     *,
     provider: str,
     api_key: str | None,
+    api_keys: Mapping[str, str] | None = None,
     enable_repair: bool,
     isolation: Isolation,
     remote: tuple[str, str],
@@ -240,10 +279,14 @@ def run_team_worker(
     once: bool = False,
     local: local_accounts.LocalConfig | None = None,
 ) -> None:
+    key_map = {k: v for k, v in (api_keys or {}).items() if isinstance(v, str) and v.strip()}
+    if api_key and api_key.strip() and provider not in key_map:
+        key_map[provider] = api_key.strip()
     if (
         not 1 <= slots <= 8
         or (not workspaces and local is None)
-        or (provider == "deepseek" and not api_key)
+        or provider not in {"fake", "deepseek", "gemini"}
+        or (provider != "fake" and not key_map.get(provider))
     ):
         raise ValueError("Invalid shared worker configuration")
     if any(
@@ -291,7 +334,7 @@ def run_team_worker(
                                 workspaces.get(tenant, {}),
                                 state_dir,
                                 provider,
-                                api_key,
+                                key_map.get(provider),
                                 enable_repair,
                                 shutdown,
                                 isolation,
@@ -299,6 +342,7 @@ def run_team_worker(
                                 job,
                                 remote,
                                 local,
+                                key_map,
                             )
                             if once:
                                 future.result()

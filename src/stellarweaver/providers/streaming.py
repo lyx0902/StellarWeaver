@@ -1,5 +1,6 @@
 """Bounded Chat Completions aggregation; partial arguments never become actions."""
 
+import json
 from dataclasses import dataclass, field
 
 from openai.types.chat import ChatCompletionChunk
@@ -7,6 +8,47 @@ from openai.types.completion_usage import CompletionUsage
 
 from stellarweaver.domain import AssistantReply, JSONDict, ToolCall
 from stellarweaver.providers.base import ProviderError
+
+
+def extract_extra_content(obj: object) -> JSONDict | None:
+    """Read opaque vendor extension payload (e.g. Gemini extra_content.google.thought_signature)."""
+    extra = getattr(obj, "extra_content", None)
+    if not isinstance(extra, dict):
+        model_extra = getattr(obj, "model_extra", None)
+        if isinstance(model_extra, dict):
+            extra = model_extra.get("extra_content")
+    if not isinstance(extra, dict) or not extra:
+        return None
+    return _clone_json_dict(extra)
+
+
+def _clone_json_dict(data: JSONDict) -> JSONDict:
+    cloned: JSONDict = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            cloned[str(key)] = _clone_json_dict(value)
+        elif isinstance(value, list):
+            cloned[str(key)] = [
+                _clone_json_dict(item) if isinstance(item, dict) else item for item in value
+            ]
+        else:
+            cloned[str(key)] = value
+    return cloned
+
+
+def merge_extra_content(existing: JSONDict | None, incoming: JSONDict | None) -> JSONDict | None:
+    """Recursively merge vendor extra_content dicts without overwriting existing values with empties."""
+    if not incoming:
+        return existing
+    if not existing:
+        return _clone_json_dict(incoming)
+    merged = _clone_json_dict(existing)
+    for key, value in incoming.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge_extra_content(merged[key], value)
+        elif value is not None and value != "":
+            merged[key] = _clone_json_dict(value) if isinstance(value, dict) else value
+    return merged
 
 
 def usage_fields(usage: CompletionUsage) -> JSONDict:
@@ -38,6 +80,7 @@ class _CallFragments:
     call_id: str = ""
     names: list[str] = field(default_factory=list)
     arguments: list[str] = field(default_factory=list)
+    provider_extra: JSONDict | None = None
 
 
 REPETITION_ERROR_MESSAGE = "Detected repetitive generation loop in stream"
@@ -82,6 +125,8 @@ class ChatCompletionAccumulator:
         max_output_tokens: int,
         max_bytes: int | None = None,
         capture_reasoning: bool = False,
+        capture_provider_extra: bool = False,
+        normalize_tool_finish: bool = False,
         detect_repetition: bool = False,
         repetition_min_chars: int = 1200,
         repetition_min_repeats: int = 16,
@@ -96,7 +141,10 @@ class ChatCompletionAccumulator:
         self._bytes = 0
         self._text: list[str] = []
         self._capture_reasoning = capture_reasoning
+        self._capture_provider_extra = capture_provider_extra
+        self._normalize_tool_finish = normalize_tool_finish
         self._reasoning: list[str] = []
+        self._provider_extra: JSONDict | None = None
         self._detect_repetition = detect_repetition
         self._repetition_min_chars = repetition_min_chars
         self._repetition_min_repeats = repetition_min_repeats
@@ -170,31 +218,52 @@ class ChatCompletionAccumulator:
                                 partial_stream=True,
                                 partial_output_tokens=self.partial_output_tokens(),
                             )
+        if self._capture_provider_extra:
+            delta_extra = extract_extra_content(delta)
+            if delta_extra is not None:
+                self._count(json.dumps(delta_extra, ensure_ascii=False, separators=(",", ":")))
+                self._provider_extra = merge_extra_content(self._provider_extra, delta_extra)
         text = delta.content or ""
         if text:
             self._count(text)
             self._text.append(text)
             self.partial = True
         for call in delta.tool_calls or []:
-            if call.index < 0 or call.index > 1023:
+            raw_index = getattr(call, "index", None)
+            if raw_index is None:
+                if not self._normalize_tool_finish:
+                    raise self._fail("Model stream returned an invalid tool call index")
+                if call.id and call.id in self._ids:
+                    call_index = self._ids[call.id]
+                elif call.id or not self._calls:
+                    call_index = max(self._calls.keys(), default=-1) + 1
+                else:
+                    call_index = max(self._calls.keys())
+            else:
+                call_index = raw_index
+            if call_index < 0 or call_index > 1023:
                 raise self._fail("Model stream returned an invalid tool call index")
             if call.type not in (None, "function"):
                 raise self._fail("Model stream returned an unsupported tool call type")
-            if call.index not in self._calls:
+            if call_index not in self._calls:
                 if len(self._calls) >= 128:
                     raise self._fail("Model stream exceeded the tool call count limit")
-                self._calls[call.index] = _CallFragments()
-            fragments = self._calls[call.index]
+                self._calls[call_index] = _CallFragments()
+            fragments = self._calls[call_index]
             self.partial = True
             if call.id is not None:
-                if not call.id or (fragments.call_id and fragments.call_id != call.id):
-                    raise self._fail("Model stream changed a tool call ID")
-                if call.id in self._ids and self._ids[call.id] != call.index:
-                    raise self._fail("Model stream returned duplicate tool call IDs")
-                if not fragments.call_id:
-                    self._count(call.id)
-                    fragments.call_id = call.id
-                    self._ids[call.id] = call.index
+                if not call.id:
+                    if not self._normalize_tool_finish:
+                        raise self._fail("Model stream changed a tool call ID")
+                else:
+                    if fragments.call_id and fragments.call_id != call.id:
+                        raise self._fail("Model stream changed a tool call ID")
+                    if call.id in self._ids and self._ids[call.id] != call_index:
+                        raise self._fail("Model stream returned duplicate tool call IDs")
+                    if not fragments.call_id:
+                        self._count(call.id)
+                        fragments.call_id = call.id
+                        self._ids[call.id] = call_index
             if call.function is not None:
                 if call.function.name:
                     self._count(call.function.name)
@@ -202,6 +271,13 @@ class ChatCompletionAccumulator:
                 if call.function.arguments:
                     self._count(call.function.arguments)
                     fragments.arguments.append(call.function.arguments)
+            if self._capture_provider_extra:
+                call_extra = extract_extra_content(call)
+                if call_extra is not None:
+                    self._count(json.dumps(call_extra, ensure_ascii=False, separators=(",", ":")))
+                    fragments.provider_extra = merge_extra_content(
+                        fragments.provider_extra, call_extra
+                    )
         if choice.finish_reason is not None:
             self._stop_reason = choice.finish_reason
         return text
@@ -215,23 +291,36 @@ class ChatCompletionAccumulator:
                 partial_stream=self.partial,
                 partial_output_tokens=self.partial_output_tokens(),
             )
-        calls = tuple(
-            ToolCall(fragments.call_id, "".join(fragments.names), "".join(fragments.arguments))
-            for _, fragments in sorted(self._calls.items())
-        )
-        if self._stop_reason not in {"length", "max_tokens"}:
+        raw_calls = []
+        for idx, fragments in sorted(self._calls.items()):
+            call_id = fragments.call_id
+            if not call_id and self._normalize_tool_finish and fragments.names:
+                call_id = f"call_{idx}"
+            raw_calls.append(
+                ToolCall(
+                    call_id,
+                    "".join(fragments.names),
+                    "".join(fragments.arguments),
+                    provider_extra=fragments.provider_extra,
+                )
+            )
+        calls = tuple(raw_calls)
+        stop_reason = self._stop_reason
+        if self._normalize_tool_finish and calls and stop_reason == "stop":
+            stop_reason = "tool_calls"
+        if stop_reason not in {"length", "max_tokens"}:
             if any(not call.call_id or not call.name for call in calls):
                 raise self._fail("Model stream ended with incomplete tool call metadata")
-            if calls and self._stop_reason != "tool_calls":
+            if calls and stop_reason != "tool_calls":
                 raise self._fail(
                     "Model stream tool calls have no matching tool_calls finish reason"
                 )
-            if not calls and self._stop_reason == "tool_calls":
+            if not calls and stop_reason == "tool_calls":
                 raise self._fail("Model stream finished tool calls without any calls")
         if (
             self._capture_reasoning
             and not self._reasoning
-            and self._stop_reason in {"stop", "tool_calls", "end_turn"}
+            and stop_reason in {"stop", "tool_calls", "end_turn"}
         ):
             raise self._fail(
                 "DeepSeek thinking response omitted the reasoning field required for tool conversations"
@@ -239,9 +328,10 @@ class ChatCompletionAccumulator:
         return AssistantReply(
             text="".join(self._text),
             tool_calls=calls,
-            stop_reason=self._stop_reason,
+            stop_reason=stop_reason,
             usage=self.usage,
             reasoning_content="".join(self._reasoning) if self._reasoning else None,
+            provider_extra=self._provider_extra,
             provider_model=self._provider_model,
             provider_fingerprint=self._provider_fingerprint,
         )

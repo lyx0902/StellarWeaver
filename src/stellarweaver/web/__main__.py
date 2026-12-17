@@ -15,13 +15,13 @@ from pydantic import ValidationError
 from sqlalchemy import URL
 from sqlalchemy.exc import OperationalError
 
-from stellarweaver.config import get_api_key
 from stellarweaver.web import db
 from stellarweaver.web.app import LOCAL_TENANT, Principal, create_app
 from stellarweaver.web.execution import web_model_config
 from stellarweaver.web.identity import Member, load_members
 from stellarweaver.web.isolation import Isolation
 from stellarweaver.web.local_accounts import LocalConfig, is_project
+from stellarweaver.web.models import resolve_provider_keys
 from stellarweaver.web.oidc import OIDC, OIDCConfig
 from stellarweaver.web.skills import configured_skill_roots
 from stellarweaver.web.worker import run_team_worker, run_worker
@@ -97,7 +97,7 @@ def main() -> None:
     for command in (serve, worker):
         command.add_argument("--workspace", type=Path, action="append", required=True)
         command.add_argument("--state-dir", type=Path, default=Path(".stellarweaver/web-state"))
-        command.add_argument("--provider", choices=("deepseek", "fake"), default="deepseek")
+        command.add_argument("--provider", choices=("deepseek", "gemini", "fake"), default="deepseek")
         command.add_argument("--env-file", type=Path)
         command.add_argument(
             "--enable-repair",
@@ -163,16 +163,19 @@ def main() -> None:
     if args.command == "serve" and not token and not members and local is None:
         parser.error("Set STELLARWEAVER_WEB_TOKEN")
     try:
-        model = web_model_config(args.provider)
-    except ValidationError:
-        parser.error(
-            "Set SW_WEB_DEEPSEEK_THINKING to enabled or disabled and effort to low, high or max"
-        )
-    needs_key = args.provider == "deepseek" and (args.command == "worker" or not args.queued)
-    key = get_api_key(model, Path.cwd(), args.env_file) if needs_key else None
+        web_model_config(args.provider)
+    except (ValidationError, ValueError) as exc:
+        parser.error(str(exc))
+    needs_key = args.provider != "fake" and (args.command == "worker" or not args.queued)
+    keys = (
+        resolve_provider_keys(Path.cwd(), args.env_file)
+        if (args.command == "worker" or not args.queued)
+        else {}
+    )
+    key = keys.get(args.provider)
     if needs_key and not key:
         parser.error(
-            "DeepSeek key missing in launcher configuration; use --provider fake for the offline demo"
+            f"{args.provider} API key missing in launcher configuration; use --provider fake for the offline demo"
         )
     engine = db.engine_for(dsn)
     try:
@@ -211,6 +214,7 @@ def main() -> None:
                         args.state_dir.resolve(),
                         provider=args.provider,
                         api_key=key,
+                        api_keys=keys,
                         enable_repair=args.enable_repair,
                         isolation=isolation,
                         remote=(endpoint, secret),
@@ -227,6 +231,7 @@ def main() -> None:
                         args.state_dir.resolve(),
                         provider=args.provider,
                         api_key=key,
+                        api_keys=keys,
                         enable_repair=args.enable_repair,
                         once=args.once,
                         shutdown=shutdown,
@@ -273,6 +278,7 @@ def main() -> None:
             args.state_dir.resolve(),
             provider=args.provider,
             api_key=key,
+            api_keys=keys,
             enable_repair=args.enable_repair,
             queued=args.queued,
             static_dir=args.static_dir,

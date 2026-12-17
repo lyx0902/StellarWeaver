@@ -160,8 +160,9 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 | --- | --- |
 | `SW_PG_ADMIN_PASSWORD`、`SW_PG_APP_PASSWORD` | 为首次创建的数据库分别设置密码。管理员供迁移，应用角色供日常运行。 |
 | `SW_WORKBENCH_WORKSPACE`、`SW_WORKBENCH_PROJECTS_ROOT` | 初始 Git 项目的绝对路径，以及允许用户浏览选择的上级项目目录。用正斜杠表示 Windows 路径，例如 `D:/Projects/Example` 与 `D:/Projects`。 |
-| `SW_WORKBENCH_PROVIDER`、`SW_WORKBENCH_REPAIR` | `fake` 用于离线演示，`deepseek` 使用 `.env` 中的模型密钥。修复开关设为 `1` 时，可写项目提供 `auto` 和「修改」。 |
-| `SW_WEB_DEEPSEEK_THINKING`、`SW_WEB_DEEPSEEK_REASONING_EFFORT` | 默认为 `enabled`、`high`。在 Compose 的环境配置中修改后重新创建 API 和 worker，直接启动 Web 时可使用同名进程环境变量。 |
+| `SW_WORKBENCH_PROVIDER`、`SW_WORKBENCH_REPAIR` | `fake` 用于离线演示，`deepseek` 或 `gemini` 决定默认在线模型。修复开关设为 `1` 时，可写项目提供 `auto` 和「修改」。 |
+| `SW_WEB_DEEPSEEK_THINKING`、`SW_WEB_DEEPSEEK_REASONING_EFFORT`、`SW_WEB_GEMINI_REASONING_EFFORT` | 分别设置 DeepSeek（默认 `enabled`/`high`）与 Gemini 4（默认 `high`，可选 `low`/`medium`/`high`/`xhigh`）的默认思考档位；同时可在 Web 输入框底部按轮次实时切换模型与思考档位。 |
+| `GEMINI_API_KEY`、`SW_WEB_GEMINI_BASE_URL` | 在仓库根 `.env` 中填入 Google AI Studio 密钥 `GEMINI_API_KEY` 即可在 Web 工作台启用 **Gemini 4 Neon**（`gemini-4-neon`）与 **Gemini 4 Hydrogen**（`gemini-4-hydrogen`）；默认走官方 OpenAI 兼容端点 `https://generativelanguage.googleapis.com/v1beta/openai/`，自动复用 `SW_WORKBENCH_HTTPS_PROXY` 代理，密钥仅传入 `worker` 容器（`api` 仅接收可用性布尔标记）。 |
 | `SW_WEB_CONTEXT_WINDOW_TOKENS` | Web 新运行的上下文窗口，默认 `200000`。API 在提交时保存该值，已入队的运行按保存值执行。 |
 | `SW_G5_LOCAL_OWNER_ID`、`SW_G5_MEMBERS_FILE` | 为初始本机管理员选一个固定 UUID。成员文件使用绝对路径，示例见下方。已有实例保留原 UUID。 |
 | `SW_G5_EXECUTOR_TOKEN` | 生成一个至少 32 字符的随机执行服务凭据，供 worker 和执行器内部通信。浏览器使用账号密码。 |

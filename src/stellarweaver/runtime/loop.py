@@ -2385,6 +2385,7 @@ class Agent:
                             reply.text,
                             reply.tool_calls,
                             reasoning_content=reply.reasoning_content,
+                            provider_extra=reply.provider_extra,
                         )
                         await self._commit_assistant(assistant)
                         await self._emit(
@@ -2407,6 +2408,7 @@ class Agent:
                             visible_text,
                             (),
                             reasoning_content=reply.reasoning_content,
+                            provider_extra=reply.provider_extra,
                         )
                     )
                     await self._emit(
@@ -2433,6 +2435,7 @@ class Agent:
                             "[Thinking truncated at output token limit.]",
                             (),
                             reasoning_content=reply.reasoning_content,
+                            provider_extra=reply.provider_extra,
                         )
                     )
                     await self._emit(
@@ -2449,7 +2452,13 @@ class Agent:
                     self.messages.append(follow_up)
                     continue
                 await self._commit_assistant(
-                    Message("assistant", reply.text, (), reasoning_content=reply.reasoning_content)
+                    Message(
+                        "assistant",
+                        reply.text,
+                        (),
+                        reasoning_content=reply.reasoning_content,
+                        provider_extra=reply.provider_extra,
+                    )
                 )
                 await self._emit(
                     "model.length_continuation",
@@ -2472,7 +2481,11 @@ class Agent:
                     else "invalid or duplicate tool call IDs",
                 )
             assistant = Message(
-                "assistant", reply.text, reply.tool_calls, reasoning_content=reply.reasoning_content
+                "assistant",
+                reply.text,
+                reply.tool_calls,
+                reasoning_content=reply.reasoning_content,
+                provider_extra=reply.provider_extra,
             )
             await self._commit_assistant(assistant)
             initial_stop: tuple[RunStatus, str] | None = None

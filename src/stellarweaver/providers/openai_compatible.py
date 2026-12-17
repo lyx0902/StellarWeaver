@@ -28,7 +28,11 @@ from stellarweaver.domain import (
     ToolCall,
 )
 from stellarweaver.providers.base import ProviderError
-from stellarweaver.providers.streaming import ChatCompletionAccumulator, usage_fields
+from stellarweaver.providers.streaming import (
+    ChatCompletionAccumulator,
+    extract_extra_content,
+    usage_fields,
+)
 
 
 def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
@@ -99,6 +103,11 @@ def _context_length_failure(exc: APIStatusError) -> bool:
             text,
             re.DOTALL,
         )
+        or re.search(
+            r"input\s+token\s+count.{0,120}exceeds\s+the\s+maximum(?:\s+number\s+of\s+tokens)?",
+            text,
+            re.DOTALL,
+        )
     )
 
 
@@ -133,19 +142,29 @@ def _provider_failure(
     return ProviderError(message, retryable=retryable, usage=usage, partial_stream=partial_stream)
 
 
-def serialize_message(message: Message, *, include_reasoning: bool = False) -> JSONDict:
+def serialize_message(
+    message: Message,
+    *,
+    include_reasoning: bool = False,
+    include_provider_extra: bool = False,
+) -> JSONDict:
     value: JSONDict = {"role": message.role, "content": message.content}
     if include_reasoning and message.role == "assistant":
         value["reasoning_content"] = message.reasoning_content
+    if include_provider_extra and message.role == "assistant" and message.provider_extra:
+        value["extra_content"] = message.provider_extra
     if message.tool_calls:
-        value["tool_calls"] = [
-            {
+        serialized_calls: list[JSONDict] = []
+        for call in message.tool_calls:
+            item: JSONDict = {
                 "id": call.call_id,
                 "type": "function",
                 "function": {"name": call.name, "arguments": call.arguments_json},
             }
-            for call in message.tool_calls
-        ]
+            if include_provider_extra and call.provider_extra:
+                item["extra_content"] = call.provider_extra
+            serialized_calls.append(item)
+        value["tool_calls"] = serialized_calls
     if message.role == "tool":
         if not message.tool_call_id:
             raise ProviderError("Tool result is missing its tool_call_id")
@@ -230,6 +249,9 @@ class OpenAICompatibleChatProvider:
             settings["thinking"] = self.config.thinking
             if self._thinking_enabled:
                 settings["reasoning_effort"] = self.config.reasoning_effort
+        elif self.config.provider == "gemini":
+            settings["thinking"] = "enabled"
+            settings["reasoning_effort"] = self._gemini_effort()
         return ModelCapabilities(
             tool_calling=self.config.supports_tools,
             streaming=self.config.supports_streaming,
@@ -239,6 +261,15 @@ class OpenAICompatibleChatProvider:
             request_settings=settings,
             web_search=self._web_search_available,
         )
+
+    @property
+    def _is_gemini(self) -> bool:
+        return self.config.provider == "gemini"
+
+    def _gemini_effort(self) -> str:
+        if self.config.reasoning_effort in {"low", "medium", "high", "xhigh"}:
+            return self.config.reasoning_effort
+        return "xhigh" if self.config.reasoning_effort == "max" else "high"
 
     @property
     def _web_search_available(self) -> bool:
@@ -253,6 +284,10 @@ class OpenAICompatibleChatProvider:
         return self.config.provider == "deepseek" and self.config.thinking == "enabled"
 
     def _vendor_parameters(self, *, disable_thinking: bool = False) -> JSONDict | None:
+        if self.config.provider == "gemini":
+            # Gemini 4 Neon/Hydrogen cannot disable thinking ("none" is rejected);
+            # use the lowest supported tier ("low") when a caller requests disable_thinking.
+            return {"reasoning_effort": "low" if disable_thinking else self._gemini_effort()}
         if self.config.provider != "deepseek":
             return None
         if disable_thinking:
@@ -266,11 +301,16 @@ class OpenAICompatibleChatProvider:
         include_reasoning = (
             self._thinking_enabled and not request.disable_thinking and bool(request.tools)
         )
+        include_provider_extra = self._is_gemini
         history = thinking_history(request.messages) if include_reasoning else request.messages
         return cast(
             list[ChatCompletionMessageParam],
             [
-                serialize_message(message, include_reasoning=include_reasoning)
+                serialize_message(
+                    message,
+                    include_reasoning=include_reasoning,
+                    include_provider_extra=include_provider_extra,
+                )
                 for message in history
             ],
         )
@@ -308,16 +348,25 @@ class OpenAICompatibleChatProvider:
             raise ProviderError("Model response did not include a complete stop reason")
         calls: list[ToolCall] = []
         seen: set[str] = set()
-        for call in choice.message.tool_calls or []:
+        for idx, call in enumerate(choice.message.tool_calls or []):
             if call.type != "function":
                 raise ProviderError("Provider returned an unsupported tool call type")
-            if not call.id or not call.function.name or call.id in seen:
+            call_id = call.id or (f"call_{idx}" if self._is_gemini else "")
+            if not call_id or not call.function.name or call_id in seen:
                 raise ProviderError("Provider returned an invalid or duplicate tool call ID")
-            seen.add(call.id)
-            calls.append(ToolCall(call.id, call.function.name, call.function.arguments))
-        if choice.finish_reason != "length" and bool(calls) != (
-            choice.finish_reason == "tool_calls"
-        ):
+            seen.add(call_id)
+            calls.append(
+                ToolCall(
+                    call_id,
+                    call.function.name,
+                    call.function.arguments,
+                    provider_extra=extract_extra_content(call) if self._is_gemini else None,
+                )
+            )
+        finish_reason = choice.finish_reason
+        if self._is_gemini and calls and finish_reason == "stop":
+            finish_reason = "tool_calls"
+        if finish_reason != "length" and bool(calls) != (finish_reason == "tool_calls"):
             raise ProviderError(
                 "Model response tool calls do not match its stop reason", usage=usage
             )
@@ -326,17 +375,19 @@ class OpenAICompatibleChatProvider:
             value = getattr(choice.message, "reasoning_content", None)
             if isinstance(value, str):
                 reasoning = value
-            elif choice.finish_reason in {"stop", "tool_calls", "end_turn"}:
+            elif finish_reason in {"stop", "tool_calls", "end_turn"}:
                 raise ProviderError(
                     "DeepSeek thinking response omitted the reasoning field required for tool conversations",
                     usage=usage,
                 )
+        provider_extra = extract_extra_content(choice.message) if self._is_gemini else None
         return AssistantReply(
             text=choice.message.content or "",
             tool_calls=tuple(calls),
-            stop_reason=choice.finish_reason,
+            stop_reason=finish_reason,
             usage=usage,
             reasoning_content=reasoning,
+            provider_extra=provider_extra,
             provider_model=response.model,
             provider_fingerprint=response.system_fingerprint,
             web_sources=_public_sources(choice.message) if request.web_search else (),
@@ -356,6 +407,8 @@ class OpenAICompatibleChatProvider:
             capture_reasoning=(
                 self._thinking_enabled and not request.disable_thinking and bool(request.tools)
             ),
+            capture_provider_extra=self._is_gemini,
+            normalize_tool_finish=self._is_gemini,
             detect_repetition=request.detect_repetition,
         )
         try:

@@ -261,7 +261,7 @@ def settle(journal: PgJournal, conn: Connection, success: bool) -> None:
     first = (
         conn.execute(
             text("""
-        SELECT i.id::text,i.content,r.provider,r.mode,r.context_window_tokens,
+        SELECT i.id::text,i.content,r.provider,r.model,r.reasoning_effort,r.mode,r.context_window_tokens,
                s.workspace_id::text,s.isolated,r.member_id::text AS member,
                r.member_id IS NULL OR m.role IN ('admin','member') AS writable
         FROM sw.run_inputs i JOIN sw.runs r ON r.id=i.waiting_on
@@ -299,6 +299,8 @@ def settle(journal: PgJournal, conn: Connection, success: bool) -> None:
                     isolated=first["isolated"],
                     member=first["member"],
                     context_window_tokens=first["context_window_tokens"],
+                    model=first["model"],
+                    reasoning_effort=first["reasoning_effort"],
                     transaction=conn,
                 )
                 if not created:

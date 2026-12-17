@@ -433,6 +433,8 @@ def submit(
     undo: JSONDict | None = None,
     context_window_tokens: int | None = None,
     fork_from_run_id: str | None = None,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
     transaction: Connection | None = None,
 ) -> tuple[JSONDict, bool]:
     if fork_from_run_id is not None and (
@@ -447,6 +449,8 @@ def submit(
         "key": key,
         "prompt": prompt,
         "provider": provider,
+        "model": model,
+        "reasoning_effort": reasoning_effort,
         "mode": mode,
         "session": session_id or str(uuid4()),
         "id": str(uuid4()),
@@ -472,7 +476,7 @@ def submit(
         existing = (
             conn.execute(
                 text("""
-            SELECT r.id,r.session_id,r.prompt,r.provider,r.mode,r.continuation,r.review,r.skills,r.undo,
+            SELECT r.id,r.session_id,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,r.continuation,r.review,r.skills,r.undo,
                 r.fork->>'run_id' AS fork_from_run_id,
                 s.workspace_id,s.isolated,s.deleted_at,r.member_id::text AS member_id
             FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
@@ -492,6 +496,8 @@ def submit(
                     str(existing["workspace_id"]),
                     existing["prompt"],
                     existing["provider"],
+                    existing["model"],
+                    existing["reasoning_effort"],
                     existing["mode"],
                     existing["continuation"],
                     existing["review"],
@@ -504,6 +510,8 @@ def submit(
                     workspace,
                     prompt,
                     provider,
+                    model,
+                    reasoning_effort,
                     mode,
                     continuation,
                     review,
@@ -542,7 +550,7 @@ def submit(
             )
             if (
                 (
-                    provider == "deepseek"
+                    provider != "fake"
                     and undo is None
                     and review is None
                     and used >= weekly_tokens
@@ -647,9 +655,9 @@ def submit(
                 params["skills"] = json.dumps(previous["skills"])
         conn.execute(
             text("""
-            INSERT INTO sw.runs(tenant_id,id,session_id,request_key,prompt,provider,mode,continuation,
+            INSERT INTO sw.runs(tenant_id,id,session_id,request_key,prompt,provider,model,reasoning_effort,mode,continuation,
                                 review,member_id,skills,undo,context_window_tokens,fork)
-            VALUES (:tenant,:id,:session,:key,:prompt,:provider,:mode,:continuation,
+            VALUES (:tenant,:id,:session,:key,:prompt,:provider,:model,:reasoning_effort,:mode,:continuation,
                     CAST(:review AS jsonb),:member,CAST(:skills AS jsonb),CAST(:undo AS jsonb),
                     :context_window_tokens,CAST(:fork AS jsonb))
         """),
@@ -673,7 +681,7 @@ def snapshot(
         row = (
             conn.execute(
                 text(f"""
-            SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.provider,r.mode,r.created_at,
+            SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,r.created_at,
                 r.cancel_requested,r.inputs_closed,r.outcome,r.report IS NOT NULL AS has_report,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
                 s.workspace_id,s.isolated,s.next_seq AS through_seq,j.state AS job_state,
@@ -778,7 +786,7 @@ def claim(
         row = (
             conn.execute(
                 text("""
-            SELECT r.id AS run_id,r.session_id,r.prompt,r.provider,r.mode,
+            SELECT r.id AS run_id,r.session_id,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,
                 r.continuation,r.review,r.skills,r.undo,r.context_window_tokens,
                 r.fork,source.workspace_snapshot AS fork_snapshot,
                 s.workspace_id,s.isolated,r.member_id::text AS member_id
@@ -839,7 +847,7 @@ def recent(
         if session is not None:
             turns = conn.execute(
                 text(f"""
-                    SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.created_at,r.mode,
+                    SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.created_at,r.provider,r.model,r.reasoning_effort,r.mode,
                         ARRAY(SELECT i.content FROM sw.run_inputs i WHERE i.run_id=r.id
                             AND i.kind='steer' AND i.message_id IS NOT NULL ORDER BY i.position) AS updates,
                         report IS NOT NULL AS has_report,review IS NOT NULL AS is_review,r.skills,

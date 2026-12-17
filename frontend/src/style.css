@@ -254,8 +254,11 @@ a { color: var(--accent); }
 .composer-toolbar, .composer-meta, .composer-end, .composer-submit { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .composer-toolbar, .composer-meta, .composer-end { flex-wrap: wrap; }
 .composer-toolbar { padding: 5px 9px 9px; }
-.composer-footnote { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 10px 7px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.composer-footnote { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 10px 7px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .composer-footnote > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-inline-start: auto; overflow: visible; }
+.composer-model-controls select { font-size: 11px; line-height: 1.3; padding: 2px 6px; border-radius: 6px; color: var(--ink); background: #f8faff; border: 1px solid var(--line); }
+.composer-model-controls select:disabled { color: var(--muted); opacity: .82; cursor: default; }
 .model-label { flex-shrink: 0; max-width: 100%; margin-inline-start: auto; text-align: end; }
 .composer-workspace { min-width: 0; }
 .composer-workspace select { min-width: 0; max-width: min(36vw, 250px); }
@@ -325,6 +328,7 @@ a { color: var(--accent); }
   .topbar { padding: 8px 10px; }
   .chat-scroll { padding-bottom: 12px; }
   .composer-toolbar { gap: 3px; }
+  .composer-footnote { flex-wrap: wrap; }
   .composer-end, .composer-submit { gap: 4px; }
   .composer-end button:not(.context-trigger) { padding-inline: 7px; }
   .user-text { max-width: 98%; }

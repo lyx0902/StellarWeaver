@@ -47,6 +47,7 @@ from stellarweaver.web.continuation import evidence, evidence_context
 from stellarweaver.web.inputs import WebInbox
 from stellarweaver.web.isolation import DockerRunner
 from stellarweaver.web.journal import JobOwnershipLost, PgJournal
+from stellarweaver.web.models import build_web_model_config
 from stellarweaver.web.offline import offline_repair_model
 from stellarweaver.web.output_archive import register_output_readback
 from stellarweaver.web.remote_runner import RemoteRunner
@@ -58,29 +59,19 @@ from stellarweaver.web.undo import undo_edit
 Runner = DockerRunner | RemoteRunner
 
 
-def web_model_config(provider: str, context_window_tokens: int | None = None) -> ModelConfig:
-    fields: dict[str, str | int | bool] = {"provider": provider, "supports_streaming": True}
-    if provider == "deepseek":
-        fields.update(
-            {
-                field: os.environ[name]
-                for field, name in (
-                    ("thinking", "SW_WEB_DEEPSEEK_THINKING"),
-                    ("reasoning_effort", "SW_WEB_DEEPSEEK_REASONING_EFFORT"),
-                )
-                if name in os.environ
-            }
-        )
-    if context_window_tokens is None and (value := os.getenv("SW_WEB_CONTEXT_WINDOW_TOKENS")):
-        try:
-            context_window_tokens = int(value)
-        except ValueError as exc:
-            raise ValueError("SW_WEB_CONTEXT_WINDOW_TOKENS must be an integer") from exc
-    if context_window_tokens is not None:
-        if context_window_tokens > 1_048_576:
-            raise ValueError("Workbench context window must not exceed 1048576 tokens")
-        fields["context_window_tokens"] = context_window_tokens
-    return ModelConfig.model_validate(fields)
+def web_model_config(
+    provider: str,
+    context_window_tokens: int | None = None,
+    *,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+) -> ModelConfig:
+    return build_web_model_config(
+        provider,
+        context_window_tokens,
+        model=model,
+        reasoning_effort=reasoning_effort,
+    )
 
 
 def _env_int(name: str, default: int) -> int:
@@ -172,12 +163,19 @@ async def run(
     skill_project: Path | None = None,
     undo: JSONDict | None = None,
     context_window_tokens: int | None = None,
+    model_name: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> None:
     repair = journal.delivery is not None
     if journal.delivery:
         journal.delivery.begin()
     config = AppConfig(
-        model=web_model_config(provider, context_window_tokens),
+        model=web_model_config(
+            provider,
+            context_window_tokens,
+            model=model_name,
+            reasoning_effort=reasoning_effort,
+        ),
         policy=PolicyConfig(preset=("auto" if auto else "ask") if repair else "read-only"),
         context=ContextConfig(fresh_tool_rounds=_env_int("SW_WEB_FRESH_TOOL_ROUNDS", 2)),
         retry=web_retry_config(),
@@ -493,6 +491,8 @@ def execute(
     skill_project: Path | None = None,
     undo: JSONDict | None = None,
     context_window_tokens: int | None = None,
+    model_name: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> None:
     try:
         asyncio.run(
@@ -512,6 +512,8 @@ def execute(
                 skill_project=skill_project,
                 undo=undo,
                 context_window_tokens=context_window_tokens,
+                model_name=model_name,
+                reasoning_effort=reasoning_effort,
             )
         )
     except JobOwnershipLost:

@@ -42,7 +42,7 @@ _IMAGE = "postgres:17"
 _DB_NAME = re.compile(r"sw_drill_(src|dst|mismatch)_[a-f0-9]{12}")
 _STATE_LIMIT = 128 * 1024 * 1024
 _MAX_FILES = 4096
-_VERSION = "g15_run_inputs"
+_VERSION = "g16_run_model"
 _RLS_TABLES = (
     "approvals", "audit", "browser_sessions", "checkpoints", "events", "local_projects", "memberships",
     "messages", "model_usage", "operations", "run_inputs", "run_jobs", "runs", "sessions", "tenants",

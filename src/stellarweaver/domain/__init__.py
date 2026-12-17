@@ -1,6 +1,6 @@
 """SDK-, UI- and storage-independent domain contracts."""
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 JSONDict = dict[str, Any]
@@ -14,6 +14,7 @@ class ToolCall:
     call_id: str
     name: str
     arguments_json: str
+    provider_extra: JSONDict | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -35,13 +36,21 @@ class Message:
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
     reasoning_content: str | None = field(default=None, repr=False, compare=False)
+    provider_extra: JSONDict | None = field(default=None, repr=False, compare=False)
 
     def recorded(self) -> JSONDict:
-        """Stable public journal shape, excluding provider-only reasoning."""
+        """Stable public journal shape, excluding provider-only reasoning and opaque metadata."""
         return {
             "role": self.role,
             "content": self.content,
-            "tool_calls": tuple(asdict(call) for call in self.tool_calls),
+            "tool_calls": tuple(
+                {
+                    "call_id": call.call_id,
+                    "name": call.name,
+                    "arguments_json": call.arguments_json,
+                }
+                for call in self.tool_calls
+            ),
             "tool_call_id": self.tool_call_id,
         }
 
@@ -53,6 +62,7 @@ class AssistantReply:
     stop_reason: str = "stop"
     usage: JSONDict | None = None
     reasoning_content: str | None = field(default=None, repr=False, compare=False)
+    provider_extra: JSONDict | None = field(default=None, repr=False, compare=False)
     provider_model: str | None = None
     provider_fingerprint: str | None = None
     web_sources: tuple[JSONDict, ...] = ()

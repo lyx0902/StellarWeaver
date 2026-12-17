@@ -52,7 +52,7 @@ from stellarweaver.ui.steering import CliSteeringInbox, TerminalFocusController
 
 app = typer.Typer(no_args_is_help=True, help="StellarWeaver: an explicit local coding agent.")
 console = Console(stderr=True)
-ProviderName = Literal["fake", "deepseek", "openai-compatible-chat"]
+ProviderName = Literal["fake", "deepseek", "gemini", "openai-compatible-chat"]
 PolicyName = Literal["ask", "read-only", "workspace-edit"]
 
 

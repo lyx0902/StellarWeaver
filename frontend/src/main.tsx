@@ -45,6 +45,8 @@ function App() {
   const [skillDraft, setSkillDraft] = useState<{ key: string; items: SkillSelection[] } | null>(null)
   const [undoTarget, setUndoTarget] = useState<UndoTarget | null>(null)
   const [selectedMode, setMode] = useState<Mode | null>(null)
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
+  const [selectedThinking, setSelectedThinking] = useState<string | null>(null)
   const [runId, setRunId] = useState(readRunId)
   const [snapshot, setSnapshot] = useState<Run | null>(null)
   const [events, setEvents] = useState<RunEvent[]>([])
@@ -117,6 +119,28 @@ function App() {
     && (!runId || canContinue) && !active
   const canAskUndo = Boolean(runId && canContinue && latestIsKnown && run?.isolated && !active
     && !activeThread?.archived && !recovery && listing?.repair_enabled && panel === 'changes')
+  const modelCatalog = listing?.models ?? []
+  const runModelId = newest?.model ?? run?.model ?? null
+  const runEffortId = newest?.reasoning_effort ?? run?.reasoning_effort ?? null
+  const activeModel = (
+    (selectedModelId ? modelCatalog.find(item => item.id === selectedModelId && item.available) : undefined)
+    ?? (runModelId ? modelCatalog.find(item => item.id === runModelId) : undefined)
+    ?? (listing?.default_model ? modelCatalog.find(item => item.id === listing.default_model) : undefined)
+    ?? modelCatalog.find(item => item.available)
+    ?? modelCatalog[0]
+    ?? null
+  )
+  const activeThinking = activeModel && activeModel.thinking_options.length > 0
+    ? (
+      (selectedThinking && activeModel.thinking_options.some(opt => opt.id === selectedThinking) ? selectedThinking : null)
+      ?? (!selectedModelId && runModelId === activeModel.id && runEffortId && activeModel.thinking_options.some(opt => opt.id === runEffortId) ? runEffortId : null)
+      ?? activeModel.default_thinking
+      ?? activeModel.thinking_options[0].id
+    )
+    : null
+  const canPickModel = writable && loaded && !active && !submitting && !activeThread?.archived
+    && (!runId || canContinue)
+  const showModelPicker = modelCatalog.length > 1 || (activeModel?.thinking_options.length ?? 0) > 0
 
   useEffect(() => {
     setUndoTarget(null)
@@ -330,6 +354,10 @@ function App() {
     setAcknowledged(false)
     setContinuation('history')
     setMode(null)
+    if (id) {
+      setSelectedModelId(null)
+      setSelectedThinking(null)
+    }
     setStopping(false)
     setReconnecting(false)
     nearBottom.current = true
@@ -437,6 +465,11 @@ function App() {
     if (!canSend || !draft.trim()) return
     const payload = {
       workspace_id: selectedWorkspace, prompt: draft.trim(), mode: chatting ? 'read-only' : mode,
+      ...(activeModel ? {
+        provider: activeModel.provider,
+        model: activeModel.model,
+        ...(activeThinking ? { reasoning_effort: activeThinking } : {}),
+      } : {}),
       ...(pickedSkills.length || skillDraft?.key === skillKey ? {
         skills: pickedSkills.map(({ id, sha256 }) => ({ id, sha256 })),
       } : {}),
@@ -462,7 +495,14 @@ function App() {
   }
 
   async function forkRun(source: Run, prompt: string, mode: Mode) {
-    const payload = { workspace_id: source.workspace_id, fork_from_run_id: source.run_id, prompt, mode }
+    const payload = {
+      workspace_id: source.workspace_id, fork_from_run_id: source.run_id, prompt, mode,
+      ...(activeModel && activeModel.available ? {
+        provider: activeModel.provider,
+        model: activeModel.model,
+        ...(activeThinking ? { reasoning_effort: activeThinking } : {}),
+      } : {}),
+    }
     const input = JSON.stringify(payload)
     if (forkRequest.current?.input !== input) forkRequest.current = { input, id: crypto.randomUUID() }
     const created = await api<Run>(token, 'runs', {
@@ -626,10 +666,29 @@ function App() {
     </form>
   </main>
 
+  function chooseModel(nextModelId: string) {
+    const next = modelCatalog.find(item => item.id === nextModelId)
+    if (!next || !next.available) return
+    setSelectedModelId(next.id)
+    if (next.thinking_options.length === 0) {
+      setSelectedThinking(null)
+    } else if (!activeThinking || !next.thinking_options.some(opt => opt.id === activeThinking)) {
+      setSelectedThinking(next.default_thinking ?? next.thinking_options[0].id)
+    } else {
+      setSelectedThinking(activeThinking)
+    }
+  }
+
   const workspaceName = currentProject?.label
   const accountName = listing.account?.name ?? '本机工作台'
   const disconnectLabel = browserSession ? '退出登录' : '断开'
-  const modelLabel = listing.provider === 'deepseek' ? 'DeepSeek · deepseek-flash' : 'FakeModel · 离线'
+  const modelLabel = activeModel
+    ? activeModel.label
+    : listing.provider === 'deepseek'
+      ? 'DeepSeek · deepseek-flash'
+      : listing.provider === 'gemini'
+        ? 'Gemini 4 Neon'
+        : 'FakeModel · 离线'
   const title = run?.is_review || activeThread?.is_review ? '补丁验证'
     : activeThread?.title.split('\n')[0] ?? run?.thread_title ?? run?.prompt.split('\n')[0] ?? (chatting ? '普通对话' : '新任务')
   const inExperiments = view === 'experiments' && listing.experiment_available
@@ -803,7 +862,34 @@ function App() {
           </div>
           <div className="composer-footnote">
             {currentProject?.path && <code className="composer-path" title={currentProject.path}>{currentProject.path}</code>}
-            <span className="model-label" title={modelLabel}>{modelLabel}</span>
+            {showModelPicker && activeModel ? (
+              <div className="composer-model-controls" role="group" aria-label="模型与思考档位">
+                <label className="inline-label composer-model">
+                  <span className="sr-only">选择模型</span>
+                  <select aria-label="选择模型" disabled={!canPickModel}
+                    value={activeModel.id} onChange={event => chooseModel(event.target.value)}>
+                    {modelCatalog.map(item => (
+                      <option key={item.id} value={item.id} disabled={!item.available}>
+                        {item.label}{item.available ? '' : '（未配置密钥）'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {activeModel.thinking_options.length > 0 && (
+                  <label className="inline-label composer-thinking">
+                    <span className="sr-only">思考档位</span>
+                    <select aria-label="思考档位" disabled={!canPickModel}
+                      value={activeThinking ?? ''} onChange={event => setSelectedThinking(event.target.value)}>
+                      {activeModel.thinking_options.map(opt => (
+                        <option key={opt.id} value={opt.id}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            ) : (
+              <span className="model-label" title={modelLabel}>{modelLabel}</span>
+            )}
           </div>
         </form>
       </div>

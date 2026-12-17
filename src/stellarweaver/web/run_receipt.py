@@ -63,7 +63,11 @@ def run_settings(
                 "provider": config.model.provider,
                 "model": config.model.model if is_online else "fake",
                 "thinking": config.model.thinking if is_online else None,
-                "reasoning_effort": config.model.reasoning_effort if is_online else None,
+                "reasoning_effort": (
+                    config.model.reasoning_effort
+                    if is_online and config.model.thinking == "enabled"
+                    else None
+                ),
                 "context_window_tokens": config.model.context_window_tokens,
                 "max_output_tokens": config.model.max_output_tokens,
                 "request_timeout_seconds": config.model.request_timeout_seconds

@@ -396,6 +396,14 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 - **基线 `cd1ca7c` 离线评测兼容性对照**：SWE baseline/full、TB `terminal-minimal` 与 Critic `shadow`/`active` 的 `config_sha256`、`tools_sha256`、`prompt_sha256`、工具列表、确定性调用序列与回传决定逐字节一致（`PARITY_EXACT_MATCH=True`）；受保护路径（`evals/`、`critic.py`、`task_evidence.py`、`loop.py`、`deploy/`、`pyproject.toml`）相对 `cd1ca7c` 零改动（仅非评测模块变更会引起代码提交号与 `source_sha256` 随提交更新）。
 - **未验证边界**：本次全部运行于 Windows 宿主机（POSIX 权限、Windows 符号链接特权与原生 Linux/macOS 文件系统调度边界未实测）；在用本机 Docker 工作台仍运行于 `cd1ca7c`、尚未重建部署，且尚未执行 `git push`（均待用户确认后操作）；P2 LSP 独立沙箱隔离与 `effective_behavior_sha256` 仍留作后续专项。
 
+## Web 模型选择器与 Gemini 4 Neon / Hydrogen 接入（2026-12-17）
+
+面向 Web 工作台新增多模型目录与思考档位切换（不改变 CLI 评测路径或全局 `HarnessConfig` 默认字段，评测指纹零侵入）：
+
+- **协议层与 `thought_signature` 透传**：[domain/__init__.py](../src/stellarweaver/domain/__init__.py) 在 `ToolCall`/`Message`/`AssistantReply` 上新增纯内存、不落盘的 `provider_extra`（显式排除出 `Message.recorded()` 与数据库）；[streaming.py](../src/stellarweaver/providers/streaming.py) 与 [openai_compatible.py](../src/stellarweaver/providers/openai_compatible.py) 接入 Google AI Studio OpenAI 兼容端点（`https://generativelanguage.googleapis.com/v1beta/openai/`），完整捕获并多轮原样回传 `extra_content.google.thought_signature`，兼容流式工具块省略 `index`、`finish_reason="stop"` 归一化与 Gemini 上下文超长识别，并在探索收尾 `disable_thinking=True` 时映射为最低档 `reasoning_effort="low"`。
+- **Web 模型目录、迁移与调度**：新增 [web/models.py](../src/stellarweaver/web/models.py) 与向后兼容迁移 [g16_run_model.py](../src/stellarweaver/web/migrations/versions/g16_run_model.py)（`sw.runs` 新增可空 `model`、`reasoning_effort` 列），提供 **DeepSeek Flash**（`关闭思考`/`低思考`/`高思考`/`最高思考`）、**Gemini 4 Neon**（`低思考`/`中思考`/`高思考`/`极高思考`）与 **Gemini 4 Hydrogen**（`低思考`/`中思考`/`高思考`/`极高思考`），沿用既有 `200k` 默认上下文窗口；[compose.workbench.yaml](../deploy/compose.workbench.yaml) 仅向 `worker` 透传 `GEMINI_API_KEY`（复用既有 `SW_WORKBENCH_HTTPS_PROXY`）并向 `api` 传递无密钥布尔标记 `SW_WEB_GEMINI_ENABLED`；同 Worker 并发支持多 Provider 调度，排队追问自动继承父轮模型与思考档位，同线程支持跨轮切换模型。
+- **前端选择器与验证**：[frontend/src/main.tsx](../frontend/src/main.tsx) 在输入框底部原模型名称位置升级为模型与思考档位联动选择器（未配置密钥项灰显禁用、运行中锁定只读），[runReceipt.tsx](../frontend/src/runReceipt.tsx) 同步展示关闭思考与思考强度。验证涵盖 [test_gemini_web_models.py](../tests/unit/test_gemini_web_models.py)（协议透传/目录校验/2 轮 Agent 脱敏）、[test_web_model_selection.py](../tests/integration/test_web_model_selection.py)（一次性 PostgreSQL 17 全量 **45 passed**）、[model-selector.spec.ts](../frontend/tests/model-selector.spec.ts)（Edge Playwright **8 passed**）、`ruff` / `mypy`（121 文件）与前端构建全通过。注：真实 Google AI Studio 线上 API 往返需在 `.env` 填入 `GEMINI_API_KEY` 并重部署容器后执行真机联调确认。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。
