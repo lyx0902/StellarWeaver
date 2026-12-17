@@ -419,10 +419,14 @@ class PgJournal:
                 )
                 or result.tool_name in {"run_command", "run_tests", "check_syntax", "run_linter"}
             ):
-                live = self.delivery.live_diff()
-                if live["total_files"] > 0 or self.delivery.edits > 0:
-                    with self.execution_scope() as conn:
-                        self.add_event_in_transaction(conn, "diff.updated", live)
+                try:
+                    live = self.delivery.live_diff_if_changed()
+                    if live is not None and (live["total_files"] > 0 or self.delivery.edits > 0):
+                        with self.execution_scope() as conn:
+                            self.add_event_in_transaction(conn, "diff.updated", live)
+                except Exception:
+                    # Live diff is strictly advisory UI telemetry and must never fail a run.
+                    pass
         return event
 
     def load_events(self) -> tuple[AgentEvent, ...]:
@@ -656,11 +660,23 @@ class PgJournal:
             text("UPDATE sw.run_jobs SET state='done' WHERE run_id=:run AND state<>'done'"),
             self._keys,
         )
+        verification_summary = (
+            report.get("verification_summary") if isinstance(report, dict) else None
+        )
+        verification_safe = (
+            bool(verification_summary.get("safe_to_continue", True))
+            if isinstance(verification_summary, dict)
+            else outcome.get("verification_status") not in {"failed", "timed_out", "cancelled"}
+        )
         inputs.settle(
-            self, conn,
-            event_type == "run.completed" and not outcome.get("unfinished_tools")
-            and not outcome.get("error_code") and outcome.get("task_assessment") != "partial"
-            and outcome.get("verification_status") != "failed",
+            self,
+            conn,
+            event_type == "run.completed"
+            and not outcome.get("unfinished_tools")
+            and not outcome.get("error_code")
+            and outcome.get("task_assessment") != "partial"
+            and outcome.get("verification_status") not in {"failed", "timed_out", "cancelled"}
+            and verification_safe,
         )
         receipt = read_run_receipt(conn, self.run_id, outcome)
         if receipt is not None:

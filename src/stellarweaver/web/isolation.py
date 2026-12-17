@@ -11,10 +11,11 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Any, BinaryIO, Literal
 from uuid import UUID, uuid4
 
@@ -102,6 +103,107 @@ def git(root: Path, *args: str, patch: bytes | None = None) -> bytes:
     if proc.returncode:
         raise ToolError("ISOLATION_GIT_FAILED", "Git rejected the required worktree operation.")
     return proc.stdout
+
+
+def git_bounded(
+    root: Path,
+    *args: str,
+    timeout: float = 1.5,
+    max_bytes: int = 512 * 1024,
+) -> tuple[bytes, bool]:
+    """Run a read-only Git command with strict wall-clock and stdout byte caps.
+
+    Returns (stdout_bytes, truncated). Raises ToolError on spawn failure or non-zero exit
+    (unless killed specifically because the byte cap was reached).
+    """
+    env = {
+        **{k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "WINDIR"}},
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_LITERAL_PATHSPECS": "1",
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "LC_ALL": "C.UTF-8",
+    }
+    budget = max(0.05, float(timeout))
+    limit = max(1024, int(max_bytes))
+    cmd = [
+        "git",
+        "--no-pager",
+        "-c",
+        f"safe.directory={root}",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.autocrlf=false",
+        *args,
+    ]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        raise ToolError("ISOLATION_GIT_FAILED", "Cannot execute bounded Git operation.") from exc
+
+    buf = bytearray()
+    capped = False
+
+    def _drain() -> None:
+        nonlocal capped
+        assert proc.stdout is not None
+        try:
+            while True:
+                chunk = proc.stdout.read(16384)
+                if not chunk:
+                    break
+                remaining_bytes = limit - len(buf)
+                if remaining_bytes <= 0:
+                    capped = True
+                    proc.kill()
+                    break
+                if len(chunk) > remaining_bytes:
+                    buf.extend(chunk[:remaining_bytes])
+                    capped = True
+                    proc.kill()
+                    break
+                buf.extend(chunk)
+        except OSError:
+            return
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
+    deadline = monotonic() + budget
+    timed_out = False
+    try:
+        proc.wait(timeout=max(0.05, deadline - monotonic()))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+    reader.join(timeout=0.5)
+    if timed_out:
+        return bytes(buf), True
+    if capped:
+        return bytes(buf), True
+    if proc.returncode:
+        raise ToolError("ISOLATION_GIT_FAILED", "Git rejected the bounded worktree operation.")
+    return bytes(buf), False
 
 
 def task_worktree(

@@ -384,6 +384,7 @@ def public_event(event: JSONDict) -> JSONDict:
                 "total_additions",
                 "total_deletions",
                 "truncated",
+                "stats_partial",
                 "files",
             )
             if k in payload

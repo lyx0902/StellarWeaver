@@ -146,7 +146,8 @@ def test_delivery_live_diff_is_read_only_on_git_index_and_tracks_verification_st
     ).stdout.strip()
     assert staged == ""
 
-    # Record a passing check -> live verification state becomes passed.
+    # Record a supplemental passing check -> live verification state becomes partial
+    # (consistent with formal unconfirmed / supplemental_only when no required_commands ran).
     delivery.started({"operation_id": "chk1", "tool": "run_tests", "argv": ["pytest"]})
     delivery.result(
         ToolResult(
@@ -159,7 +160,28 @@ def test_delivery_live_diff_is_read_only_on_git_index_and_tracks_verification_st
         )
     )
     live2 = delivery.live_diff()
-    assert live2["verification_state"] == "passed"
+    assert live2["verification_state"] == "partial"
+
+    # Record a formal required check -> live verification state becomes passed.
+    delivery.required_commands = (("pytest",),)
+    delivery.started({"operation_id": "chk2", "tool": "run_command", "argv": ["pytest"]})
+    delivery.result(
+        ToolResult(
+            "c2b",
+            "chk2",
+            "run_command",
+            "ok",
+            "passed",
+            {
+                "argv": ["pytest"],
+                "exit_code": 0,
+                "stderr": "Ran 2 tests in 0.01s\n",
+                "process_management": {"cleanup_confirmed": True},
+            },
+        )
+    )
+    live2b = delivery.live_diff()
+    assert live2b["verification_state"] == "passed"
 
     # Another edit after passing check -> live verification state flips to stale.
     (repo / "app.py").write_text("x = 3\n", encoding="utf-8", newline="\n")

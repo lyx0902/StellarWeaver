@@ -325,3 +325,67 @@ def test_follow_up_checks_member_grants_again(site):
         item = inputs.listing(conn, journal.run_id, owner=True)[0]
         assert item["state"] == "paused" and item["reason"] == "ThreadUnavailable"
     assert not db.claim(engine, tenant, str(uuid4()))
+
+
+def test_supplemental_verification_failure_pauses_follow_up_and_rerun_pass_allows_it(site):
+    from stellarweaver.domain import ToolResult
+    from stellarweaver.web.delivery import Delivery
+
+    engine, tenant, _, workspace, root, state = site
+
+    # 1) Failing supplemental run_tests -> formal verification is 'unconfirmed',
+    #    yet follow-up MUST be paused because verification_summary.safe_to_continue is False.
+    j1 = start(site, mode="repair")
+    j1.delivery = Delivery(root, state, isolated=False, required_commands=(("pytest",),))
+    j1.delivery.begin()
+    j1.delivery.started({"operation_id": "chk-fail", "tool": "run_tests", "argv": ["pytest"]})
+    j1.delivery.result(
+        ToolResult(
+            "c1",
+            "chk-fail",
+            "run_tests",
+            "error",
+            "failed",
+            {"exit_code": 1, "diagnostic": {"target": "tests"}},
+        )
+    )
+    inputs.submit(j1, str(uuid4()), "follow_up", "should pause after supplemental failure")
+    j1.finish_run({"run_status": "completed"}, "run.completed")
+    with j1.execution_scope() as conn:
+        item1 = inputs.listing(conn, j1.run_id, owner=True)[0]
+        assert item1["state"] == "paused"
+    assert not db.claim(engine, tenant, str(uuid4()))
+
+    # 2) Same run_tests reruns and passes -> clears unresolved failure, follow-up auto-schedules.
+    j2 = start(site, mode="repair")
+    j2.delivery = Delivery(root, state, isolated=False, required_commands=(("pytest",),))
+    j2.delivery.begin()
+    j2.delivery.started({"operation_id": "chk-f", "tool": "run_tests", "argv": ["pytest"]})
+    j2.delivery.result(
+        ToolResult(
+            "c2",
+            "chk-f",
+            "run_tests",
+            "error",
+            "failed",
+            {"exit_code": 1, "diagnostic": {"target": "tests"}},
+        )
+    )
+    j2.delivery.started({"operation_id": "chk-p", "tool": "run_tests", "argv": ["pytest"]})
+    j2.delivery.result(
+        ToolResult(
+            "c3",
+            "chk-p",
+            "run_tests",
+            "ok",
+            "passed",
+            {"exit_code": 0, "stderr": "Ran 2 tests in 0.01s\n", "diagnostic": {"target": "tests"}},
+        )
+    )
+    inputs.submit(j2, str(uuid4()), "follow_up", "should schedule after rerun pass")
+    j2.finish_run({"run_status": "completed"}, "run.completed")
+    with j2.execution_scope() as conn:
+        item2 = inputs.listing(conn, j2.run_id, owner=True)[0]
+        assert item2["state"] == "scheduled"
+        assert item2["next_run_id"] is not None
+    del workspace

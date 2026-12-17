@@ -110,15 +110,25 @@ export type LiveDiffFile = {
   diff: string
   truncated?: boolean
 }
+export type LiveVerificationState =
+  | 'not_run'
+  | 'partial'
+  | 'passed'
+  | 'failed'
+  | 'timed_out'
+  | 'cancelled'
+  | 'stale'
+  | 'unconfirmed'
 export type LiveDiff = {
   revision: number
   base?: string | null
   edits: number
-  verification_state: 'not_run' | 'passed' | 'failed' | 'stale'
+  verification_state: LiveVerificationState
   total_files: number
   total_additions: number
   total_deletions: number
   truncated?: boolean
+  stats_partial?: boolean
   files: LiveDiffFile[]
 }
 export type RunEvent = {
@@ -136,7 +146,8 @@ export type RunEvent = {
     completed?: number; in_progress?: number; total?: number
     base?: string | null; edits?: number
     verification_state?: LiveDiff['verification_state']
-    total_files?: number; total_additions?: number; total_deletions?: number; truncated?: boolean
+    total_files?: number; total_additions?: number; total_deletions?: number
+    truncated?: boolean; stats_partial?: boolean
     strategy?: string; before_tokens_estimated?: number; after_tokens_estimated?: number; input_budget?: number
     exit_code?: number; status_code?: number
     request_index?: number

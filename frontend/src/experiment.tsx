@@ -392,7 +392,7 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
       <p className="muted">
         {criticPolicies.length > 0 && `回传策略 ${criticPolicies.map(p => criticPolicyLabels[p] ?? p).join(' / ')} · `}
         {summary.critic_handoff_trials != null && `触发回传 ${summary.critic_handoff_trials} 题 · `}
-        阻断 {summary.critic_blocking_findings ?? 0} 条 · 告警 {summary.critic_warning_findings ?? 0} 条
+        阻断 {summary.critic_blocking_findings != null ? `${summary.critic_blocking_findings} 条` : '未采集'} · 告警 {summary.critic_warning_findings != null ? `${summary.critic_warning_findings} 条` : '未采集'}
         {summary.critic_verified_warning_findings != null && `（已验证 ${summary.critic_verified_warning_findings} 条）`}
       </p>
       {(summary.critic_total_wall_seconds != null || summary.post_critic_parent_wall_seconds != null || summary.critic_total_estimated_cost_usd != null) &&
@@ -428,12 +428,12 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
           {hasCritic && <td>
             <div>{criticSummaryLine(row)}</div>
             {(row.critic_blocking_findings != null || row.critic_warning_findings != null) && <div className="muted">
-              B:{row.critic_blocking_findings ?? 0} / W:{row.critic_warning_findings ?? 0}
+              B:{row.critic_blocking_findings ?? '—'} / W:{row.critic_warning_findings ?? '—'}
               {row.critic_verified_warning_findings != null && `(验${row.critic_verified_warning_findings})`}
               {row.critic_handoff_policy && ` · ${criticPolicyLabels[row.critic_handoff_policy] ?? row.critic_handoff_policy}`}
             </div>}
             {(row.post_critic_parent_model_calls != null && row.post_critic_parent_model_calls > 0) && <div className="muted">
-              复核 {row.post_critic_parent_model_calls} 模型 / {row.post_critic_parent_tool_calls ?? 0} 工具
+              复核 {row.post_critic_parent_model_calls} 模型 / {row.post_critic_parent_tool_calls != null ? `${row.post_critic_parent_tool_calls} 工具` : '工具未采集'}
               {row.post_critic_parent_wall_seconds != null && ` · ${formatTerminalDuration(row.post_critic_parent_wall_seconds * 1000)}`}
             </div>}
             {(row.critic_wall_seconds != null || row.critic_estimated_cost_usd != null) && <div className="muted">

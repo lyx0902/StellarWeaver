@@ -22,7 +22,14 @@ const legacyProof: Record<string, string> = {
   cancelled: 'check_cancelled', timed_out: 'check_timed_out',
 }
 const liveVerifyLabels: Record<LiveDiff['verification_state'], string> = {
-  not_run: '尚未验证', passed: '最近检查通过', failed: '存在未通过检查', stale: '改动后验证已过期',
+  not_run: '尚未验证',
+  partial: '部分检查通过',
+  passed: '必需验证已通过',
+  failed: '存在未通过检查',
+  timed_out: '验证超时',
+  cancelled: '验证已取消',
+  stale: '改动后验证已过期',
+  unconfirmed: '验证待确认',
 }
 const fileStatusLabels: Record<'added' | 'modified' | 'deleted', string> = {
   added: '新增', modified: '修改', deleted: '删除',
@@ -248,7 +255,9 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
               {liveVerifyLabels[liveDiff.verification_state]}
             </span>
           </div>
-          <span className="diff-stats muted">+{liveDiff.total_additions} / -{liveDiff.total_deletions}</span>
+          <span className="diff-stats muted">
+            +{liveDiff.total_additions} / -{liveDiff.total_deletions}{liveDiff.stats_partial ? '（部分统计）' : ''}
+          </span>
         </div>
         <p className="muted">
           {liveDiff.base && <>相对基线 <code>{liveDiff.base.slice(0, 12)}</code> · </>}
@@ -273,7 +282,9 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
             </span>
           </div>
         </div>
-        <p className="muted">当前已累计修改 {liveDiff.total_files} 个文件（+{liveDiff.total_additions} / -{liveDiff.total_deletions}），任务完成后将生成正式交付验证报告。</p>
+        <p className="muted">
+          当前已累计修改 {liveDiff.total_files} 个文件（+{liveDiff.total_additions} / -{liveDiff.total_deletions}{liveDiff.stats_partial ? '，部分统计' : ''}），任务完成后将生成正式交付验证报告。
+        </p>
       </section> : !delivery ? <p className="muted">本轮尚无交付报告。</p> : <section aria-label="交付报告">
         <div className="report-head">
           <div><h2>{active === 'changes' ? '交付改动' : '验证结果'}</h2>

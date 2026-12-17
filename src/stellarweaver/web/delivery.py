@@ -8,12 +8,13 @@ import json
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from stellarweaver.domain import JSONDict, ToolResult
 from stellarweaver.tools.workspace import ToolError, Workspace
-from stellarweaver.web.isolation import git, snapshot_hashes
+from stellarweaver.web.isolation import git_bounded, snapshot_hashes
 
 MAX_ENTRIES = 6000
 MAX_BYTES = 32 * 1024 * 1024
@@ -22,9 +23,57 @@ MAX_OUTPUT = 6000
 MAX_LIVE_FILES = 40
 MAX_LIVE_TOTAL_BYTES = 128 * 1024
 MAX_LIVE_FILE_BYTES = 24 * 1024
+MAX_LIVE_GIT_BYTES = 512 * 1024
+MAX_LIVE_BUDGET_SECONDS = 1.5
 _DIFF_OPTIONS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
 _CHECK_TOOLS = {"run_command", "run_tests", "check_syntax", "run_linter"}
 _FILE_FIELDS = ("path", "action", "before_sha256", "after_sha256")
+
+
+def clip_utf8_bytes(text: str, max_bytes: int) -> tuple[str, bool]:
+    """Truncate text so its UTF-8 encoding strictly fits within max_bytes without splitting codepoints."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text, False
+    suffix = b"\n[truncated]"
+    if max_bytes <= len(suffix):
+        head = encoded[: max(0, max_bytes)]
+        return head.decode("utf-8", errors="ignore"), True
+    head = encoded[: max_bytes - len(suffix)]
+    return head.decode("utf-8", errors="ignore") + "\n[truncated]", True
+
+
+def _c_quote_git_path(prefix: str, rel: str) -> str:
+    escaped = (
+        f"{prefix}{rel}"
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\t", "\\t")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+    return f'"{escaped}"'
+
+
+def _split_batch_diff(patch_text: str, paths: list[str]) -> dict[str, str]:
+    """Split a batched `git diff` output by matching exact `diff --git` headers for known paths."""
+    if not patch_text or not paths:
+        return {}
+    header_map: dict[str, str] = {}
+    for rel in paths:
+        header_map[f"diff --git a/{rel} b/{rel}"] = rel
+        header_map[f"diff --git {_c_quote_git_path('a/', rel)} {_c_quote_git_path('b/', rel)}"] = rel
+    sections: dict[str, list[str]] = {}
+    current_rel: str | None = None
+    for line in patch_text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        matched = header_map.get(stripped)
+        if matched is not None:
+            current_rel = matched
+            sections[current_rel] = [line]
+        elif current_rel is not None:
+            sections[current_rel].append(line)
+    return {rel: "".join(lines) for rel, lines in sections.items()}
 
 
 def _count_diff_lines(patch: str) -> tuple[int, int]:
@@ -132,6 +181,7 @@ class Delivery:
     checks: list[JSONDict] = field(default_factory=list)
     edits: int = 0
     live_revision: int = 0
+    _last_live_fingerprint: str | None = field(default=None, repr=False)
     isolated: bool = False
     required_commands: tuple[tuple[str, ...], ...] = ()
 
@@ -207,131 +257,24 @@ class Delivery:
                 }
             )
 
-    def _live_verification_state(self) -> str:
-        if not self.checks:
-            return "not_run"
-        current = [check for check in self.checks if check.get("edit_generation") == self.edits]
-        if not current:
-            return "stale"
-        for check in reversed(current):
-            if (
-                check.get("code") == "COMMAND_TIMEOUT"
-                or check.get("status") in {"error", "cancelled", "unknown"}
-                or (check.get("exit_code") not in {None, 0})
-            ):
-                return "failed"
-        if any(check.get("status") == "ok" and check.get("exit_code") in {None, 0} for check in current):
-            return "passed"
-        return "not_run"
-
-    def live_diff(self) -> JSONDict:
-        """Build a bounded, strictly read-only live diff snapshot without mutating Git index."""
-        self.live_revision += 1
-        base: str | None = None
-        raw_entries: list[tuple[str, str, str, int, int]] = []
-        truncated = False
-        if self.isolated:
-            try:
-                workspace = Workspace(self.workspace)
-                base = git(self.workspace, "rev-parse", "HEAD").decode().strip()
-                status_raw = git(
-                    self.workspace, "diff", *_DIFF_OPTIONS, "--name-status", "-z", "HEAD", "--"
-                )
-                tokens = [tok.decode("utf-8", errors="replace") for tok in status_raw.split(b"\0")[:-1]]
-                idx = 0
-                while idx + 1 < len(tokens):
-                    code = tokens[idx]
-                    rel = tokens[idx + 1]
-                    idx += 2
-                    kind = "deleted" if code.startswith("D") else "added" if code.startswith("A") else "modified"
-                    try:
-                        workspace.resolve(rel, must_exist=False)
-                    except ToolError:
-                        continue
-                    patch_bytes = git(self.workspace, "diff", *_DIFF_OPTIONS, "HEAD", "--", rel)
-                    patch_text = patch_bytes.decode("utf-8", errors="replace")
-                    added, removed = _count_diff_lines(patch_text)
-                    raw_entries.append((rel, kind, patch_text, added, removed))
-                untracked_raw = git(self.workspace, "ls-files", "--others", "--exclude-standard", "-z")
-                for raw_path in untracked_raw.split(b"\0")[:-1]:
-                    rel = raw_path.decode("utf-8", errors="replace")
-                    try:
-                        workspace.resolve(rel)
-                    except ToolError:
-                        continue
-                    patch_text, added = _untracked_diff(self.workspace, rel)
-                    raw_entries.append((rel, "added", patch_text, added, 0))
-            except (ToolError, OSError):
-                raw_entries = []
-        else:
-            by_path: dict[str, tuple[str, str, int, int]] = {}
-            for entry in self.patches:
-                rel = str(entry.get("path") or "")
-                if not rel:
-                    continue
-                patch_text = str(entry.get("diff") or "")
-                added, removed = _count_diff_lines(patch_text)
-                kind = "added" if entry.get("before_sha256") is None else "modified"
-                by_path[rel] = (kind, patch_text, added, removed)
-            for rel, (kind, patch_text, added, removed) in by_path.items():
-                raw_entries.append((rel, kind, patch_text, added, removed))
-
-        total_files = len(raw_entries)
-        total_additions = sum(item[3] for item in raw_entries)
-        total_deletions = sum(item[4] for item in raw_entries)
-        if total_files > MAX_LIVE_FILES:
-            truncated = True
-        files_out: list[JSONDict] = []
-        used_bytes = 0
-        for rel, kind, patch_text, added, removed in raw_entries[:MAX_LIVE_FILES]:
-            clipped = patch_text
-            file_truncated = False
-            if len(clipped.encode("utf-8")) > MAX_LIVE_FILE_BYTES:
-                clipped = clip(clipped, MAX_LIVE_FILE_BYTES)
-                file_truncated = True
-                truncated = True
-            encoded_len = len(clipped.encode("utf-8"))
-            if used_bytes + encoded_len > MAX_LIVE_TOTAL_BYTES:
-                remaining = max(0, MAX_LIVE_TOTAL_BYTES - used_bytes)
-                clipped = clip(clipped, remaining) if remaining > 256 else "[diff omitted due to size limit]"
-                file_truncated = True
-                truncated = True
-            used_bytes += len(clipped.encode("utf-8"))
-            files_out.append(
-                {
-                    "path": rel,
-                    "status": kind,
-                    "additions": added,
-                    "deletions": removed,
-                    "diff": clipped,
-                    "truncated": file_truncated,
-                }
+    @staticmethod
+    def _check_identity(check: JSONDict) -> tuple[object, ...]:
+        if not check.get("supplemental"):
+            return ("cmd", tuple(check.get("argv") or ()))
+        diag = check.get("diagnostic")
+        if isinstance(diag, dict):
+            return (
+                "sup",
+                check.get("tool"),
+                diag.get("target"),
+                diag.get("selector"),
+                diag.get("keyword"),
             )
-        return {
-            "revision": self.live_revision,
-            "base": base,
-            "edits": self.edits,
-            "verification_state": self._live_verification_state(),
-            "total_files": total_files,
-            "total_additions": total_additions,
-            "total_deletions": total_deletions,
-            "truncated": truncated,
-            "files": files_out,
-        }
+        return ("sup", check.get("tool"), tuple(check.get("argv") or ()))
 
-    def report(self, run_id: str, outcome: JSONDict) -> JSONDict:
-        current = self.snapshot()
-        comparable = current is not None and self.baseline is not None
-        paths = (
-            sorted(
-                path
-                for path in self.baseline.keys() | current.keys()
-                if self.baseline.get(path) != current.get(path)
-            )
-            if self.baseline is not None and current is not None
-            else []
-        )
-        final_sha = manifest_sha(current)
+    def _classify_checks(
+        self, final_sha: str | None, *, require_final_sha: bool
+    ) -> list[JSONDict]:
         checks: list[JSONDict] = []
         for check in self.checks:
             if check["status"] == "cancelled":
@@ -352,12 +295,16 @@ class Delivery:
                 state = "passed"
             effective = state
             if state in {"passed", "failed"}:
-                if None in (final_sha, check["input_sha256"], check["output_sha256"]):
+                if require_final_sha and None in (
+                    final_sha,
+                    check["input_sha256"],
+                    check["output_sha256"],
+                ):
                     effective = "unconfirmed"
                 elif (
-                    check["input_sha256"] != final_sha
+                    check["edit_generation"] != self.edits
+                    or (require_final_sha and check["input_sha256"] != final_sha)
                     or not check["unchanged_during_check"]
-                    or check["edit_generation"] != self.edits
                 ):
                     effective = "stale"
             checks.append({**check, "state": effective, "observed": state})
@@ -375,32 +322,51 @@ class Delivery:
                     "stderr": "",
                 }
             )
+        return checks
+
+    def _summarize_verification(
+        self,
+        checks: list[JSONDict],
+        *,
+        run_status: str | None = None,
+    ) -> tuple[str, str, int, int, JSONDict]:
+        """Compute formal verification state, live state, coverage counts, and continuation safety."""
         required_count = len(self.required_commands)
         covered_count = 0
         reason = ""
         if self.isolated:
-            latest = {
+            latest_formal = {
                 tuple(check["argv"] or ()): check["state"]
                 for check in checks
                 if not check["supplemental"]
             }
-            covered_count = sum(latest.get(argv) == "passed" for argv in self.required_commands)
+            covered_count = sum(
+                latest_formal.get(argv) == "passed" for argv in self.required_commands
+            )
             verification = next(
                 (
                     state
                     for state in ("failed", "timed_out", "cancelled", "unconfirmed", "stale")
-                    if state in latest.values()
+                    if state in latest_formal.values()
                 ),
-                "passed" if latest else "unconfirmed" if checks else "not_run",
+                "passed" if latest_formal else "unconfirmed" if checks else "not_run",
             )
-            if not latest and checks:
+            if not latest_formal and checks:
                 reason = "supplemental_only"
-            if verification == "passed" and not latest.keys() >= set(self.required_commands):
+            if verification == "passed" and not latest_formal.keys() >= set(self.required_commands):
                 verification = "unconfirmed"
                 reason = "required_checks_missing"
         else:
-            verification = checks[-1]["state"] if checks else "not_run"
-        if outcome["run_status"] != "completed" and verification == "passed":
+            latest_all_by_id = {self._check_identity(check): check["state"] for check in checks}
+            verification = next(
+                (
+                    state
+                    for state in ("failed", "timed_out", "cancelled", "unconfirmed", "stale")
+                    if state in latest_all_by_id.values()
+                ),
+                "passed" if latest_all_by_id else "not_run",
+            )
+        if run_status is not None and run_status != "completed" and verification == "passed":
             verification = "stale"
             reason = "run_not_completed"
         if not reason:
@@ -413,12 +379,345 @@ class Delivery:
                 "cancelled": "check_cancelled",
                 "timed_out": "check_timed_out",
             }.get(verification, "check_evidence_incomplete")
+
+        # Live & continuation safety: group ALL checks (formal + supplemental) by command identity,
+        # taking the latest run per command so a rerun that passes clears an earlier failure.
+        current_checks = [check for check in checks if check.get("edit_generation") == self.edits]
+        latest_current: dict[tuple[object, ...], str] = {}
+        for check in current_checks:
+            latest_current[self._check_identity(check)] = str(check["state"])
+        latest_any: dict[tuple[object, ...], str] = {}
+        for check in checks:
+            latest_any[self._check_identity(check)] = str(check["state"])
+
+        if not checks:
+            live_state = "not_run"
+        elif not current_checks:
+            live_state = "stale"
+        else:
+            vals = set(latest_current.values())
+            if "failed" in vals:
+                live_state = "failed"
+            elif "timed_out" in vals:
+                live_state = "timed_out"
+            elif "cancelled" in vals:
+                live_state = "cancelled"
+            elif self.isolated:
+                latest_formal_curr = {
+                    tuple(check["argv"] or ()): str(check["state"])
+                    for check in current_checks
+                    if not check["supplemental"]
+                }
+                if (
+                    self.required_commands
+                    and all(latest_formal_curr.get(argv) == "passed" for argv in self.required_commands)
+                ):
+                    live_state = "passed"
+                elif any(state == "passed" for state in vals) or any(
+                    check.get("status") == "ok" and check.get("exit_code") in {None, 0}
+                    for check in current_checks
+                ):
+                    live_state = "partial"
+                else:
+                    live_state = "unconfirmed"
+            elif "passed" in vals:
+                live_state = "passed"
+            elif any(
+                check.get("status") == "ok" and check.get("exit_code") in {None, 0}
+                for check in current_checks
+            ):
+                live_state = "partial"
+            else:
+                live_state = "unconfirmed"
+
+        has_unresolved_failure = any(
+            state in {"failed", "timed_out", "cancelled"} for state in latest_any.values()
+        )
+        has_unconfirmed_operation = bool(self.test_inputs) or any(
+            check.get("status") == "unknown" for check in checks
+        )
+        summary: JSONDict = {
+            "state": verification,
+            "live_state": live_state,
+            "has_unresolved_failure": has_unresolved_failure,
+            "has_unconfirmed_operation": has_unconfirmed_operation,
+            "safe_to_continue": not has_unresolved_failure and not has_unconfirmed_operation,
+        }
+        return verification, reason, required_count, covered_count, summary
+
+    def _live_verification_state(self) -> str:
+        checks = self._classify_checks(None, require_final_sha=False)
+        _, _, _, _, summary = self._summarize_verification(checks)
+        return str(summary["live_state"])
+
+    def live_diff(self, *, budget_seconds: float = MAX_LIVE_BUDGET_SECONDS) -> JSONDict:
+        """Build a bounded, strictly read-only live diff snapshot without mutating Git index."""
+        payload = self._build_live_diff_payload(budget_seconds=budget_seconds)
+        self.live_revision += 1
+        return {"revision": self.live_revision, **payload}
+
+    def live_diff_if_changed(
+        self, *, budget_seconds: float = MAX_LIVE_BUDGET_SECONDS
+    ) -> JSONDict | None:
+        """Return a new live diff snapshot only if its content or verification state changed."""
+        payload = self._build_live_diff_payload(budget_seconds=budget_seconds)
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if digest == self._last_live_fingerprint:
+            return None
+        self._last_live_fingerprint = digest
+        self.live_revision += 1
+        return {"revision": self.live_revision, **payload}
+
+    def _build_live_diff_payload(self, *, budget_seconds: float) -> JSONDict:
+        deadline = time.monotonic() + max(0.1, float(budget_seconds))
+        base: str | None = None
+        raw_entries: list[tuple[str, str, str, int, int]] = []
+        truncated = False
+        stats_partial = False
+        total_files = 0
+
+        if self.isolated:
+            try:
+                workspace = Workspace(self.workspace)
+                rem = deadline - time.monotonic()
+                if rem > 0.05:
+                    base_raw, base_trunc = git_bounded(
+                        self.workspace, "rev-parse", "HEAD", timeout=rem, max_bytes=4096
+                    )
+                    if not base_trunc:
+                        base = base_raw.decode("utf-8", errors="replace").strip() or None
+                rem = deadline - time.monotonic()
+                tracked_candidates: list[tuple[str, str]] = []
+                if rem > 0.05:
+                    status_raw, status_trunc = git_bounded(
+                        self.workspace,
+                        "diff",
+                        *_DIFF_OPTIONS,
+                        "--name-status",
+                        "-z",
+                        "HEAD",
+                        "--",
+                        timeout=rem,
+                        max_bytes=MAX_LIVE_GIT_BYTES,
+                    )
+                    if status_trunc:
+                        truncated = True
+                        stats_partial = True
+                    tokens = [
+                        tok.decode("utf-8", errors="replace")
+                        for tok in status_raw.split(b"\0")[:-1]
+                    ]
+                    idx = 0
+                    while idx + 1 < len(tokens):
+                        code = tokens[idx]
+                        rel = tokens[idx + 1]
+                        idx += 2
+                        kind = (
+                            "deleted"
+                            if code.startswith("D")
+                            else "added"
+                            if code.startswith("A")
+                            else "modified"
+                        )
+                        try:
+                            workspace.resolve(rel, must_exist=False)
+                        except ToolError:
+                            continue
+                        tracked_candidates.append((rel, kind))
+                else:
+                    truncated = True
+                    stats_partial = True
+
+                rem = deadline - time.monotonic()
+                untracked_candidates: list[str] = []
+                if rem > 0.05:
+                    untracked_raw, untracked_trunc = git_bounded(
+                        self.workspace,
+                        "ls-files",
+                        "--others",
+                        "--exclude-standard",
+                        "-z",
+                        timeout=rem,
+                        max_bytes=MAX_LIVE_GIT_BYTES,
+                    )
+                    if untracked_trunc:
+                        truncated = True
+                        stats_partial = True
+                    for raw_path in untracked_raw.split(b"\0")[:-1]:
+                        rel = raw_path.decode("utf-8", errors="replace")
+                        try:
+                            workspace.resolve(rel)
+                        except ToolError:
+                            continue
+                        untracked_candidates.append(rel)
+                else:
+                    truncated = True
+                    stats_partial = True
+
+                total_files = len(tracked_candidates) + len(untracked_candidates)
+                if total_files > MAX_LIVE_FILES:
+                    truncated = True
+                    stats_partial = True
+
+                selected_tracked = tracked_candidates[:MAX_LIVE_FILES]
+                remaining_slots = max(0, MAX_LIVE_FILES - len(selected_tracked))
+                selected_untracked = untracked_candidates[:remaining_slots]
+
+                if selected_tracked:
+                    rem = deadline - time.monotonic()
+                    if rem > 0.05:
+                        tracked_paths = [rel for rel, _ in selected_tracked]
+                        batch_raw, batch_trunc = git_bounded(
+                            self.workspace,
+                            "-c",
+                            "core.quotepath=false",
+                            "diff",
+                            *_DIFF_OPTIONS,
+                            "HEAD",
+                            "--",
+                            *tracked_paths,
+                            timeout=rem,
+                            max_bytes=MAX_LIVE_GIT_BYTES,
+                        )
+                        if batch_trunc:
+                            truncated = True
+                            stats_partial = True
+                        split_map = _split_batch_diff(
+                            batch_raw.decode("utf-8", errors="replace"), tracked_paths
+                        )
+                        for rel, kind in selected_tracked:
+                            patch_text = split_map.get(rel)
+                            if patch_text is None and not batch_trunc:
+                                rem_single = deadline - time.monotonic()
+                                if rem_single > 0.05:
+                                    single_raw, single_trunc = git_bounded(
+                                        self.workspace,
+                                        "-c",
+                                        "core.quotepath=false",
+                                        "diff",
+                                        *_DIFF_OPTIONS,
+                                        "HEAD",
+                                        "--",
+                                        rel,
+                                        timeout=rem_single,
+                                        max_bytes=MAX_LIVE_FILE_BYTES + 4096,
+                                    )
+                                    if single_trunc:
+                                        truncated = True
+                                        stats_partial = True
+                                    patch_text = single_raw.decode("utf-8", errors="replace")
+                                else:
+                                    truncated = True
+                                    stats_partial = True
+                                    patch_text = "[diff omitted due to time budget]"
+                            elif patch_text is None:
+                                patch_text = "[diff omitted due to size limit]"
+                            added, removed = _count_diff_lines(patch_text)
+                            raw_entries.append((rel, kind, patch_text, added, removed))
+                    else:
+                        truncated = True
+                        stats_partial = True
+
+                for rel in selected_untracked:
+                    if time.monotonic() >= deadline:
+                        truncated = True
+                        stats_partial = True
+                        break
+                    patch_text, added = _untracked_diff(self.workspace, rel)
+                    raw_entries.append((rel, "added", patch_text, added, 0))
+            except (ToolError, OSError):
+                raw_entries = []
+                total_files = 0
+                truncated = True
+                stats_partial = True
+        else:
+            by_path: dict[str, tuple[str, str, int, int]] = {}
+            for entry in self.patches:
+                rel = str(entry.get("path") or "")
+                if not rel:
+                    continue
+                patch_text = str(entry.get("diff") or "")
+                added, removed = _count_diff_lines(patch_text)
+                kind = "added" if entry.get("before_sha256") is None else "modified"
+                by_path[rel] = (kind, patch_text, added, removed)
+            total_files = len(by_path)
+            if total_files > MAX_LIVE_FILES:
+                truncated = True
+                stats_partial = True
+            for rel, (kind, patch_text, added, removed) in list(by_path.items())[:MAX_LIVE_FILES]:
+                raw_entries.append((rel, kind, patch_text, added, removed))
+
+        total_additions = sum(item[3] for item in raw_entries)
+        total_deletions = sum(item[4] for item in raw_entries)
+        files_out: list[JSONDict] = []
+        used_bytes = 0
+        for rel, kind, patch_text, added, removed in raw_entries[:MAX_LIVE_FILES]:
+            clipped, file_truncated = clip_utf8_bytes(patch_text, MAX_LIVE_FILE_BYTES)
+            if file_truncated:
+                truncated = True
+            encoded_len = len(clipped.encode("utf-8"))
+            if used_bytes + encoded_len > MAX_LIVE_TOTAL_BYTES:
+                remaining = max(0, MAX_LIVE_TOTAL_BYTES - used_bytes)
+                if remaining > 256:
+                    clipped, _ = clip_utf8_bytes(clipped, remaining)
+                else:
+                    omitted = "[diff omitted due to size limit]"
+                    clipped, _ = (
+                        (omitted, True)
+                        if len(omitted.encode("utf-8")) <= remaining
+                        else ("", True)
+                    )
+                file_truncated = True
+                truncated = True
+            used_bytes += len(clipped.encode("utf-8"))
+            files_out.append(
+                {
+                    "path": rel,
+                    "status": kind,
+                    "additions": added,
+                    "deletions": removed,
+                    "diff": clipped,
+                    "truncated": file_truncated,
+                }
+            )
+        return {
+            "base": base,
+            "edits": self.edits,
+            "verification_state": self._live_verification_state(),
+            "total_files": total_files,
+            "total_additions": total_additions,
+            "total_deletions": total_deletions,
+            "truncated": truncated,
+            "stats_partial": stats_partial,
+            "files": files_out,
+        }
+
+    def report(self, run_id: str, outcome: JSONDict) -> JSONDict:
+        current = self.snapshot()
+        comparable = current is not None and self.baseline is not None
+        paths = (
+            sorted(
+                path
+                for path in self.baseline.keys() | current.keys()
+                if self.baseline.get(path) != current.get(path)
+            )
+            if self.baseline is not None and current is not None
+            else []
+        )
+        final_sha = manifest_sha(current)
+        checks = self._classify_checks(final_sha, require_final_sha=True)
+        verification, reason, required_count, covered_count, verification_summary = (
+            self._summarize_verification(checks, run_status=str(outcome["run_status"]))
+        )
         return {
             "schema_version": 1,
             "run_id": run_id,
             "run_status": outcome["run_status"],
             "task_assessment": "unknown",
             "verification": verification,
+            "verification_summary": verification_summary,
             "scope": (
                 "tracked and non-ignored untracked Git worktree files; excludes Git metadata and protected paths"
                 if self.isolated
