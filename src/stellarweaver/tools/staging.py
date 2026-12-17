@@ -9,6 +9,7 @@ from pydantic import Field
 
 from stellarweaver.domain import JSONDict
 from stellarweaver.tools.files import Arguments, syntax_diagnostic, syntax_hint, write_durable
+from stellarweaver.tools.lsp_diagnostics import lsp_hint
 from stellarweaver.tools.patch_write import (
     NEW_MODE,
     PATCH_LIMIT,
@@ -273,20 +274,35 @@ async def prepare_apply_patch(args: StagePatchArgs, ctx: ToolContext) -> Prepare
         write_durable(artifact, raw)
         write_files(ctx.workspace, writes, conflict="PATCH_BASE_CHANGED")
         diagnostics = []
+        lsp_items: list[JSONDict] = []
         for change in writes:
             if change.after.content is not None:
+                target_path = ctx.workspace.root / change.path
                 diagnostic = syntax_diagnostic(
-                    ctx, ctx.workspace.root / change.path, change.path, change.after.content
+                    ctx, target_path, change.path, change.after.content
                 ).get("syntax_diagnostic")
                 if diagnostic is not None:
                     diagnostics.append(diagnostic)
+                elif ctx.lsp_diagnostics is not None:
+                    lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                        target_path,
+                        change.path,
+                        before_bytes=change.before.content,
+                        after_bytes=change.after.content,
+                        after_sha256=sha256_bytes(change.after.content),
+                    )
+                    if isinstance(lsp.get("lsp_diagnostics"), list):
+                        lsp_items.extend(lsp["lsp_diagnostics"])
         data = {**metadata, "diff": patch, "workspace_applied": True}
         if diagnostics:
             data["syntax_diagnostics"] = diagnostics
+        if lsp_items:
+            data["lsp_diagnostics"] = lsp_items
         return {
             "data": data,
             "content": f"Applied {len(files)} file(s).\n{patch}"
-            + "".join(syntax_hint(diagnostic) for diagnostic in diagnostics),
+            + "".join(syntax_hint(diagnostic) for diagnostic in diagnostics)
+            + "".join(lsp_hint(item) for item in lsp_items),
             "artifact_ids": (*backups, str(artifact)),
         }
 

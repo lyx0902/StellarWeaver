@@ -372,6 +372,12 @@ def public_event(event: JSONDict) -> JSONDict:
         visible = {
             "content": f"{len(payload['files'])} 个已复核文件 · {len(payload['observations'])} 条工具证据",
         }
+    elif kind in {"requirement_gate.evaluated", "requirement_gate.reminded"}:
+        visible = {
+            k: payload[k]
+            for k in ("passed", "requirement_count", "gap_count", "gap_codes")
+            if k in payload
+        }
     elif kind in {
         "approval.requested",
         "approval.decided",

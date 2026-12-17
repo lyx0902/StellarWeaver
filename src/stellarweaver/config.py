@@ -127,6 +127,9 @@ class HarnessConfig(StrictConfig):
     pipeline_metrics: bool = False
     multi_edit_tools: bool = False
     post_edit_syntax_hook: bool = False
+    post_edit_lsp_diagnostics: bool = False
+    post_edit_lsp_timeout_seconds: float = Field(default=4.0, ge=0.5, le=30.0)
+    post_edit_lsp_max_diagnostics: int = Field(default=10, ge=1, le=50)
     smart_tool_truncation: bool = False
     navigation_prefilter: bool = False
     multi_file_apply: bool = False
@@ -144,6 +147,7 @@ class HarnessConfig(StrictConfig):
     protect_fresh_tool_output: bool = False
     include_linter: bool = True
     soft_test_failure_reminder: bool = False
+    requirement_completion_gate: bool = False
     completion_evidence_reminder: bool = False
     completion_evidence_reminder_version: CompletionEvidenceReminderVersion = "v1"
     fresh_context_critic: bool = False

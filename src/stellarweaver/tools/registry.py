@@ -25,6 +25,7 @@ from stellarweaver.policy.hooks import Decision, HookEvent, HookManager, Stage
 from stellarweaver.policy.risk import HARD_PATH_ERRORS, POLICY_VERSION, assess, fingerprint
 from stellarweaver.session.locking import SessionBusy, workspace_write_lock
 from stellarweaver.tools.commands import CommandRunner
+from stellarweaver.tools.lsp_diagnostics import LspDiagnosticManager
 from stellarweaver.tools.workspace import ToolError, Workspace
 
 
@@ -38,6 +39,7 @@ class ToolContext:
     sandbox_commands: tuple[tuple[str, ...], ...] | None = None
     post_edit_syntax_hook: bool = False
     parallel_read: bool = False
+    lsp_diagnostics: LspDiagnosticManager | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,15 @@ class ToolRegistry:
         self.command_boundary = command_boundary
         self.sandbox_commands = sandbox_commands
         self.post_edit_syntax_hook = harness.post_edit_syntax_hook if harness else False
+        self.lsp_diagnostics: LspDiagnosticManager | None = (
+            LspDiagnosticManager(
+                self.workspace.root,
+                timeout_seconds=harness.post_edit_lsp_timeout_seconds,
+                max_diagnostics=harness.post_edit_lsp_max_diagnostics,
+            )
+            if (harness is not None and harness.post_edit_lsp_diagnostics)
+            else None
+        )
         self.hooks = hooks or HookManager()
         self.artifacts_dir = artifacts_dir or self.workspace.root / ".stellarweaver" / "artifacts"
         self._tools: dict[str, RegisteredTool] = {}
@@ -360,6 +371,7 @@ class ToolRegistry:
                 self.sandbox_commands,
                 self.post_edit_syntax_hook,
                 read is not None,
+                self.lsp_diagnostics,
             )
             prepared = await tool.prepare(args, context)
             policy, hooks = self.policy, self.hooks
@@ -535,3 +547,7 @@ class ToolRegistry:
             },
         )
         return result
+
+    async def aclose(self) -> None:
+        if self.lsp_diagnostics is not None:
+            await self.lsp_diagnostics.aclose()

@@ -106,6 +106,7 @@ def web_harness_config(*, repair: bool, development_tools: bool) -> HarnessConfi
         pipeline_metrics=os.getenv("SW_WEB_PIPELINE_METRICS") == "1",
         multi_edit_tools=os.getenv("SW_WEB_MULTI_EDIT_TOOLS") == "1",
         post_edit_syntax_hook=os.getenv("SW_WEB_POST_EDIT_SYNTAX_HOOK") == "1",
+        post_edit_lsp_diagnostics=bool(repair and os.getenv("SW_WEB_POST_EDIT_LSP_DIAGNOSTICS") == "1"),
         smart_tool_truncation=os.getenv("SW_WEB_SMART_TOOL_TRUNCATION") == "1",
         navigation_prefilter=os.getenv("SW_WEB_NAVIGATION_PREFILTER") == "1",
         multi_file_apply=bool(repair and os.getenv("SW_WEB_MULTI_FILE_APPLY") == "1"),
@@ -123,6 +124,7 @@ def web_harness_config(*, repair: bool, development_tools: bool) -> HarnessConfi
         protect_fresh_tool_output=os.getenv("SW_WEB_PROTECT_FRESH_TOOL_OUTPUT") == "1",
         include_linter=os.getenv("SW_WEB_INCLUDE_LINTER", "1") != "0",
         soft_test_failure_reminder=os.getenv("SW_WEB_SOFT_TEST_FAILURE_REMINDER") == "1",
+        requirement_completion_gate=os.getenv("SW_WEB_REQUIREMENT_COMPLETION_GATE") == "1",
         max_length_continuations=_env_int("SW_WEB_MAX_LENGTH_CONTINUATIONS", 0),
         repeated_failure_soft_threshold=_env_int("SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD", 3),
         repeated_failure_hard_threshold=_env_int("SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD", 3),
@@ -401,6 +403,7 @@ async def run(
             if settings_pending and not journal.connection_interrupted:
                 record_settings()
         finally:
+            await agent.registry.aclose()
             if isinstance(model, OpenAICompatibleChatProvider):
                 await model.aclose()
 

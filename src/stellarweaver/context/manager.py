@@ -182,20 +182,26 @@ def _projected_content(body: JSONDict, limit: int, *, smart: bool) -> str:
     preview = _tool_output(body, limit) if smart else _preview(content, limit)
     data = body.get("data")
     if not isinstance(data, dict) or not (
-        data.get("syntax_diagnostic") or data.get("syntax_diagnostics")
+        data.get("syntax_diagnostic")
+        or data.get("syntax_diagnostics")
+        or data.get("lsp_diagnostics")
     ):
         return preview
-    hints = [line for line in content.splitlines() if line.startswith("[syntax_diagnostic]")]
+    hints = [
+        line
+        for line in content.splitlines()
+        if line.startswith(("[syntax_diagnostic]", "[lsp_diagnostic]"))
+    ]
     if not hints or all(hint in preview for hint in hints):
         return preview
     hint_bytes = ("\n" + "\n".join(hints)).encode()[: limit // 2]
     hint_text = hint_bytes.decode("utf-8", errors="ignore")
-    return (
-        _head_tail(
-            content.rsplit("\n[syntax_diagnostic]", len(hints))[0], limit - len(hint_text.encode())
-        )
-        + hint_text
-    )
+    body_lines = [
+        line
+        for line in content.splitlines()
+        if not line.startswith(("[syntax_diagnostic]", "[lsp_diagnostic]"))
+    ]
+    return _head_tail("\n".join(body_lines), limit - len(hint_text.encode())) + hint_text
 
 
 _OMIT_FIELDS = frozenset({"content", "lines", "stdout", "stderr", "diff", "matches", "paths"})

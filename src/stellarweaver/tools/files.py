@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from stellarweaver.tools.lsp_diagnostics import lsp_hint
 from stellarweaver.tools.workspace import MAX_EDIT_BYTES, ToolError, sha256_bytes
 
 if TYPE_CHECKING:
@@ -323,20 +324,29 @@ async def prepare_create_file(args: CreateFileArgs, ctx: ToolContext) -> Prepare
         except FileExistsError as exc:
             raise ToolError("FILE_EXISTS", "New-file target already exists.") from exc
         fsync_directory(path.parent)
+        after_hash = sha256_bytes(content)
         syntax = syntax_diagnostic(ctx, path, relative, content)
         hint = syntax_hint(syntax["syntax_diagnostic"]) if syntax else ""
+        lsp: dict[str, Any] = {}
+        if not syntax and ctx.lsp_diagnostics is not None:
+            lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                path, relative, before_bytes=None, after_bytes=content, after_sha256=after_hash
+            )
+            if lsp.get("lsp_diagnostics"):
+                hint += "".join(lsp_hint(item) for item in lsp["lsp_diagnostics"])
         return {
             "content": f"Created {relative}\n{diff}{hint}",
             "data": {
                 "path": relative,
-                "sha256": sha256_bytes(content),
+                "sha256": after_hash,
                 "before_sha256": None,
                 "mode": stat.S_IMODE(path.stat().st_mode),
-                "after_sha256": sha256_bytes(content),
+                "after_sha256": after_hash,
                 "diff": diff,
                 "operation_id": ctx.operation_id,
                 "diff_artifact_id": str(artifact),
                 **syntax,
+                **lsp,
             },
             "artifact_ids": (str(artifact),),
         }
@@ -528,6 +538,13 @@ async def prepare_edit_file(
         new_hash = sha256_bytes(new_bytes)
         syntax = syntax_diagnostic(ctx, path, relative, new_bytes)
         hint = syntax_hint(syntax["syntax_diagnostic"]) if syntax else ""
+        lsp: dict[str, Any] = {}
+        if not syntax and ctx.lsp_diagnostics is not None:
+            lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                path, relative, before_bytes=old_bytes, after_bytes=new_bytes, after_sha256=new_hash
+            )
+            if lsp.get("lsp_diagnostics"):
+                hint += "".join(lsp_hint(item) for item in lsp["lsp_diagnostics"])
         return {
             "content": f"Edited {relative}\n{diff}{hint}",
             "data": {
@@ -544,6 +561,7 @@ async def prepare_edit_file(
                 "operation_id": ctx.operation_id,
                 "diff_artifact_id": str(artifact),
                 **syntax,
+                **lsp,
             },
             "artifact_ids": (str(backup), str(artifact)),
         }

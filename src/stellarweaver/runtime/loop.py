@@ -52,6 +52,10 @@ from stellarweaver.policy import DS_SEARCH
 from stellarweaver.providers.base import ModelProvider, ProviderError
 from stellarweaver.runtime.budget import Preflight, empty_preflight, finish_cleanup
 from stellarweaver.runtime.repair import RepairController
+from stellarweaver.runtime.requirement_gate import (
+    evaluate_completion_gate,
+    extract_public_requirements,
+)
 from stellarweaver.runtime.task_evidence import TaskEvidence
 from stellarweaver.session.journal import RunJournal
 from stellarweaver.session.store import SessionBusy, SessionStore
@@ -396,6 +400,7 @@ class Agent:
         self._chunk_index = 0
         self._stream_output_bytes = 0
         self._soft_reminder_sent = False
+        self._requirement_gate_reminded = False
         self._completion_evidence_reminded = False
         self._critic_rounds = 0
         self._critic_handoff_injected = False
@@ -407,6 +412,7 @@ class Agent:
                 self.harness_config.task_evidence
                 or self.harness_config.budget_guidance
                 or self.harness_config.soft_test_failure_reminder
+                or self.harness_config.requirement_completion_gate
             )
             else None
         )
@@ -1504,7 +1510,11 @@ class Agent:
             history = thinking_history(history, stable_evidence=sticky)
         if len(self._task_inputs) > 1:
             goal = "\n\n".join(item.content for item in self._task_inputs)
-        elif self._critic_handoff_injected or self._completion_evidence_reminded:
+        elif (
+            self._critic_handoff_injected
+            or self._completion_evidence_reminded
+            or self._requirement_gate_reminded
+        ):
             goal = next((item.content for item in history if item.role == "user"), "")
         else:
             goal = next((item.content for item in reversed(history) if item.role == "user"), "")
@@ -1636,6 +1646,7 @@ class Agent:
                 protect_initial_user=(
                     self._completion_evidence_reminded
                     or self._critic_handoff_injected
+                    or self._requirement_gate_reminded
                     or preview_message is not None
                 ),
             )
@@ -2131,6 +2142,62 @@ class Agent:
         )
         return True
 
+    async def _maybe_run_requirement_completion_gate(
+        self, schemas: tuple[JSONDict, ...], final_text: str
+    ) -> bool:
+        if (
+            not self.harness_config.requirement_completion_gate
+            or self._requirement_gate_reminded
+            or self._pending_calls
+            or self._time_exhausted()
+            or self._tools_exhausted()
+        ):
+            return False
+        if self._task_inputs:
+            primary_prompt = self._task_inputs[0].content
+            steering_updates = [item.content for item in self._task_inputs[1:]]
+        else:
+            primary_prompt = next((m.content for m in self.messages if m.role == "user"), "")
+            steering_updates = []
+        requirements = extract_public_requirements(primary_prompt, steering_updates)
+        report = evaluate_completion_gate(
+            requirements,
+            self.results,
+            final_text=final_text,
+            evidence=self._task_evidence,
+            workspace=self.registry.workspace,
+        )
+        await self._emit("requirement_gate.evaluated", report.telemetry())
+        if report.passed:
+            return False
+
+        model_limit = self.limits.max_model_calls
+        if self.enforce_run_budget and (
+            (model_limit is not None and self._model_calls >= model_limit)
+            or self._input_tokens >= self.limits.max_input_tokens_total
+            or self._output_limit() <= 0
+        ):
+            return False
+
+        message = Message("user", report.reminder_message())
+        try:
+            request, projection = await self._prepare_context(schemas, preview_message=message)
+            self._checked_request(request, projection.estimated_tokens)
+        except (BudgetExceeded, ContextBudgetExceeded):
+            return False
+
+        self._requirement_gate_reminded = True
+        self.store.append_message(message)
+        self.messages.append(message)
+        await self._emit(
+            "requirement_gate.reminded",
+            {
+                **report.telemetry(),
+                "monotonic_ns": time.monotonic_ns(),
+            },
+        )
+        return True
+
     async def _maybe_remind_completion_evidence(self, schemas: tuple[JSONDict, ...]) -> bool:
         reminder_version, reminder_text = resolve_completion_evidence_reminder(self.harness_config)
         if (
@@ -2374,6 +2441,8 @@ class Agent:
                 return self._completion("failed", "tool_calls stop without calls")
             if self.completion_check is None:
                 if self.steering is not None and self._drain_steering():
+                    continue
+                if await self._maybe_run_requirement_completion_gate(schemas, reply.text):
                     continue
                 if await self._maybe_run_completion_critic(schemas):
                     continue
