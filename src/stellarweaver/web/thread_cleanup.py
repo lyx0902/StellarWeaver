@@ -14,7 +14,7 @@ from sqlalchemy.engine import Engine
 from stellarweaver.web import db
 
 _LOG = logging.getLogger(__name__)
-_RUN_CONTENT = ("approvals", "operations", "checkpoints", "events", "messages", "run_jobs")
+_RUN_CONTENT = ("run_inputs", "approvals", "operations", "checkpoints", "events", "messages", "run_jobs")
 
 
 def _retry_readonly_unlink(remove: Callable[[str], object], name: str, error: BaseException) -> None:

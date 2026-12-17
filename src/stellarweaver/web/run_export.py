@@ -57,6 +57,8 @@ def _event(event: JSONDict) -> JSONDict:
             **_pick(body, "tool_name", "status", "operation_id", "call_id"),
             "data": _tool_data(body),
         }
+    elif event["type"].startswith("input."):
+        payload = _pick(body, "id", "kind", "next_run_id", "reason", "request_index")
     elif event["type"] in {"assistant.completed", "run.started"}:
         payload = _pick(body, "content", "task", "request_index")
     else:
@@ -114,6 +116,8 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
     ]
     messages = records("""
         SELECT position,body->>'role' AS role,
+            (SELECT i.id::text FROM sw.run_inputs i WHERE i.run_id=:id
+                AND i.message_id=sw.messages.id) AS steering_id,
             CASE WHEN body->>'role' IN ('user','assistant') THEN left(body->>'content',32768)
             END AS content, body->>'tool_call_id' AS tool_call_id
         FROM sw.messages WHERE run_id=:id ORDER BY position LIMIT :limit

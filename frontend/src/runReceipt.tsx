@@ -29,6 +29,7 @@ type TokenAmount = {
 type Receipt = {
   settings: Settings
   events_truncated: boolean
+  inputs?: { injected: number; requested: number; scheduled: number; expired: number; paused: number }
   activity: {
     model_requests: number; model_failures: number; retries_scheduled: number
     output_continuations: number; context_compactions: number; context_retries: number; cache_prefix_divergences: number
@@ -105,6 +106,11 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
     {receipt && settings.purpose === 'agent' && <>
       <div className="receipt-counts" aria-label="运行计数">
         <span>{receipt.activity.model_requests} 次请求</span>
+        {receipt.inputs && receipt.inputs.injected > 0 &&
+          <span>本轮补充 {receipt.inputs.injected} 条 · 已发起请求 {receipt.inputs.requested} 条</span>}
+        {!!receipt.inputs?.scheduled && <span>已安排下一轮追问</span>}
+        {!!receipt.inputs?.paused && <span>追问队列已暂停</span>}
+        {!!receipt.inputs?.expired && <span>{receipt.inputs.expired} 条补充未投递</span>}
         <span>{receipt.activity.model_failures} 次失败</span>
         <span>{receipt.activity.retries_scheduled} 次安排重试</span>
         <span>{receipt.activity.output_continuations} 次截断续写</span>

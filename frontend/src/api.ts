@@ -58,7 +58,13 @@ type RecoveryOperation = {
   operation_id: string; tool_name: string; path?: string | null; argv?: string[]
   recovery_classification?: RecoveryClassification
 }
+export type RunInput = {
+  id: string; run_id: string; kind: 'steer' | 'follow_up'; content: string; version: number
+  state: 'pending' | 'injected' | 'requested' | 'scheduled' | 'paused' | 'expired'
+  next_run_id?: string | null; reason?: string | null
+}
 export type Run = {
+  inputs?: RunInput[]; updates?: string[]; inputs_closed?: boolean
   run_id: string; session_id: string; status: string; prompt: string; provider?: string
   thread_title?: string | null
   context_window_tokens?: number | null

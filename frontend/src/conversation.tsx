@@ -37,6 +37,10 @@ export function runLabel(status: string) {
 const eventNames: Record<string, string> = {
   'run.claimed': '领取任务', 'run.started': '开始执行', 'run.completed': '运行结束',
   'thread.title_updated': '更新会话名称',
+  'approval.invalidated': '审批已失效', 'input.accepted': '接收用户消息',
+  'input.injected': '加入本轮补充', 'input.requested': '已随模型请求发送',
+  'input.edited': '编辑待处理消息', 'input.withdrawn': '撤回待处理消息',
+  'input.scheduled': '已安排下一轮', 'input.expired': '消息未投递', 'input.paused': '追问队列已暂停',
   'run.settings': '记录生效配置', 'run.receipt': '生成运行收据', 'cache.prefix_diverged': '缓存前缀变化',
   'model.started': '请求模型', 'model.completed': '收到模型回复',
   'model.failed': '模型请求失败', 'model.retry_scheduled': '等待重试',
@@ -52,6 +56,7 @@ const eventNames: Record<string, string> = {
 }
 
 export function eventLabel(event: RunEvent) {
+  if (event.payload.code === 'SUPERSEDED_BY_USER_INPUT') return (event.payload.tool_name ?? '操作') + ' · 已按补充要求跳过'
   if (event.type === 'exploration.tool') {
     return event.payload.tool_name ? '子 Agent · ' + event.payload.tool_name : '子 Agent 工具'
   }
@@ -237,7 +242,10 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
   run: Run; events?: RunEvent[]; focused: boolean; approval?: React.ReactNode; hasReport: boolean
   onOpen: () => void; onLogs: () => void; onReview: () => void; onChecks: () => void
 }) {
-  const final = events?.filter(event =>
+  const updates = run.inputs?.filter(i => i.kind === 'steer' && ['injected', 'requested'].includes(i.state)) ?? []
+  const boundaries = events?.filter(event => event.type === 'input.injected') ?? []
+  const lastUpdate = boundaries.at(-1)?.seq ?? 0
+  const final = events?.filter(event => event.seq > lastUpdate &&
     event.type === 'assistant.completed' && !event.payload.has_tools && Boolean(event.payload.content)).at(-1)
   const explorationResults = new Set(events?.filter(event =>
     event.type === 'tool.completed' && event.payload.tool_name === 'delegate_exploration'
@@ -246,7 +254,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
     if (event.type === 'assistant.completed') return event !== final && Boolean(event.payload.content)
     if (event.type === 'exploration.completed') return !explorationResults.has(event.payload.exploration_id)
     return ['tool.completed', 'model.started', 'model.failed', 'context.compacted',
-      'approval.requested', 'approval.decided', 'approval.expired', 'review.applied',
+      'approval.requested', 'approval.decided', 'approval.expired', 'approval.invalidated', 'review.applied',
       'verification.started', 'verification.completed', 'skill.selected', 'context.prior_evidence',
       'changes.undo.started', 'changes.undo.completed', 'exploration.started'].includes(event.type)
   }) ?? []
@@ -267,7 +275,21 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         <span className="agent-mark" aria-hidden="true">✦</span><strong>StellarWeaver</strong>
         <span className={'status status-' + run.status}>{runLabel(run.status)}</span>
       </div>
-      {focused && <Process events={interim} settled={Boolean(final) || run.status !== 'active'} onLogs={onLogs} />}
+      {focused && boundaries.map((event, index) => {
+        const update = updates.find(item => item.id === event.payload.id)
+        const from = boundaries[index - 1]?.seq ?? 0
+        return <div key={event.seq}>
+          <Process events={interim.filter(row => row.seq > from && row.seq < event.seq)} settled onLogs={onLogs} />
+          {update && <div className="turn-user steering"><span>你 · 追加指令 · {update.state === 'requested'
+            ? '已随模型请求发送' : run.status === 'active' ? '已加入本轮' : '未发起后续请求'}</span>
+            <div className="user-text">{update.content}</div></div>}
+        </div>
+      })}
+      {!focused && run.updates?.map((content, index) => <div className="turn-user steering" key={index}>
+        <span>你 · 追加指令</span><div className="user-text">{content}</div>
+      </div>)}
+      {focused && <Process events={interim.filter(row => row.seq > lastUpdate)}
+        settled={Boolean(final) || run.status !== 'active'} onLogs={onLogs} />}
       {approval}
       {result && <Answer text={result} />}
       {live && <div className="live-answer" aria-label="实时回复"><Answer text={live} /></div>}

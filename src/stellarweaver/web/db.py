@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -91,7 +91,7 @@ def service_lock(engine: Engine, *, queued: bool, worker: bool = False) -> Itera
         """)
         ).scalar_one():
             raise RuntimeError("Use the non-privileged stellarweaver_app role")
-        if not conn.execute(text("SELECT to_regclass('sw.run_jobs') IS NOT NULL")).scalar_one():
+        if not conn.execute(text("SELECT to_regclass('sw.run_inputs') IS NOT NULL")).scalar_one():
             raise RuntimeError("Apply the web schema with python -m stellarweaver.web migrate")
         acquired: list[tuple[int, bool]] = []
         try:
@@ -433,6 +433,7 @@ def submit(
     undo: JSONDict | None = None,
     context_window_tokens: int | None = None,
     fork_from_run_id: str | None = None,
+    transaction: Connection | None = None,
 ) -> tuple[JSONDict, bool]:
     if fork_from_run_id is not None and (
         not enqueue or not isolated or session_id is not None or review is not None or undo is not None
@@ -458,7 +459,7 @@ def submit(
         "member": member,
         "fork": None,
     }
-    with scoped(engine, tenant) as conn:
+    with (nullcontext(transaction) if transaction is not None else scoped(engine, tenant)) as conn:
         if (
             enqueue
             and not conn.execute(
@@ -673,7 +674,7 @@ def snapshot(
             conn.execute(
                 text(f"""
             SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.provider,r.mode,r.created_at,
-                r.cancel_requested,r.outcome,r.report IS NOT NULL AS has_report,
+                r.cancel_requested,r.inputs_closed,r.outcome,r.report IS NOT NULL AS has_report,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
                 s.workspace_id,s.isolated,s.next_seq AS through_seq,j.state AS job_state,
                 s.title AS thread_title,
@@ -839,6 +840,8 @@ def recent(
             turns = conn.execute(
                 text(f"""
                     SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.created_at,r.mode,
+                        ARRAY(SELECT i.content FROM sw.run_inputs i WHERE i.run_id=r.id
+                            AND i.kind='steer' AND i.message_id IS NOT NULL ORDER BY i.position) AS updates,
                         report IS NOT NULL AS has_report,review IS NOT NULL AS is_review,r.skills,
                         outcome->>'final_text' AS final_text,
                         status='interrupted' OR COALESCE((outcome->>'unfinished_tools')::integer,0)>0

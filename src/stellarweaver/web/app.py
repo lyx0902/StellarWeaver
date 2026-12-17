@@ -33,7 +33,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from stellarweaver.domain import JSONDict
 from stellarweaver.policy import DS_SEARCH
 from stellarweaver.tools.workspace import ToolError
-from stellarweaver.web import db, local_accounts
+from stellarweaver.web import db, inputs, local_accounts
 from stellarweaver.web.approval import (
     DecisionConflict,
     decide,
@@ -143,6 +143,20 @@ class UndoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     operation_id: UUID
+
+
+class InputBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: Annotated[str, Field(min_length=1, max_length=8000)]
+
+
+class NewInput(InputBody):
+    kind: Literal["steer", "follow_up"]
+    client_message_id: UUID
+
+
+class EditInput(InputBody):
+    version: Annotated[int, Field(ge=1)]
 
 
 class Submit(BaseModel):
@@ -366,6 +380,9 @@ def public_event(event: JSONDict) -> JSONDict:
         "approval.invalidated",
     }:
         visible = payload
+    elif kind.startswith("input."):
+        visible = {k: payload[k] for k in ("id", "kind", "next_run_id", "reason", "request_index")
+                   if k in payload}
     elif kind.startswith("run."):
         visible = {
             k: payload[k]
@@ -995,6 +1012,7 @@ def create_app(
     async def inspect(run_id: UUID, p: Principal = require_principal) -> JSONDict:
         tenant = str(p.tenant)
         row = await lookup(p, run_id)
+        row["inputs"] = await asyncio.to_thread(read_inputs, tenant, str(run_id), row["can_continue"])
         if row["status"] == "active" and row["mode"] in db.REPAIR_MODES and p.can_write:
 
             def read_approval() -> JSONDict | None:
@@ -1016,6 +1034,47 @@ def create_app(
             state_dir,
             member_id=p.member_id,
         )
+
+    def read_inputs(tenant: str, run_id: str, owner: bool) -> list[JSONDict]:
+        with db.scoped(engine, tenant) as conn:
+            return inputs.listing(conn, run_id, owner=owner)
+
+    @app.get("/api/v1/runs/{run_id}/inputs")
+    async def list_inputs(run_id: UUID, p: Principal = require_principal) -> list[JSONDict]:
+        row = await lookup(p, run_id)
+        return await asyncio.to_thread(read_inputs, str(p.tenant), str(run_id), row["can_continue"])
+
+    @app.post("/api/v1/runs/{run_id}/inputs", status_code=202)
+    async def add_input(run_id: UUID, body: NewInput, p: Principal = require_principal) -> JSONDict:
+        journal = await mutation_journal(p, run_id)
+        try:
+            return await asyncio.to_thread(
+                inputs.submit, journal, str(body.client_message_id), body.kind, body.content
+            )
+        except inputs.InputConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    async def change_input(
+        run_id: UUID, item: UUID, version: int, content: str | None, p: Principal
+    ) -> Response:
+        journal = await mutation_journal(p, run_id)
+        try:
+            await asyncio.to_thread(inputs.change, journal, str(item), version, content)
+        except inputs.InputConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return Response(status_code=204)
+
+    @app.patch("/api/v1/runs/{run_id}/inputs/{item}", status_code=204)
+    async def edit_input(
+        run_id: UUID, item: UUID, body: EditInput, p: Principal = require_principal
+    ) -> Response:
+        return await change_input(run_id, item, body.version, body.content, p)
+
+    @app.delete("/api/v1/runs/{run_id}/inputs/{item}", status_code=204)
+    async def withdraw_input(
+        run_id: UUID, item: UUID, version: int, p: Principal = require_principal
+    ) -> Response:
+        return await change_input(run_id, item, version, None, p)
 
     @app.post("/api/v1/runs/{run_id}/approvals/{approval_id}", status_code=204)
     async def approve(

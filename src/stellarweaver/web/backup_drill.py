@@ -30,7 +30,7 @@ from stellarweaver.policy import PolicyEngine
 from stellarweaver.providers.fake import FakeModel
 from stellarweaver.runtime.service import build_agent
 from stellarweaver.tools.workspace import ToolError
-from stellarweaver.web import db
+from stellarweaver.web import db, inputs
 from stellarweaver.web.history import restore_workspace
 from stellarweaver.web.identity import Member
 from stellarweaver.web.isolation import git, saved_worktree, task_worktree
@@ -42,10 +42,10 @@ _IMAGE = "postgres:17"
 _DB_NAME = re.compile(r"sw_drill_(src|dst|mismatch)_[a-f0-9]{12}")
 _STATE_LIMIT = 128 * 1024 * 1024
 _MAX_FILES = 4096
-_VERSION = "g14_thread_title"
+_VERSION = "g15_run_inputs"
 _RLS_TABLES = (
     "approvals", "audit", "browser_sessions", "checkpoints", "events", "local_projects", "memberships",
-    "messages", "model_usage", "operations", "run_jobs", "runs", "sessions", "tenants",
+    "messages", "model_usage", "operations", "run_inputs", "run_jobs", "runs", "sessions", "tenants",
     "workspace_grants", "workspaces",
 )
 
@@ -315,6 +315,9 @@ def _seed(engine: Engine, root: Path, state: Path, batch: str) -> _Fixture:
             VALUES(:tenant,:run,:id,'approved',clock_timestamp()+interval '1 hour','{}',:fingerprint)
         """), {"tenant": tenant, "run": interrupted["run_id"], "id": operation, "fingerprint": "a" * 64})
     queued = submit("queued work")
+    waiting = PgJournal(engine, tenant, queued["session_id"], queued["run_id"], root, state, member_id=owner)
+    inputs.submit(waiting, str(uuid4()), "steer", "preserve constraints")
+    inputs.submit(waiting, str(uuid4()), "follow_up", "later task")
     return _Fixture(tenant, other_tenant, source, child, interrupted, queued, output_id, output_name, operation)
 
 
@@ -420,6 +423,7 @@ def _normal(engine: Engine, state: Path, fixture: _Fixture, batch: str) -> JSOND
     recovery = recovered["outcome"].get("recovery", {})
     operations = recovery.get("operations", [])
     with db.scoped(engine, tenant) as conn:
+        restored_inputs = inputs.listing(conn, queued, owner=True)
         approval_state = conn.execute(text("SELECT state FROM sw.approvals WHERE id=:id"),
                                       {"id": fixture.approval_id}).scalar_one()
     checks = {
@@ -438,6 +442,8 @@ def _normal(engine: Engine, state: Path, fixture: _Fixture, batch: str) -> JSOND
         and (worktree / "note.txt").read_bytes() == b"base\n",
         "approval_cancelled": approval_state == "cancelled",
         "historical_grant_dropped": len(historical_grants) == dropped == 1,
+        "inputs_preserved": [(item["kind"], item["state"], item["content"]) for item in restored_inputs]
+        == [("steer", "pending", "preserve constraints"), ("follow_up", "pending", "later task")],
         "queue_preserved": _loaded_run(engine, tenant, queued)["job_state"] == "queued",
     }
     return {"passed": all(checks.values()), "checks": checks, "rls": rls}

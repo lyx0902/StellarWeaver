@@ -397,6 +397,7 @@ class ContextManager:
         current_evidence: Sequence[Message] = (),
         shrink_from: int | None = None,
         protect_initial_user: bool = False,
+        pinned_users: tuple[Message, ...] = (),
     ) -> ContextProjection:
         if max_output_tokens < 1 or context_window_tokens < 1:
             raise ValueError("Output reserve and context window must be positive")
@@ -430,6 +431,9 @@ class ContextManager:
             return ContextSize(raw_bytes, calibration_factor)
 
         working = baseline.extend(messages) if baseline is not None and not force else messages
+        pinned = {id(user) for user in pinned_users}
+        if pinned and not pinned.issubset(id(item) for item in working):
+            working = messages
         if initial_user >= 0 and messages[initial_user] not in working:
             # A prior checkpoint may have summarized the task before it was protected.
             working = messages
@@ -461,6 +465,8 @@ class ContextManager:
         protected.update(fresh)
         protected.add(latest_user)
         protected.add(initial_user)
+        if pinned:
+            protected.update(i for i, item in enumerate(messages) if id(item) in pinned)
         protected.update(index for index, item in enumerate(messages) if item.role == "system")
         removable = [group for group in groups if not set(group.positions) & protected]
         omitted: set[int] = set()

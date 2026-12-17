@@ -17,6 +17,7 @@ from stellarweaver.session.recovery import inspect_file, recovery_classification
 from stellarweaver.session.store import SessionError, now
 from stellarweaver.tools.patch_write import inspect_patch
 from stellarweaver.tools.workspace import ToolError, Workspace
+from stellarweaver.web import inputs
 from stellarweaver.web.continuation import AFTER_CONTEXT_RESET
 from stellarweaver.web.db import (
     QuotaReached,
@@ -175,6 +176,8 @@ class PgJournal:
                         """),
                         {**self._keys, "window": window},
                     )
+                if kind == "model.started" and not payload.get("purpose"):
+                    inputs.mark_requested(self, conn, payload["request_index"])
                 event = self.add_event_in_transaction(conn, kind, payload)
         except QuotaReached as exc:
             self.model_quota_exhausted = True
@@ -194,6 +197,9 @@ class PgJournal:
         )
         return identifier
 
+    def record_input_message(self, conn: Connection, message: Message) -> str:
+        return self._message(conn, message)
+
     def append_message(self, message: Message) -> str:
         if message.role == "assistant":
             return self.record_assistant(message)
@@ -207,6 +213,8 @@ class PgJournal:
                 conn.execute(
                     text(f"""
                 SELECT left(r.prompt,8000) AS prompt,
+                    ARRAY(SELECT i.content FROM sw.run_inputs i WHERE i.run_id=r.id
+                          AND i.kind='steer' AND i.message_id IS NOT NULL ORDER BY i.position) AS updates,
                     (SELECT left(m.body->>'content',12000) FROM sw.messages m
                      WHERE m.run_id=r.id AND m.body->>'role'='assistant'
                        AND m.body->'tool_calls'='[]'::jsonb
@@ -225,7 +233,11 @@ class PgJournal:
             message
             for row in reversed(rows)
             if row["answer"]
-            for message in (Message("user", row["prompt"]), Message("assistant", row["answer"]))
+            for message in (
+                Message("user", row["prompt"]),
+                *(Message("user", update) for update in row["updates"]),
+                Message("assistant", row["answer"]),
+            )
         )
 
     def selected_skills(self) -> list[JSONDict]:
@@ -318,8 +330,6 @@ class PgJournal:
             )
 
     def _transition(self, assistant: str, payload: JSONDict, *, intent: bool) -> AgentEvent:
-        if intent and self.delivery is not None:
-            self.delivery.started(payload)
         allowed = payload.get("decision") == "allow"
         with self.execution_scope() as conn:
             params = {
@@ -339,6 +349,12 @@ class PgJournal:
                 ).scalar_one()
                 if not active:
                     raise asyncio.CancelledError()
+                # This lock also serializes submission. Never start a stale plan, even
+                # if its permission was already consumed while the user was typing.
+                if inputs.pending(conn, self.run_id):
+                    raise inputs.superseded()
+                if self.delivery is not None:
+                    self.delivery.started(payload)
                 query = """
                     UPDATE sw.operations SET state='started',intent=CAST(:payload AS jsonb)
                     WHERE run_id=:run AND id=:id AND assistant_id=:assistant AND call_id=:call
@@ -628,6 +644,12 @@ class PgJournal:
         conn.execute(
             text("UPDATE sw.run_jobs SET state='done' WHERE run_id=:run AND state<>'done'"),
             self._keys,
+        )
+        inputs.settle(
+            self, conn,
+            event_type == "run.completed" and not outcome.get("unfinished_tools")
+            and not outcome.get("error_code") and outcome.get("task_assessment") != "partial"
+            and outcome.get("verification_status") != "failed",
         )
         receipt = read_run_receipt(conn, self.run_id, outcome)
         if receipt is not None:

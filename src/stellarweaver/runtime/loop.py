@@ -12,7 +12,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
 from stellarweaver.changes import ChangeObservationUnknown
@@ -262,6 +262,14 @@ def stable_failure(value: Any) -> Any:
     return value
 
 
+class SteeringSource(Protocol):
+    """Opt-in inbox. Persist each batch before returning it to the main loop."""
+
+    def drain(self, *, closing: bool = False) -> list[Message]: ...
+
+    def pending(self) -> bool: ...
+
+
 class Agent:
     _stop_on_denied_tool = True
     _stop_on_repeated_tool_failure = True
@@ -354,6 +362,8 @@ class Agent:
         self._previous_before_execute = registry.before_execute
         self._previous_after_authorize = registry.after_authorize
         self.messages: list[Message] = []
+        self.steering: SteeringSource | None = None
+        self._task_inputs: list[Message] = []
         self._published_seqs: set[int] = set()
         self.results: list[ToolResult] = []
         self._running = False
@@ -660,6 +670,16 @@ class Agent:
         stop = initial_stop
         index = 0
         while index < len(reply.tool_calls):
+            if stop is None and self.steering is not None and self.steering.pending():
+                # Close the assistant group before appending user input. These calls
+                # were never dispatched and must not count as repair failures.
+                for skipped in reply.tool_calls[index:]:
+                    reason = "Not executed. Replan after the user's update."
+                    await self._result(ToolResult(
+                        skipped.call_id, self._operations[skipped.call_id], skipped.name,
+                        "blocked", reason, {"code": "SUPERSEDED_BY_USER_INPUT", "message": reason},
+                    ))
+                return None
             if stop is None and self.harness_config.parallel_read_tools:
                 if not self.enforce_run_budget and self.registry.can_parallel_exploration(
                     reply.tool_calls[index].name
@@ -852,6 +872,13 @@ class Agent:
     async def _observe_tool(
         self, call: ToolCall, result: ToolResult, stop: tuple[RunStatus, str] | None
     ) -> tuple[RunStatus, str] | None:
+        if (
+            self.steering is not None
+            and result.status == "error"
+            and result.data.get("code") == "SUPERSEDED_BY_USER_INPUT"
+        ):
+            await self._result(result)
+            return stop
         persisted = self._terminal_feedback.pop(result.operation_id, None)
         feedback, terminal_message = (
             persisted if persisted is not None else (self._tool_feedback(call, result), None)
@@ -1475,7 +1502,9 @@ class Agent:
         sticky = self.harness_config.sticky_context_checkpoint
         if schemas and self.provider.capabilities().requires_reasoning_history:
             history = thinking_history(history, stable_evidence=sticky)
-        if self._critic_handoff_injected or self._completion_evidence_reminded:
+        if len(self._task_inputs) > 1:
+            goal = "\n\n".join(item.content for item in self._task_inputs)
+        elif self._critic_handoff_injected or self._completion_evidence_reminded:
             goal = next((item.content for item in history if item.role == "user"), "")
         else:
             goal = next((item.content for item in reversed(history) if item.role == "user"), "")
@@ -1603,6 +1632,7 @@ class Agent:
                 current_evidence=extra if sticky else (),
                 shrink_from=shrink_from,
                 # Keep the public task available after the reminder or critic handoff becomes the latest user message.
+                pinned_users=tuple(self._task_inputs) if len(self._task_inputs) > 1 else (),
                 protect_initial_user=(
                     self._completion_evidence_reminded
                     or self._critic_handoff_injected
@@ -1807,6 +1837,8 @@ class Agent:
             self.store.append_message(self.messages[0])
         if task is not None:
             user = Message("user", task)
+            if self.steering is not None:
+                self._task_inputs = [user]
             self.messages.append(user)
             self.store.append_message(user)
 
@@ -2182,12 +2214,24 @@ class Agent:
         self._pending_calls = list(assistant.tool_calls)
         await self._publish(self.store.last_event)
 
+    def _drain_steering(self, *, closing: bool = False) -> bool:
+        if self.steering is None:
+            return False
+        batch = self.steering.drain(closing=closing)
+        self.messages.extend(batch)
+        self._task_inputs.extend(batch)
+        return bool(batch)
+
     async def _drive(self) -> tuple[RunStatus, str, str]:
         if self.harness_config != HarnessConfig():
             await self._emit("harness.profile", self.harness_config.model_dump())
         while True:
+            if self.steering is not None:
+                self._drain_steering()
             schemas = tuple(self.registry.schemas())
             request, projection = await self._prepare_context(schemas)
+            if self.steering is not None and self._drain_steering():
+                continue
             try:
                 reply = await self._request_model(request, projection.size)
             except ProviderError as exc:
@@ -2329,6 +2373,8 @@ class Agent:
             if reply.stop_reason == "tool_calls":
                 return self._completion("failed", "tool_calls stop without calls")
             if self.completion_check is None:
+                if self.steering is not None and self._drain_steering():
+                    continue
                 if await self._maybe_run_completion_critic(schemas):
                     continue
                 if not self._completion_evidence_reminded:
@@ -2336,6 +2382,10 @@ class Agent:
                         continue
                     if await self._maybe_remind_unresolved_tests():
                         continue
+                # Seal admission under the same lock as POST /inputs. A late
+                # correction either reopens sampling here or gets a visible 409.
+                if self.steering is not None and self._drain_steering(closing=True):
+                    continue
                 return self._completion("completed", "model finished", reply.text)
             if not await self._check_completion():
                 status = self._completion_proofs[-1]["status"]

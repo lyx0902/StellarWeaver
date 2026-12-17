@@ -236,6 +236,18 @@ a { color: var(--accent); }
 .approval .actions { margin-top: 8px; }
 .composer-wrap { min-width: 0; background: var(--canvas); padding: 8px clamp(12px, 2.9vw, 48px) max(12px, env(safe-area-inset-bottom)); }
 .composer { width: min(100%, 850px); margin-inline: auto; background: var(--paper); border: 1px solid #c6d0e2; border-radius: 15px; box-shadow: 0 5px 18px #243d6812; }
+.input-queue { max-height: 24dvh; overflow: auto; padding: 7px 12px; border-bottom: 1px solid var(--line); }
+.queue-row, .queue-edit { display: flex; gap: 6px; align-items: center; font-size: 13px; padding-block: 3px; }
+.queue-edit { flex-wrap: wrap; justify-content: flex-end; }
+.composer .queue-edit textarea { border: 1px solid var(--line); border-radius: 7px; }
+.queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-kind { font-size: 12px; font-weight: 600; color: #405894; }
+.queue-kind.steer { color: #146655; }
+.input-queue button { padding: 3px 7px; font-size: 12px; }
+.input-queue p { font-size: 12px; color: #983327; }
+.composer-submit { flex-wrap: wrap; justify-content: flex-end; }
+.turn-user.steering { margin-block: 12px; }
+.turn-user.steering .user-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer:focus-within { border-color: #8a9cd3; }
 .composer textarea { display: block; width: 100%; min-width: 0; min-height: 59px; max-height: 25dvh; padding: 11px 13px 4px; border: none; resize: vertical; color: inherit; background: transparent; border-radius: 14px; outline-offset: -2px; }
 .composer textarea::placeholder { color: #66738b; }

@@ -43,6 +43,7 @@ from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db
 from stellarweaver.web.approval import VERIFY_ARGV, ApprovalGate
 from stellarweaver.web.continuation import evidence, evidence_context
+from stellarweaver.web.inputs import WebInbox
 from stellarweaver.web.isolation import DockerRunner
 from stellarweaver.web.journal import JobOwnershipLost, PgJournal
 from stellarweaver.web.offline import offline_repair_model
@@ -281,6 +282,7 @@ async def run(
                 enforce_run_budget=ENFORCE_RUN_BUDGET,
                 adaptive_round_retention=ADAPTIVE_ROUND_RETENTION,
             )
+            agent.steering = WebInbox(journal)
             if repair and runner is not None:
                 register_output_readback(agent.registry, journal)
             prior_grants = journal.prior_test_grants()

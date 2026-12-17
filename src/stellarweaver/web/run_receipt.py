@@ -195,6 +195,11 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
         "context.compacted": 0,
         "context.retry": 0,
         "cache.prefix_diverged": 0,
+        "input.injected": 0,
+        "input.requested": 0,
+        "input.scheduled": 0,
+        "input.expired": 0,
+        "input.paused": 0,
     }
     accounting = []
     partial = False
@@ -245,6 +250,7 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             result["stop_detail"] = "cleanup_unconfirmed"
     return {
         "schema": _RECEIPT_SCHEMA,
+        "inputs": {k.removeprefix("input."): v for k, v in counts.items() if k.startswith("input.")},
         "settings": settings,
         "result": result,
         "events_truncated": partial,
@@ -273,7 +279,8 @@ def read_run_receipt(conn: Connection, run_id: str, outcome: JSONDict) -> JSONDi
         SELECT event FROM sw.events WHERE run_id=:run
           AND event->>'type' IN ('run.settings', 'model.started', 'model.completed', 'model.failed',
               'model.retry_scheduled', 'model.length_continuation', 'model.truncated_thinking',
-              'context.compacted', 'context.retry', 'cache.prefix_diverged')
+              'context.compacted', 'context.retry', 'cache.prefix_diverged',
+              'input.injected','input.requested','input.scheduled','input.expired','input.paused')
         ORDER BY seq LIMIT :limit
     """),
         {"run": run_id, "limit": _MAX_EVENTS + 1},

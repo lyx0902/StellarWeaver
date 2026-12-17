@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, downloadRun, receive, type Approval, type ApprovalDecision, type AuthOptions, type Continuation, type Delivery, type Mode, type PatchPreflight, type ReviewFeedback, type Run, type RunEvent, type SkillSelection, type Thread, type UndoTarget, type Workspace, type Workspaces } from './api'
+import { InputQueue } from './input-queue'
+import type { RunInput } from './api'
 import { AdminPanel } from './admin'
 import { ApprovalCard, ContextMeter, Turn, runLabel } from './conversation'
 import { Inspector, type InspectorTab } from './inspector'
@@ -92,6 +94,12 @@ function App() {
   const loaded = Boolean(!runId || run)
   const conversation = run ? [run, ...historyTurns.filter(turn => turn.run_id !== runId)]
     .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.run_id.localeCompare(b.run_id)) : []
+  const inputRequest = useRef<{ input: string; id: string } | null>(null)
+  const [inputRefresh, setInputRefresh] = useState(0)
+  const lastInputEvent = events.filter(event => event.type.startsWith('input.')).at(-1)?.seq
+  const accepting = writable && canContinue && run?.status === 'active' && !run.inputs_closed
+    && !stopping && !run.is_undo && !activeThread?.archived
+  const canQueue = accepting && Boolean(run?.job_state)
   const active = latestStatus === 'active'
   const canSend = writable && loaded && Boolean(selectedWorkspace) && (!runId || (canContinue && historyTurns.length > 0))
     && !activeThread?.archived && !needLatest && !active && (!recovery || acknowledged) && !submitting
@@ -180,11 +188,13 @@ function App() {
     if (!signedIn || !runId) return
     const abort = new AbortController()
     let cursor = 0
+    let followSuccessor = false
     async function follow() {
       while (!abort.signal.aborted) {
         try {
           const initial = await api<Run>(token, 'runs/' + runId, { signal: abort.signal })
           if (abort.signal.aborted) return
+          if (initial.status === 'active') followSuccessor = true
           setSnapshot(initial)
           setApproval(initial.pending_approval ?? null)
           setStopping(Boolean(initial.cancel_requested))
@@ -206,7 +216,7 @@ function App() {
               const item = event.payload as Approval
               if (Date.parse(item.expires_at) > Date.now()) setApproval(item)
             }
-              if (['approval.decided', 'approval.expired', 'approval.consumed', 'approval.invalidated'].includes(event.type)) {
+            if (['approval.decided', 'approval.expired', 'approval.consumed', 'approval.invalidated'].includes(event.type)) {
               setApproval(prior => prior?.id === event.payload.id ? null : prior)
             }
             if (event.type === 'run.cancel_requested') {
@@ -219,6 +229,11 @@ function App() {
           setSnapshot(current)
           if (current.status !== 'active') {
             setApproval(null)
+            const child = current.inputs?.find(input => input.state === 'scheduled')?.next_run_id
+            if (child && followSuccessor && readRunId() === runId && !new URL(location.href).searchParams.has('view')) {
+              openRun(child, null, true, true)
+              return
+            }
             if (current.has_report) {
               const report = await api<Delivery>(token, 'runs/' + runId + '/report', { signal: abort.signal })
               if (!abort.signal.aborted) setDelivery(report)
@@ -239,6 +254,16 @@ function App() {
     void follow()
     return () => abort.abort()
   }, [token, signedIn, runId])
+
+  useEffect(() => {
+    if (!signedIn || !runId || run?.status !== 'active' || (!inputRefresh && !lastInputEvent)) return
+    const controller = new AbortController()
+    void api<RunInput[]>(token, 'runs/' + runId + '/inputs', { signal: controller.signal }).then(inputs => {
+      if (!controller.signal.aborted) setSnapshot(previous =>
+        previous?.run_id === runId && previous.status === 'active' ? { ...previous, inputs } : previous)
+    }).catch(err => { if (!controller.signal.aborted) setError(String(err)) })
+    return () => controller.abort()
+  }, [token, signedIn, runId, run?.status, inputRefresh, lastInputEvent])
 
   useEffect(() => {
     if (!approval) return
@@ -277,7 +302,7 @@ function App() {
     return () => window.removeEventListener('popstate', restore)
   }, [runId])
 
-  function openRun(id: string, destination: InspectorTab | null = null, replace = false) {
+  function openRun(id: string, destination: InspectorTab | null = null, replace = false, keepDraft = false) {
     setShowNavigation(false)
     setPanel(destination)
     const url = new URL(location.href)
@@ -289,7 +314,7 @@ function App() {
     else history.pushState(null, '', url)
     setView('conversation')
     if (id === runId) return
-    setDraft('')
+    if (!keepDraft) setDraft('')
     setRunId(id)
     setSnapshot(null)
     setEvents([])
@@ -379,8 +404,30 @@ function App() {
     setError('')
   }
 
+  async function sendInput(kind: RunInput['kind']) {
+    if (!accepting || submitting || !draft.trim() || (kind === 'follow_up' && !canQueue)) return
+    const content = draft.trim()
+    const input = JSON.stringify([runId, kind, content])
+    if (inputRequest.current?.input !== input) inputRequest.current = { input, id: crypto.randomUUID() }
+    setSubmitting(true)
+    setError('')
+    try {
+      await api(token, 'runs/' + runId + '/inputs', {
+        method: 'POST', body: JSON.stringify({ kind, content, client_message_id: inputRequest.current.id }),
+      })
+      inputRequest.current = null
+      if (readRunId() === runId) setDraft(value => value === draft ? '' : value)
+      setInputRefresh(n => n + 1)
+    } catch (err) {
+      if (readRunId() === runId) setError(String(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (accepting) return sendInput('steer')
     if (!canSend || !draft.trim()) return
     const payload = {
       workspace_id: selectedWorkspace, prompt: draft.trim(), mode: chatting ? 'read-only' : mode,
@@ -690,16 +737,21 @@ function App() {
           {run?.is_review && writable && <div className="composer-notice">
             <span>这是独立的补丁验证记录。</span><button type="button" onClick={() => newThread()}>开始新任务</button>
           </div>}
+          {run && writable && canContinue && <InputQueue key={runId} token={token} run={run}
+            editable={Boolean(accepting)} onRefresh={() => setInputRefresh(n => n + 1)}
+            onRestore={body => { setDraft(previous => previous ? previous + '\n' + body : body); composer.current?.focus() }}
+            onOpen={id => openRun(id)} />}
           <label className="sr-only" htmlFor="prompt">任务说明</label>
           <textarea id="prompt" ref={composer} value={draft} maxLength={8000} rows={2} disabled={!writable}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                 event.preventDefault()
-                event.currentTarget.form?.requestSubmit()
+                if (event.ctrlKey && accepting) void sendInput('follow_up')
+                else event.currentTarget.form?.requestSubmit()
               }
             }}
-            placeholder={!writable ? '你的角色可以查看此项目的会话。' : active ? '本轮运行中，可先写下追问…' : canContinue ? '继续追问这个线程…' : '描述我可以帮你完成的任务…'} />
+            placeholder={!writable ? '你的角色可以查看此项目的会话。' : accepting ? '补充当前要求，或安排完成后的追问…' : active ? '本轮运行中，可先写下追问…' : canContinue ? '继续追问这个线程…' : '描述我可以帮你完成的任务…'} />
           <div className="composer-toolbar">
             <div className="composer-meta">
               {!runId && listing.workspaces.length > 1 && <label className="inline-label composer-workspace">项目
@@ -722,13 +774,16 @@ function App() {
                   ? run.context_window_tokens ?? null : run?.context_window_tokens ?? listing.context_window_tokens} />
                 {canPickSkills && <ComposerSkills key={skillKey} token={token} workspace={selectedWorkspace}
                   picks={pickedSkills} onPick={chooseSkill} onLibrary={() => navigateView('skills')} />}
-                {listing.repair_enabled && !chatting && <label className="inline-label composer-mode">
+                {listing.repair_enabled && !chatting && !active && <label className="inline-label composer-mode">
                   <span className="sr-only">运行模式</span>
                   <select value={mode} onChange={event => setMode(event.target.value as Mode)}>
                     <option value="auto">auto</option><option value="read-only">只读</option><option value="repair">修改</option>
                   </select></label>}
-                <button className="primary send-button" disabled={!canSend || !draft.trim()}>
-                  {submitting ? '提交中…' : runId ? '发送追问' : chatting ? '发送' : mode === 'read-only' ? '运行只读任务' : mode === 'repair' ? '运行修复任务' : '运行任务'}
+                {canQueue && <button type="button" title="本轮正常完成后，按当前模式续接历史（Ctrl + Enter）"
+                  disabled={submitting || !draft.trim()} onClick={() => void sendInput('follow_up')}>排队追问</button>}
+                <button className="primary send-button" title={accepting ? '已启动的操作仍可能完成，下一次模型请求将收到补充' : undefined}
+                  disabled={(!accepting && !canSend) || submitting || !draft.trim()}>
+                  {submitting ? '提交中…' : accepting ? '立即补充' : runId ? '发送追问' : chatting ? '发送' : mode === 'read-only' ? '运行只读任务' : mode === 'repair' ? '运行修复任务' : '运行任务'}
                 </button>
               </div>
             </div>

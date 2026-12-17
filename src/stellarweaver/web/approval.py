@@ -12,6 +12,7 @@ from stellarweaver.domain import JSONDict
 from stellarweaver.policy import DS_SEARCH
 from stellarweaver.policy.risk import fingerprint
 from stellarweaver.tools.development import SnippetArgs, decode_development
+from stellarweaver.web import inputs
 from stellarweaver.web.db import audit, scoped
 from stellarweaver.web.journal import PgJournal, pack
 
@@ -219,6 +220,8 @@ class ApprovalGate:
                 or status.get("cancel_requested")
             ):
                 raise asyncio.CancelledError()
+            if inputs.pending(conn, self.journal.run_id):
+                raise inputs.superseded()
             expiry = conn.execute(
                 text("""
                 INSERT INTO sw.approvals(tenant_id,run_id,id,state,expires_at,preview,fingerprint)
@@ -244,6 +247,10 @@ class ApprovalGate:
                 status = lock_run(conn, self.journal.run_id)
                 if status.get("status") != "active" or status.get("cancel_requested"):
                     raise asyncio.CancelledError()
+                if conn.execute(text("""
+                    SELECT superseded FROM sw.approvals WHERE run_id=:run AND id=:id
+                """), params).scalar_one_or_none():
+                    raise inputs.superseded()
                 expired = conn.execute(
                     text("""
                     UPDATE sw.approvals SET state='expired'

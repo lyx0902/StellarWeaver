@@ -31,7 +31,8 @@ def test_joint_backup_and_recovery_drill(tmp_path: Path) -> None:
     report = run_drill(output)
     assert report["passed"], report
     assert report["sanitized_config_leak_check"] == "clean"
-    assert report["scenarios"]["A_matching"]["rls"]["tables"] == 16
+    assert report["scenarios"]["A_matching"]["rls"]["tables"] == 17
+    assert report["scenarios"]["A_matching"]["checks"]["inputs_preserved"]
     assert report["scenarios"]["B_missing_artifacts"]["checks"]["output_preview_only"]
     assert report["scenarios"]["C_batch_mismatch"]["restore_accepted"] is False
     assert json.loads((output / "report.json").read_text(encoding="utf-8")) == report
