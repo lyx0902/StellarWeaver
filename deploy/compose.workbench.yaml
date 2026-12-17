@@ -73,6 +73,7 @@ services:
       <<: *runtime
       STELLARWEAVER_API_KEY: ${STELLARWEAVER_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-${TAVILY_KEY:-}}
       HTTPS_PROXY: ${SW_WORKBENCH_HTTPS_PROXY:-}
     volumes:
       - type: bind

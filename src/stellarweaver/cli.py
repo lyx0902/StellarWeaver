@@ -46,6 +46,7 @@ from stellarweaver.runtime.service import attach_harness, build_agent
 from stellarweaver.session.store import SCHEMA_VERSION, SessionBusy, SessionStore
 from stellarweaver.session.views import render_jsonl, render_markdown
 from stellarweaver.tools.registry import ToolRegistry
+from stellarweaver.tools.web_search import configured_tavily_api_key
 from stellarweaver.ui.chat import ChatLoop
 from stellarweaver.ui.console import TerminalUI
 from stellarweaver.ui.steering import CliSteeringInbox, TerminalFocusController
@@ -423,6 +424,11 @@ async def execute_task(
                 policy_file=policy_file,
                 stream=stream is not False,
                 enable_web_search=True,
+                tavily_api_key=(
+                    configured_tavily_api_key()
+                    if isinstance(model, OpenAICompatibleChatProvider)
+                    else None
+                ),
                 protected_paths=protected,
                 preflight=lambda registry: (
                     lambda: task_extensions(
@@ -546,6 +552,11 @@ async def execute_chat(
                 max_retry_delay_seconds=config.retry.max_delay_seconds,
                 max_output_tokens=config.model.max_output_tokens,
                 enable_web_search=True,
+                tavily_api_key=(
+                    configured_tavily_api_key()
+                    if isinstance(model, OpenAICompatibleChatProvider)
+                    else None
+                ),
             )
             agent.steering = inbox
             changes = ChangesManager(registry.workspace, store, engine, on_event=ui.event)
@@ -853,6 +864,11 @@ async def execute_resume(
                 max_retry_delay_seconds=config.retry.max_delay_seconds,
                 max_output_tokens=config.model.max_output_tokens,
                 enable_web_search=True,
+                tavily_api_key=(
+                    configured_tavily_api_key()
+                    if isinstance(model, OpenAICompatibleChatProvider)
+                    else None
+                ),
             )
             outcome = await agent.resume(task)
             ui.outcome(outcome)

@@ -300,7 +300,8 @@ async def test_gemini_multi_turn_agent_loop_echoes_thought_signature_and_exclude
     cfg = _gemini_config(model="gemini-4-hydrogen", effort="xhigh")
     provider = OpenAICompatibleChatProvider(cfg, "fake-gemini-key", client=fake_client)  # type: ignore[arg-type]
 
-    assert provider.capabilities().web_search is False
+    assert provider.capabilities().web_search is True
+    assert provider.capabilities().web_search_tool_name == "google_search"
     assert provider.capabilities().requires_reasoning_history is False
     assert provider.capabilities().request_settings == {
         "model": "gemini-4-hydrogen",

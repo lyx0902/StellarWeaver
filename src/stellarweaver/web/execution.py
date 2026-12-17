@@ -40,6 +40,7 @@ from stellarweaver.providers.fake import FakeModel
 from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvider
 from stellarweaver.runtime.loop import Agent
 from stellarweaver.runtime.service import build_agent
+from stellarweaver.tools.web_search import configured_tavily_api_key
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db
 from stellarweaver.web.approval import VERIFY_ARGV, ApprovalGate
@@ -282,6 +283,7 @@ async def run(
                 else None,
                 chat_only=journal.chat,
                 enable_web_search=True,
+                tavily_api_key=(None if provider == "fake" else configured_tavily_api_key()),
                 enforce_run_budget=ENFORCE_RUN_BUDGET,
                 adaptive_round_retention=ADAPTIVE_ROUND_RETENTION,
             )

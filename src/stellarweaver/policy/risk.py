@@ -9,6 +9,9 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 DS_SEARCH = "ds_search"
+GOOGLE_SEARCH = "google_search"
+TAV_SEARCH = "tav_search"
+WEB_SEARCH_TOOLS = frozenset({DS_SEARCH, GOOGLE_SEARCH, TAV_SEARCH})
 POLICY_VERSION = "capabilities/3"
 HARD_PATH_ERRORS = frozenset({"PATH_OUTSIDE_WORKSPACE", "PROTECTED_PATH", "INVALID_PATH"})
 _CREDENTIAL_NAME = re.compile(
@@ -52,7 +55,7 @@ def assess(invocation: dict[str, Any], *, read_only: bool = False) -> Risk:
     tool = invocation.get("tool")
     executor = invocation.get("executor", "builtin")
     capabilities: tuple[str, ...]
-    if tool == DS_SEARCH:
+    if tool in WEB_SEARCH_TOOLS:
         query = invocation.get("query")
         capabilities = ("network:public-search-query",)
         if not isinstance(query, str) or not query or _NONPUBLIC_QUERY.search(query):

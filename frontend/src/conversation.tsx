@@ -335,7 +335,9 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
 export function ContextMeter({ events, limit }: { events: RunEvent[]; limit: number | null }) {
   const [open, setOpen] = useState(false)
   const started = events.filter(event => event.type === 'model.started' &&
-    event.payload.purpose !== 'ds_search' && event.payload.purpose !== 'delegate_exploration').at(-1)
+    event.payload.purpose !== 'ds_search' &&
+    event.payload.purpose !== 'google_search' &&
+    event.payload.purpose !== 'delegate_exploration').at(-1)
   const completed = events.filter(event =>
     event.type === 'model.completed' && event.payload.request_index === started?.payload.request_index).at(-1)
   const payload = completed?.payload ?? started?.payload

@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 
 from stellarweaver.config import HarnessConfig
 from stellarweaver.domain import JSONDict, Message, ToolCall, ToolResult, ToolStatus
-from stellarweaver.policy import DS_SEARCH, READ_TOOLS, PolicyEngine
+from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH, READ_TOOLS, TAV_SEARCH, PolicyEngine
 from stellarweaver.policy.hooks import Decision, HookEvent, HookManager, Stage
 from stellarweaver.policy.risk import HARD_PATH_ERRORS, POLICY_VERSION, assess, fingerprint
 from stellarweaver.session.locking import SessionBusy, workspace_write_lock
@@ -382,8 +382,10 @@ class ToolRegistry:
                 executor = prepared.command_executor or "host"
             elif tool.remote:
                 executor = "stdio-extension"
-            elif call.name == DS_SEARCH:
+            elif call.name in {DS_SEARCH, GOOGLE_SEARCH}:
                 executor = "provider"
+            elif call.name == TAV_SEARCH:
+                executor = "tavily"
             invocation = {
                 **deepcopy(prepared.invocation),
                 "tool": call.name,

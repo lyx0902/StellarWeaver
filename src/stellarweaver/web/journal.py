@@ -169,7 +169,7 @@ class PgJournal:
                 window = payload.get("context_window_tokens")
                 if (
                     kind == "model.started"
-                    and payload.get("purpose") != "ds_search"
+                    and payload.get("purpose") not in {"ds_search", "google_search"}
                     and type(window) is int
                     and window >= 2048
                 ):

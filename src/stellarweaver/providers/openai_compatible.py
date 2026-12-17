@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import cast
-from urllib.parse import urlsplit
 
 import httpx
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI, omit
@@ -27,12 +26,14 @@ from stellarweaver.domain import (
     ModelStreamEvent,
     ToolCall,
 )
+from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH
 from stellarweaver.providers.base import ProviderError
 from stellarweaver.providers.streaming import (
     ChatCompletionAccumulator,
     extract_extra_content,
     usage_fields,
 )
+from stellarweaver.tools.web_search import sanitize_public_url
 
 
 def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
@@ -192,19 +193,8 @@ def _public_sources(message: ChatCompletionMessage) -> tuple[JSONDict, ...]:
             for item in values:
                 if not isinstance(item, dict):
                     continue
-                url = item.get("url")
-                if not isinstance(url, str) or len(url) > 2000 or any(c.isspace() for c in url):
-                    continue
-                try:
-                    parts = urlsplit(url)
-                    if (
-                        parts.scheme not in {"http", "https"}
-                        or not parts.hostname
-                        or parts.username is not None
-                        or parts.password is not None
-                    ):
-                        continue
-                except ValueError:
+                url = sanitize_public_url(item.get("url"))
+                if url is None:
                     continue
                 limits = {"title": 180, "snippet": 400, "published_at": 40}
                 fields = {
@@ -222,6 +212,83 @@ def _public_sources(message: ChatCompletionMessage) -> tuple[JSONDict, ...]:
     return tuple(sources[url] for url in ordered_urls if url in sources)[:6]
 
 
+def _gemini_public_sources(candidate: JSONDict) -> tuple[tuple[JSONDict, ...], int]:
+    """Extract sanitized web sources and executed query count from Gemini groundingMetadata."""
+    grounding = candidate.get("groundingMetadata")
+    if not isinstance(grounding, dict):
+        return (), 0
+    raw_queries = grounding.get("webSearchQueries")
+    query_count = (
+        sum(1 for item in raw_queries if isinstance(item, str) and item.strip())
+        if isinstance(raw_queries, list)
+        else 0
+    )
+    raw_chunks = grounding.get("groundingChunks")
+    if not isinstance(raw_chunks, list):
+        return (), query_count
+    indexed: dict[int, JSONDict] = {}
+    for idx, chunk in enumerate(raw_chunks):
+        if not isinstance(chunk, dict):
+            continue
+        web = chunk.get("web")
+        if not isinstance(web, dict):
+            continue
+        url = sanitize_public_url(web.get("uri") or web.get("url"))
+        if url is None:
+            continue
+        entry: JSONDict = {"url": url}
+        title = web.get("title")
+        if isinstance(title, str) and title.strip():
+            entry["title"] = title.strip()[:180]
+        indexed[idx] = entry
+    cited_indices: list[int] = []
+    raw_supports = grounding.get("groundingSupports")
+    if isinstance(raw_supports, list):
+        for support in raw_supports:
+            if not isinstance(support, dict):
+                continue
+            chunk_indices = support.get("groundingChunkIndices")
+            if isinstance(chunk_indices, list):
+                for idx in chunk_indices:
+                    if isinstance(idx, int) and idx in indexed:
+                        cited_indices.append(idx)
+    ordered_indices = dict.fromkeys([*cited_indices, *indexed])
+    deduped: dict[str, JSONDict] = {}
+    for idx in ordered_indices:
+        entry = indexed[idx]
+        deduped.setdefault(str(entry["url"]), entry)
+    return tuple(deduped.values())[:6], query_count
+
+
+def _gemini_usage_fields(data: JSONDict, *, query_count: int) -> JSONDict | None:
+    usage_meta = data.get("usageMetadata")
+    parsed: JSONDict = {}
+    if isinstance(usage_meta, dict):
+        raw_prompt = usage_meta.get("promptTokenCount")
+        tool_use_prompt = usage_meta.get("toolUsePromptTokenCount")
+        candidates_tokens = usage_meta.get("candidatesTokenCount")
+        thoughts_tokens = usage_meta.get("thoughtsTokenCount")
+        total_tokens = usage_meta.get("totalTokenCount")
+        cached_tokens = usage_meta.get("cachedContentTokenCount")
+        if isinstance(raw_prompt, int):
+            parsed["prompt_tokens"] = raw_prompt + (
+                tool_use_prompt if isinstance(tool_use_prompt, int) else 0
+            )
+        if isinstance(candidates_tokens, int) or isinstance(thoughts_tokens, int):
+            parsed["completion_tokens"] = (
+                candidates_tokens if isinstance(candidates_tokens, int) else 0
+            ) + (thoughts_tokens if isinstance(thoughts_tokens, int) else 0)
+        if isinstance(thoughts_tokens, int):
+            parsed["reasoning_tokens"] = thoughts_tokens
+        if isinstance(total_tokens, int):
+            parsed["total_tokens"] = total_tokens
+        if isinstance(cached_tokens, int):
+            parsed["prompt_cache_hit_tokens"] = cached_tokens
+    if query_count > 0:
+        parsed["tool_search"] = query_count
+    return parsed or None
+
+
 class OpenAICompatibleChatProvider:
     """One request per complete call; SDK retries disabled for visible budget accounting."""
 
@@ -231,6 +298,7 @@ class OpenAICompatibleChatProvider:
         if not api_key.strip():
             raise ValueError("An API key is required for the real model provider")
         self.config = config
+        self._api_key = api_key
         self._owns_client = client is None
         self._client = (
             client.with_options(max_retries=0)
@@ -260,6 +328,7 @@ class OpenAICompatibleChatProvider:
             requires_reasoning_history=self._thinking_enabled,
             request_settings=settings,
             web_search=self._web_search_available,
+            web_search_tool_name=GOOGLE_SEARCH if self._is_gemini else DS_SEARCH,
         )
 
     @property
@@ -273,10 +342,112 @@ class OpenAICompatibleChatProvider:
 
     @property
     def _web_search_available(self) -> bool:
-        return (
-            self.config.provider == "deepseek"
-            and self.config.model == "deepseek-flash"
-            and self.config.supports_tools
+        if not self.config.supports_tools:
+            return False
+        if self.config.provider == "deepseek" and self.config.model == "deepseek-flash":
+            return True
+        return self.config.provider == "gemini" and self.config.model in {
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+        }
+
+    def _gemini_generate_content_url(self) -> str:
+        base = self.config.base_url.rstrip("/")
+        if base.endswith("/openai"):
+            base = base[: -len("/openai")]
+        return f"{base}/models/{self.config.model}:generateContent"
+
+    async def _complete_gemini_web_search(self, request: ModelRequest) -> AssistantReply:
+        if not self._web_search_available or request.tools:
+            raise ProviderError("Gemini Google Search requires a separate Gemini request")
+        if len(request.messages) != 1 or request.messages[0].role != "user":
+            raise ProviderError("Gemini Google Search accepts one public query")
+        payload: JSONDict = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": request.messages[0].content}],
+                }
+            ],
+            "tools": [{"googleSearch": {}}],
+            "generationConfig": {
+                "maxOutputTokens": min(request.max_output_tokens, self.config.max_output_tokens),
+                "thinkingConfig": {"thinkingLevel": "low"},
+            },
+        }
+        headers = {
+            "x-goog-api-key": self._api_key,
+            "Content-Type": "application/json",
+        }
+        try:
+            response = await self._client._client.post(
+                self._gemini_generate_content_url(),
+                headers=headers,
+                json=payload,
+                timeout=self.config.request_timeout_seconds,
+            )
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                "Model request timed out; no response was committed", retryable=True
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                "Model connection failed; no response was committed", retryable=True
+            ) from exc
+
+        if response.status_code >= 400:
+            raise ProviderError(
+                f"Model API returned HTTP {response.status_code}; check provider configuration",
+                retryable=response.status_code in (408, 409, 429)
+                or 500 <= response.status_code <= 599,
+                retry_after_seconds=parse_retry_after(response.headers.get("retry-after")),
+                status_code=response.status_code,
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderError(
+                "Model protocol failed; no response was committed", retryable=False
+            ) from exc
+        if not isinstance(data, dict):
+            raise ProviderError(
+                "Model protocol failed; no response was committed", retryable=False
+            )
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+            usage = _gemini_usage_fields(data, query_count=0)
+            raise ProviderError(
+                "Expected at least one candidate from Gemini Google Search", usage=usage
+            )
+        candidate = candidates[0]
+        sources, query_count = _gemini_public_sources(candidate)
+        usage = _gemini_usage_fields(data, query_count=query_count)
+        content = candidate.get("content")
+        text_parts: list[str] = []
+        if isinstance(content, dict) and isinstance(content.get("parts"), list):
+            for part in content["parts"]:
+                if (
+                    isinstance(part, dict)
+                    and isinstance(part.get("text"), str)
+                    and not part.get("thought")
+                ):
+                    text_parts.append(part["text"])
+        raw_finish = candidate.get("finishReason")
+        if raw_finish == "STOP":
+            stop_reason = "stop"
+        elif raw_finish == "MAX_TOKENS":
+            stop_reason = "length"
+        elif isinstance(raw_finish, str) and raw_finish:
+            stop_reason = raw_finish.lower()
+        else:
+            stop_reason = "stop"
+        model_version = data.get("modelVersion")
+        return AssistantReply(
+            text="".join(text_parts).strip(),
+            stop_reason=stop_reason,
+            usage=usage,
+            provider_model=model_version if isinstance(model_version, str) else self.config.model,
+            web_sources=sources,
         )
 
     @property
@@ -321,6 +492,8 @@ class OpenAICompatibleChatProvider:
         tools = list(request.tools)
         extra_body = self._vendor_parameters(disable_thinking=request.disable_thinking)
         if request.web_search:
+            if self._is_gemini:
+                return await self._complete_gemini_web_search(request)
             if not self._web_search_available or tools:
                 raise ProviderError(
                     "DeepSeek server search requires a separate DeepSeek Flash request"

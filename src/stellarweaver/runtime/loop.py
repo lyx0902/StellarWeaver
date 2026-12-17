@@ -48,7 +48,7 @@ from stellarweaver.instructions import (
     InstructionLoadError,
     InstructionProjection,
 )
-from stellarweaver.policy import DS_SEARCH
+from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH
 from stellarweaver.providers.base import ModelProvider, ProviderError
 from stellarweaver.runtime.budget import Preflight, empty_preflight, finish_cleanup
 from stellarweaver.runtime.repair import RepairController
@@ -60,7 +60,7 @@ from stellarweaver.runtime.task_evidence import TaskEvidence
 from stellarweaver.session.journal import RunJournal
 from stellarweaver.session.store import SessionBusy, SessionStore
 from stellarweaver.tools.registry import ReadDispatch, ToolRegistry
-from stellarweaver.tools.web_search import register_search
+from stellarweaver.tools.web_search import register_search, register_tavily_search
 from stellarweaver.tools.workspace import ToolError
 
 EventSink = Callable[[AgentEvent], None | Awaitable[None]]
@@ -299,6 +299,7 @@ class Agent:
         system_prompt: str | None = None,
         project_context: bool = True,
         enable_web_search: bool = False,
+        tavily_api_key: str | None = None,
         harness_config: HarnessConfig | None = None,
         enforce_run_budget: bool = True,
         adaptive_round_retention: bool = False,
@@ -331,6 +332,8 @@ class Agent:
         self._context_rates: deque[float] = deque(maxlen=6)
         self._context_baseline: ContextBaseline | None = None
         self.set_provider(provider)
+        if self._enable_web_search and tavily_api_key:
+            register_tavily_search(self.registry, api_key=tavily_api_key)
         self.limits = limits or LimitsConfig()
         self.enforce_run_budget = enforce_run_budget
         self.enforce_exploration_caps = enforce_exploration_caps
@@ -1102,8 +1105,14 @@ class Agent:
         self._context_baseline = None
         if self._enable_web_search:
             self.registry.unregister(DS_SEARCH)
-            if provider.capabilities().web_search:
-                register_search(self.registry, self._lookup_web)
+            self.registry.unregister(GOOGLE_SEARCH)
+            capabilities = provider.capabilities()
+            if capabilities.web_search:
+                register_search(
+                    self.registry,
+                    self._lookup_web,
+                    tool_name=capabilities.web_search_tool_name,
+                )
 
     async def _lookup_web(self, query: str) -> AssistantReply:
         message = Message(
@@ -1111,8 +1120,11 @@ class Agent:
             "Search the public web now using the tool. Return a brief summary based on "
             "retrieved sources. Public search query:\n" + query,
         )
+        search_limit = (
+            2048 if self.provider.capabilities().web_search_tool_name == GOOGLE_SEARCH else 1024
+        )
         request = ModelRequest(
-            (message,), max_output_tokens=min(1024, self.max_output_tokens), web_search=True
+            (message,), max_output_tokens=min(search_limit, self.max_output_tokens), web_search=True
         )
         try:
             reply = await self._request_model(request, ContextSize(estimate_tokens(message.recorded())))
@@ -1121,7 +1133,9 @@ class Agent:
         except ProviderError as exc:
             raise ToolError("WEB_SEARCH_FAILED", str(exc)) from exc
         if reply.stop_reason not in {"stop", "length"}:
-            raise ToolError("WEB_SEARCH_INCOMPLETE", "DeepSeek could not complete the web search.")
+            raise ToolError(
+                "WEB_SEARCH_INCOMPLETE", "Web search provider could not complete the web search."
+            )
         return reply
 
     def _failed_output_estimate(
@@ -1186,11 +1200,17 @@ class Agent:
                 "exploration_id": exploration.identity,
                 "exploration_phase": "finalize" if exploration.finalizing else "gather",
             }
-        if request.web_search or request.disable_thinking:
+        if request.web_search:
+            if capabilities.web_search_tool_name == GOOGLE_SEARCH:
+                settings["thinking"] = "enabled"
+                settings["reasoning_effort"] = "low"
+            else:
+                settings["thinking"] = "disabled"
+                settings.pop("reasoning_effort", None)
+            settings["purpose"] = capabilities.web_search_tool_name
+        elif request.disable_thinking:
             settings["thinking"] = "disabled"
             settings.pop("reasoning_effort", None)
-        if request.web_search:
-            settings["purpose"] = DS_SEARCH
         retries = min(1, self.max_retries) if exploration is not None else self.max_retries
         repetition_retries = 0
         for retry_index in range(retries + 1):

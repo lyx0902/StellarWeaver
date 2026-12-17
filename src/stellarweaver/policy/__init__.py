@@ -12,8 +12,23 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from stellarweaver.config import PolicyPreset
-from stellarweaver.policy.risk import DS_SEARCH as DS_SEARCH
-from stellarweaver.policy.risk import POLICY_VERSION, assess, fingerprint
+from stellarweaver.policy.risk import (
+    DS_SEARCH as DS_SEARCH,
+)
+from stellarweaver.policy.risk import (
+    GOOGLE_SEARCH as GOOGLE_SEARCH,
+)
+from stellarweaver.policy.risk import (
+    POLICY_VERSION,
+    assess,
+    fingerprint,
+)
+from stellarweaver.policy.risk import (
+    TAV_SEARCH as TAV_SEARCH,
+)
+from stellarweaver.policy.risk import (
+    WEB_SEARCH_TOOLS as WEB_SEARCH_TOOLS,
+)
 
 READ_TOOLS = frozenset(
     {
@@ -31,10 +46,12 @@ READ_TOOLS = frozenset(
         "delegate_exploration",
         "update_plan",
         DS_SEARCH,
+        GOOGLE_SEARCH,
+        TAV_SEARCH,
     }
 )
 EDIT_TOOLS = frozenset({"create_file", "edit_file", "apply_patch"})
-BENCHMARK_TOOLS = (READ_TOOLS - {DS_SEARCH, "update_plan"}) | EDIT_TOOLS
+BENCHMARK_TOOLS = (READ_TOOLS - WEB_SEARCH_TOOLS - {"update_plan"}) | EDIT_TOOLS
 DEVELOPMENT_TOOLS = frozenset(
     {"run_tests", "discover_tests", "check_syntax", "run_linter", "run_python_snippet"}
 )
@@ -384,7 +401,9 @@ class PolicyEngine:
         if tool in READ_TOOLS and not force_approval:
             return {
                 "decision": "allow",
-                "reason": "Public web search" if tool == DS_SEARCH else "Built-in workspace read",
+                "reason": "Public web search"
+                if tool in WEB_SEARCH_TOOLS
+                else "Built-in workspace read",
             }
         if self.preset == "benchmark":
             return {"decision": "allow", "reason": "Frozen benchmark policy"}

@@ -87,6 +87,7 @@ class ModelCapabilities:
     requires_reasoning_history: bool = False
     request_settings: JSONDict = field(default_factory=dict)
     web_search: bool = False
+    web_search_tool_name: str = "ds_search"
 
 
 @dataclass(frozen=True)

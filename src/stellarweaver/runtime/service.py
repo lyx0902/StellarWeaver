@@ -75,6 +75,7 @@ def build_agent(
     completion_check: CompletionCheck | None = None,
     chat_only: bool = False,
     enable_web_search: bool = False,
+    tavily_api_key: str | None = None,
     hooks: HookManager | None = None,
     command_boundary: str | None = None,
     allow_sandbox_development: bool = False,
@@ -127,13 +128,15 @@ def build_agent(
         max_retry_delay_seconds=config.retry.max_delay_seconds,
         max_output_tokens=config.model.max_output_tokens,
         system_prompt="You are StellarWeaver. Answer the user's questions in their language. "
-        "This conversation has no project. If ds_search is available, use it for requested web "
-        "lookups and time-sensitive facts. Link the sources you actually used."
+        "This conversation has no project. If a web search tool (ds_search, google_search, or "
+        "tav_search) is available, use it for requested web lookups and time-sensitive facts. "
+        "Link the sources you actually used."
         if chat_only
         else None,
         project_context=not chat_only,
         completion_check=completion_check,
         enable_web_search=enable_web_search,
+        tavily_api_key=tavily_api_key,
         enforce_run_budget=enforce_run_budget,
         adaptive_round_retention=adaptive_round_retention,
         enforce_exploration_caps=enforce_exploration_caps,
