@@ -14,6 +14,7 @@ from stellarweaver.web.terminal_experiments import (
     TerminalReport,
     compare_terminal,
     parse_experiment_timestamp,
+    project_terminal_report,
 )
 
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
@@ -200,7 +201,7 @@ class PublishedExperiments:
             data = _security(data)
         elif data.get("manifest", {}).get("suite") == "terminal_bench":
             kind, title = "terminal_bench", name
-            data = TerminalReport.model_validate(data).model_dump(mode="json")
+            data = project_terminal_report(TerminalReport.model_validate(data))
         else:
             raise ValueError("Unsupported report suite")
         return kind, title, checksum, data

@@ -373,6 +373,56 @@ def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
     }
 
 
+def project_terminal_report(report: TerminalReport) -> JSONDict:
+    """Read-only Web projection that recovers verifiable per-trial Critic telemetry
+    from legacy archives without modifying files on disk.
+
+    When a legacy summary carries a non-null count/cost without per-trial evidence
+    (e.g. an older publisher coerced missing -> 0), omit its coverage entry so the
+    UI displays '历史覆盖未知' rather than guessing true zero or missing.
+    """
+    dumped = report.model_dump(mode="json")
+    summary = dumped.get("summary")
+    trials = dumped.get("trials")
+    if (
+        not isinstance(summary, dict)
+        or not isinstance(trials, list)
+        or summary.get("critic_telemetry_coverage") is not None
+    ):
+        return dumped
+    extras = _critic_summary_extras(summary, trials)
+    if not extras:
+        return dumped
+    raw_cov = extras.get("critic_telemetry_coverage")
+    if not isinstance(raw_cov, dict):
+        return dumped
+    metric_pairs = (
+        ("critic_handoff_trials", "handoff_triggered"),
+        ("critic_blocking_findings", "blocking_findings"),
+        ("critic_warning_findings", "warning_findings"),
+        ("critic_verified_warning_findings", "verified_warning_findings"),
+        ("critic_total_wall_seconds", "wall_seconds"),
+        ("post_critic_parent_wall_seconds", "post_parent_wall_seconds"),
+        ("critic_total_estimated_cost_usd", "estimated_cost_usd"),
+    )
+    resolved_cov: dict[str, dict[str, int]] = {}
+    for summary_key, cov_key in metric_pairs:
+        cov_entry = raw_cov.get(cov_key)
+        if not isinstance(cov_entry, dict):
+            continue
+        observed = int(cov_entry.get("observed", 0))
+        if observed > 0:
+            summary[summary_key] = extras[summary_key]
+            resolved_cov[cov_key] = cov_entry
+        elif summary.get(summary_key) is None:
+            resolved_cov[cov_key] = cov_entry
+        # Else: legacy summary has a non-null value with 0 per-trial observations ->
+        # leave summary[summary_key] intact and omit cov_key so UI marks '历史覆盖未知'.
+    if resolved_cov:
+        summary["critic_telemetry_coverage"] = resolved_cov
+    return dumped
+
+
 def build_publication(job_dir: Path) -> TerminalReport:
     from stellarweaver.evals.terminal_bench import (
         aggregate_trial_reports,

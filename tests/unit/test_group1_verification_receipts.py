@@ -359,3 +359,59 @@ def test_p111_full_argv_identity_missing_framework_isolation_and_inspection_flag
     report = evaluate_completion_gate((), [fail_res, pass_res], final_text="All tests passed.", evidence=ev)
     assert report.passed is True
 
+
+def test_p111_exit_code_5_clean_zero_tests_is_unconfirmed_and_does_not_clear_prior_failure(
+    tmp_path: Path,
+) -> None:
+    """Python 3.12 unittest / pytest exit code 5 (NO TESTS RAN) is unconfirmed, not failed,
+    and still MUST NOT clear an earlier unresolved failure."""
+    delivery = Delivery(tmp_path, tmp_path / "state", isolated=False)
+    delivery.begin()
+    delivery.started({"operation_id": "z1", "tool": "run_command", "argv": ["python", "-m", "unittest", "-q"]})
+    delivery.result(
+        ToolResult(
+            "z1",
+            "z1",
+            "run_command",
+            "error",
+            "",
+            {
+                "argv": ["python", "-m", "unittest", "-q"],
+                "exit_code": 5,
+                "stderr": "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n",
+            },
+        )
+    )
+    rep_only = delivery.report("r1", {"run_status": "completed"})
+    assert rep_only["verification"] == "unconfirmed"
+    assert rep_only["checks"][0]["observed"] == "unconfirmed"
+
+    # Now fail first, then rerun with exit code 5 -> earlier failure MUST remain unresolved.
+    d2 = Delivery(tmp_path, tmp_path / "state2", isolated=False)
+    d2.begin()
+    d2.started({"operation_id": "f1", "tool": "run_command", "argv": ["python", "-m", "unittest", "-q"]})
+    d2.result(
+        ToolResult(
+            "f1",
+            "f1",
+            "run_command",
+            "error",
+            "FAIL",
+            {"argv": ["python", "-m", "unittest", "-q"], "exit_code": 1, "stderr": "FAILED (failures=1)\n"},
+        )
+    )
+    d2.started({"operation_id": "f2", "tool": "run_command", "argv": ["python", "-m", "unittest", "-q"]})
+    d2.result(
+        ToolResult(
+            "f2",
+            "f2",
+            "run_command",
+            "error",
+            "",
+            {"argv": ["python", "-m", "unittest", "-q"], "exit_code": 5, "stderr": "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n"},
+        )
+    )
+    rep2 = d2.report("r2", {"run_status": "completed"})
+    assert rep2["verification_summary"]["has_unresolved_failure"] is True
+    assert rep2["verification_summary"]["safe_to_continue"] is False
+

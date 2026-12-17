@@ -348,3 +348,173 @@ def test_terminal_publication_projects_critic_handoff_telemetry(
     assert trial.post_critic_parent_model_calls == 34
     assert trial.post_critic_parent_tool_calls == 33
     assert trial.critic_workspace_audit_status == "unchanged"
+
+
+def test_p123_publication_and_read_projection_cover_missing_zero_partial_no_critic_missing_lock_and_legacy_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Backend end-to-end JSON generation & read projection for P1.2-3."""
+    sha = "d" * 64
+
+    def _base_row(name: str, idx: int, *, lock_status: str = "valid", planned: bool | None = True) -> dict:
+        return {
+            "task_name": name,
+            "task_digest": f"sha256:{sha}",
+            "task_checksum": sha,
+            "planned_index": idx if planned is True else None,
+            "planned": planned,
+            "lock_status": lock_status,
+            "receipt_status": "present" if lock_status == "valid" else "lock_absent",
+            "harbor_result_present": True,
+            "agent_report_present": True,
+            "verdict": "passed",
+            "reward": 1.0,
+            "reward_valid": True,
+            "harbor_version": "0.25.0",
+            "code_sha": sha[:40],
+            "planned_agent": "StellarWeaver" if planned is True else None,
+            "planned_model": "fixture/model" if planned is True else None,
+            "tools_sha256": sha,
+            "config_sha256": sha,
+            "reported_input_tokens": 100,
+            "reported_output_tokens": 20,
+            "usage_accounting_version": 2,
+            "usage_accounting_source": "events",
+            "outcome": {"run_status": "completed", "duration_ms": 1000},
+        }
+
+    def _write_lock(job_dir: Path, names: list[str]) -> None:
+        lock = {
+            "created_at": "2026-12-17T08:00:00Z",
+            "trials": [
+                {
+                    "task": {"name": n},
+                    "agent": {"name": "StellarWeaver"},
+                    "environment": {"type": "docker"},
+                    "verifier": {"disable": False},
+                }
+                for n in names
+            ],
+        }
+        (job_dir / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
+
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+
+    # 1) All missing Critic telemetry -> None (never 0), coverage 0/2
+    d1 = tmp_path / "job_missing"
+    d1.mkdir()
+    _write_lock(d1, ["t1", "t2"])
+    rows_missing = [
+        {**_base_row("t1", 0), "critic_mode": "active", "critic_run_state": "completed"},
+        {**_base_row("t2", 1), "critic_mode": "active", "critic_run_state": "completed"},
+    ]
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _p: rows_missing)
+    pub_missing = build_publication(d1)
+    assert pub_missing.summary.critic_blocking_findings is None
+    assert pub_missing.summary.critic_warning_findings is None
+    assert pub_missing.summary.critic_handoff_trials is None
+    assert pub_missing.summary.critic_total_estimated_cost_usd is None
+    assert pub_missing.summary.critic_telemetry_coverage is not None
+    assert pub_missing.summary.critic_telemetry_coverage["warning_findings"] == {"observed": 0, "total": 2}
+    (reports_dir / "tb-missing.json").write_text(pub_missing.model_dump_json(), encoding="utf-8")
+
+    # 2) All true zero -> 0, coverage 2/2
+    d2 = tmp_path / "job_zero"
+    d2.mkdir()
+    _write_lock(d2, ["t1", "t2"])
+    rows_zero = [
+        {
+            **_base_row("t1", 0),
+            "critic_mode": "active",
+            "critic_run_state": "completed",
+            "critic_handoff_triggered": False,
+            "critic_blocking_findings": 0,
+            "critic_warning_findings": 0,
+            "critic_verified_warning_findings": 0,
+            "critic_wall_seconds": 0.0,
+            "critic_estimated_cost_usd": 0.0,
+        },
+        {
+            **_base_row("t2", 1),
+            "critic_mode": "active",
+            "critic_run_state": "completed",
+            "critic_handoff_triggered": False,
+            "critic_blocking_findings": 0,
+            "critic_warning_findings": 0,
+            "critic_verified_warning_findings": 0,
+            "critic_wall_seconds": 0.0,
+            "critic_estimated_cost_usd": 0.0,
+        },
+    ]
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _p: rows_zero)
+    pub_zero = build_publication(d2)
+    assert pub_zero.summary.critic_blocking_findings == 0
+    assert pub_zero.summary.critic_warning_findings == 0
+    assert pub_zero.summary.critic_handoff_trials == 0
+    assert pub_zero.summary.critic_total_estimated_cost_usd == 0.0
+    assert pub_zero.summary.critic_telemetry_coverage is not None
+    assert pub_zero.summary.critic_telemetry_coverage["warning_findings"] == {"observed": 2, "total": 2}
+
+    # 3) Partial (0, missing, 2) -> subtotal 2, coverage 2/3
+    d3 = tmp_path / "job_partial"
+    d3.mkdir()
+    _write_lock(d3, ["t1", "t2", "t3"])
+    rows_partial = [
+        {**_base_row("t1", 0), "critic_mode": "active", "critic_warning_findings": 0, "critic_estimated_cost_usd": 0.05},
+        {**_base_row("t2", 1), "critic_mode": "active"},
+        {**_base_row("t3", 2), "critic_mode": "active", "critic_warning_findings": 2, "critic_estimated_cost_usd": 0.10},
+    ]
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _p: rows_partial)
+    pub_partial = build_publication(d3)
+    assert pub_partial.summary.critic_warning_findings == 2
+    assert pub_partial.summary.critic_total_estimated_cost_usd == 0.15
+    assert pub_partial.summary.critic_telemetry_coverage is not None
+    assert pub_partial.summary.critic_telemetry_coverage["warning_findings"] == {"observed": 2, "total": 3}
+
+    # 4) No Critic ordinary batch -> all Critic fields remain None & coverage omitted
+    d4 = tmp_path / "job_no_critic"
+    d4.mkdir()
+    _write_lock(d4, ["t1"])
+    rows_plain = [_base_row("t1", 0)]
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _p: rows_plain)
+    pub_plain = build_publication(d4)
+    assert pub_plain.summary.critic_telemetry_coverage is None
+    assert pub_plain.summary.critic_warning_findings is None
+
+    # 5) Missing lock -> planned_denominator_verifiable=False, lock_status='absent'
+    d5 = tmp_path / "job_nolock"
+    d5.mkdir()
+    rows_nolock = [
+        {**_base_row("t1", 0, lock_status="absent", planned=None), "critic_mode": "active", "critic_warning_findings": 1},
+    ]
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _p: rows_nolock)
+    pub_nolock = build_publication(d5)
+    assert pub_nolock.summary.lock_status == "absent"
+    assert pub_nolock.summary.planned_denominator_verifiable is False
+    assert pub_nolock.summary.critic_warning_findings == 1
+    assert pub_nolock.summary.critic_telemetry_coverage is not None
+    assert pub_nolock.summary.critic_telemetry_coverage["warning_findings"] == {"observed": 1, "total": 1}
+
+    # 6) Legacy archived JSON where old publisher coerced missing -> 0 & omitted coverage:
+    # read projection MUST preserve file untouched on disk, recover verifiable per-trial metrics,
+    # and leave unrecoverable coerced metrics without coverage (so UI marks '历史覆盖未知').
+    legacy_payload = pub_partial.model_dump(mode="json")
+    legacy_payload["summary"]["critic_telemetry_coverage"] = None
+    legacy_payload["summary"]["critic_blocking_findings"] = 0  # coerced by legacy publisher
+    for tr in legacy_payload["trials"]:
+        tr["critic_blocking_findings"] = None
+    legacy_path = reports_dir / "tb-legacy.json"
+    raw_before = json.dumps(legacy_payload)
+    legacy_path.write_text(raw_before, encoding="utf-8")
+
+    library = PublishedExperiments(tmp_path / "report.json")
+    detail = library.detail("tb-legacy")["report"]
+    # Disk file never mutated by read projection
+    assert legacy_path.read_text(encoding="utf-8") == raw_before
+    # Verifiable warning_findings recovered from per-trial rows
+    assert detail["summary"]["critic_warning_findings"] == 2
+    assert detail["summary"]["critic_telemetry_coverage"]["warning_findings"] == {"observed": 2, "total": 3}
+    # Legacy coerced blocking_findings=0 has 0 per-trial evidence -> coverage omitted ('历史覆盖未知')
+    assert detail["summary"]["critic_blocking_findings"] == 0
+    assert "blocking_findings" not in detail["summary"]["critic_telemetry_coverage"]

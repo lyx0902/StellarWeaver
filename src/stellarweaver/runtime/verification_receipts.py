@@ -38,6 +38,10 @@ _PYTEST_ZERO_RE = re.compile(
     r"(?:\bno tests ran\b|\bcollected 0 items\b|\b0 passed\b(?!.*\b[1-9]\d*\s+passed\b)|\bno tests found\b)",
     re.IGNORECASE,
 )
+_COLLECTION_ERROR_RE = re.compile(
+    r"(?:Traceback\s*\(most\s+recent\s+call\s+last\)|\bImportError\b|\bModuleNotFoundError\b|\bSyntaxError\b|\bERROR\s*:|\bFAILED\s*\()",
+    re.IGNORECASE,
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _SHELL_SEP_RE = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 
@@ -470,6 +474,10 @@ def classify_delivery_check(
         return "cancelled", skipped, zero_tests
     if code == "COMMAND_TIMEOUT":
         return "timed_out", skipped, zero_tests
+    # Clean zero-test discovery (pytest / Python 3.12 unittest exit code 5 without errors)
+    # is unconfirmed (never valid_pass, and still cannot clear an earlier unresolved failure).
+    if exit_code == 5 and zero_tests and not _COLLECTION_ERROR_RE.search(f"{stdout}\n{stderr}"):
+        return "unconfirmed", skipped, True
     # Real failure takes precedence over zero-test output (e.g. ImportError + Ran 0 tests).
     if (exit_code is not None and exit_code != 0) or status == "error":
         return "failed", skipped, zero_tests
@@ -538,6 +546,13 @@ def parse_tool_receipt(result: ToolResult, seq_index: int) -> VerificationReceip
         observed = "cancelled"
     elif data.get("code") == "COMMAND_TIMEOUT":
         observed = "timed_out"
+    elif (
+        exit_code == 5
+        and zero_tests
+        and "test" in categories
+        and not _COLLECTION_ERROR_RE.search(f"{stdout}\n{stderr}")
+    ):
+        observed = "unconfirmed"
     elif (exit_code is not None and exit_code != 0) or result.status == "error":
         observed = "failed"
     elif skipped:

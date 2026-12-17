@@ -254,3 +254,124 @@ async def test_cli_steering_supersedes_unstarted_tools_without_repair_failure(tm
     # Verify sqlite connection is closed cleanly.
     with pytest.raises(sqlite3.ProgrammingError):
         store.connection.execute("SELECT 1")
+
+
+async def test_real_chatloop_auto_pauses_queue_on_cancel_during_lsp_without_manual_call(
+    tmp_path: Path,
+) -> None:
+    """Real ChatLoop + SQLite + Agent + blocking LSP: /cancel must automatically pause
+    the follow-up queue (test never calls inbox.pause_queue) while preserving the edit receipt."""
+    import hashlib
+    import json
+
+    from stellarweaver.changes import ChangesManager
+    from stellarweaver.config import HarnessConfig
+
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    target = workspace / "app.py"
+    target.write_text("value = 1\n", encoding="utf-8", newline="\n")
+    before_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+
+    entered_lsp = asyncio.Event()
+
+    class _BarrierLsp:
+        timeout_seconds = 5.0
+
+        async def diagnose_edit(
+            self,
+            path: Path,
+            relative: str,
+            *,
+            before_bytes: bytes | None,
+            after_bytes: bytes,
+            after_sha256: str | None = None,
+            budget_seconds: float | None = None,
+            max_items: int | None = None,
+        ) -> dict[str, object]:
+            del path, relative, before_bytes, after_bytes, after_sha256, budget_seconds, max_items
+            entered_lsp.set()
+            await asyncio.Future[None]()
+            return {}
+
+        async def aclose(self) -> None:
+            return None
+
+    calls = (
+        ToolCall(
+            "e1",
+            "edit_file",
+            json.dumps(
+                {
+                    "path": "app.py",
+                    "expected_sha256": before_hash,
+                    "old_text": "value = 1",
+                    "new_text": "value = 2",
+                }
+            ),
+        ),
+        ToolCall("c2", "create_file", json.dumps({"path": "never.py", "content": "x = 1\n"})),
+    )
+    model = FakeModel([AssistantReply(tool_calls=calls, stop_reason="tool_calls")])
+    harness = HarnessConfig(post_edit_syntax_hook=True, post_edit_lsp_diagnostics=True)
+    ui, output = _quiet_ui()
+    active_queue: asyncio.Queue[str] = asyncio.Queue()
+    idle_inputs = iter(["edit app.py", "/exit"])
+
+    async def reader(prompt: str) -> str:
+        if prompt.startswith("[active]"):
+            return await active_queue.get()
+        return next(idle_inputs)
+
+    with SessionStore(workspace, data_dir=tmp_path / "state") as store:
+        inbox = CliSteeringInbox(store)
+        engine = PolicyEngine("auto", workspace=workspace)
+        registry = ToolRegistry(
+            workspace, engine, artifacts_dir=store.artifacts_dir, harness=harness
+        )
+        registry.lsp_diagnostics = _BarrierLsp()  # type: ignore[assignment]
+        agent = Agent(model, registry, store=store, on_event=ui.event, harness_config=harness)
+        agent.steering = inbox
+
+        async def run(task: str, continued: bool) -> RunOutcome:
+            del continued
+            inbox.reset_for_run()
+            return await agent.continue_run(task) if agent.messages else await agent.run(task)
+
+        chat = ChatLoop(
+            reader,
+            run,
+            ui,
+            lambda: "ok",
+            install_signal_handler=False,
+            steering=inbox,
+            concurrent_input=True,
+        )
+        chat_task = asyncio.create_task(chat.run())
+        await asyncio.wait_for(entered_lsp.wait(), timeout=5)
+        await active_queue.put("/queue follow-up must pause automatically")
+        for _ in range(40):
+            if inbox.list_queue():
+                break
+            await asyncio.sleep(0.02)
+        assert len(inbox.list_queue()) == 1
+        await active_queue.put("/cancel")
+        assert await asyncio.wait_for(chat_task, timeout=8) == 0
+
+        # Real ChatLoop paused the follow-up queue on its own (zero manual pause_queue calls).
+        assert inbox.list_queue() == []
+        assert "Paused 1 queued follow-up(s)" in output.getvalue()
+        assert target.read_text(encoding="utf-8") == "value = 2\n"
+        assert not (workspace / "never.py").exists()
+        assert agent.results[0].status == "ok"
+        assert agent.results[0].data["lsp_meta"]["status"] == "cancelled"
+        assert agent.results[1].status == "cancelled"
+
+        snap = SessionStore.inspect(store.path, workspace=workspace)
+        assert any(
+            item["kind"] == "follow_up" and item["state"] == "paused"
+            for item in snap.run_inputs
+        )
+        undo_report = await ChangesManager(registry.workspace, store, engine).undo()
+        assert undo_report["status"] == "ok"
+        assert target.read_text(encoding="utf-8") == "value = 1\n"

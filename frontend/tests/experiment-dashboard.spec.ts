@@ -186,3 +186,160 @@ test('experiment dashboard keeps planned denominators and explains excluded pair
   await page.goBack()
   await expect(panel).toBeVisible()
 })
+
+test('experiment dashboard distinguishes missing, true zero, and partial Critic telemetry coverage', async ({ page }) => {
+  const rows = [
+    { id: 'tb-partial', title: '部分采集批次', kind: 'terminal_bench', planned: 3 },
+    { id: 'tb-missing', title: '全缺失历史批次', kind: 'terminal_bench', planned: 2 },
+    { id: 'tb-zero', title: '全零真实采集批次', kind: 'terminal_bench', planned: 2 },
+    { id: 'tb-nolock', title: '无计划锁批次', kind: 'terminal_bench', planned: null },
+    { id: 'tb-legacy', title: '旧存档历史批次', kind: 'terminal_bench', planned: 2 },
+  ]
+  const reports: Record<string, unknown> = {
+    'tb-partial': {
+      manifest: { lock_sha256: 'a'.repeat(64) },
+      summary: {
+        tasks: 3, observed_receipts: 3, batch_complete: true, lock_status: 'valid', resolved_rate: 0.67,
+        passed: 2, failed: 1, timeout: 0, unscored: 0, missing_receipt: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: 1, critic_blocking_findings: 0,
+        critic_warning_findings: 2, critic_verified_warning_findings: 1,
+        critic_total_estimated_cost_usd: 0.15,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 2, total: 3 },
+          blocking_findings: { observed: 2, total: 3 },
+          warning_findings: { observed: 2, total: 3 },
+          verified_warning_findings: { observed: 2, total: 3 },
+          wall_seconds: { observed: 0, total: 3 },
+          post_parent_wall_seconds: { observed: 0, total: 3 },
+          estimated_cost_usd: { observed: 2, total: 3 },
+        },
+      },
+      trials: [
+        { task_name: 't1', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: ['pass'], critic_warning_findings: 0, critic_estimated_cost_usd: 0.05 },
+        { task_name: 't2', planned_index: 1, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: [] },
+        { task_name: 't3', planned_index: 2, verdict: 'failed', receipt_status: 'present', reward: 0, reward_valid: true, critic_mode: 'active', critic_verdicts: ['fail'], critic_warning_findings: 2, critic_estimated_cost_usd: 0.10 },
+      ],
+    },
+    'tb-missing': {
+      manifest: { lock_sha256: 'a'.repeat(64) },
+      summary: {
+        tasks: 2, observed_receipts: 2, batch_complete: true, lock_status: 'valid', resolved_rate: 0.5,
+        passed: 1, failed: 1, timeout: 0, unscored: 0, missing_receipt: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: null, critic_blocking_findings: null,
+        critic_warning_findings: null, critic_verified_warning_findings: null,
+        critic_total_estimated_cost_usd: null,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 0, total: 2 },
+          blocking_findings: { observed: 0, total: 2 },
+          warning_findings: { observed: 0, total: 2 },
+          verified_warning_findings: { observed: 0, total: 2 },
+          wall_seconds: { observed: 0, total: 2 },
+          post_parent_wall_seconds: { observed: 0, total: 2 },
+          estimated_cost_usd: { observed: 0, total: 2 },
+        },
+      },
+      trials: [
+        { task_name: 'm1', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: [] },
+        { task_name: 'm2', planned_index: 1, verdict: 'failed', receipt_status: 'present', reward: 0, reward_valid: true, critic_mode: 'active', critic_verdicts: [] },
+      ],
+    },
+    'tb-zero': {
+      manifest: { lock_sha256: 'a'.repeat(64) },
+      summary: {
+        tasks: 2, observed_receipts: 2, batch_complete: true, lock_status: 'valid', resolved_rate: 1.0,
+        passed: 2, failed: 0, timeout: 0, unscored: 0, missing_receipt: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: 0, critic_blocking_findings: 0,
+        critic_warning_findings: 0, critic_verified_warning_findings: 0,
+        critic_total_estimated_cost_usd: 0.0,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 2, total: 2 },
+          blocking_findings: { observed: 2, total: 2 },
+          warning_findings: { observed: 2, total: 2 },
+          verified_warning_findings: { observed: 2, total: 2 },
+          wall_seconds: { observed: 2, total: 2 },
+          post_parent_wall_seconds: { observed: 2, total: 2 },
+          estimated_cost_usd: { observed: 2, total: 2 },
+        },
+      },
+      trials: [
+        { task_name: 'z1', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: ['pass'], critic_blocking_findings: 0, critic_warning_findings: 0 },
+        { task_name: 'z2', planned_index: 1, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: ['pass'], critic_blocking_findings: 0, critic_warning_findings: 0 },
+      ],
+    },
+    'tb-nolock': {
+      manifest: { lock_sha256: null },
+      summary: {
+        tasks: null, observed_receipts: 1, batch_complete: false, planned_denominator_verifiable: false, lock_status: 'absent', resolved_rate: null,
+        passed: 1, failed: 0, timeout: 0, unscored: 0, missing_receipt: 0, unplanned: 1,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: false, critic_handoff_trials: 0, critic_blocking_findings: 0,
+        critic_warning_findings: 1, critic_verified_warning_findings: null,
+        critic_total_estimated_cost_usd: 0.04,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 1, total: 1 },
+          blocking_findings: { observed: 1, total: 1 },
+          warning_findings: { observed: 1, total: 1 },
+          estimated_cost_usd: { observed: 1, total: 1 },
+        },
+      },
+      trials: [
+        { task_name: 'nl1', planned: null, verdict: 'passed', receipt_status: 'lock_absent', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: ['pass'], critic_warning_findings: 1, critic_estimated_cost_usd: 0.04 },
+      ],
+    },
+    'tb-legacy': {
+      manifest: { lock_sha256: 'a'.repeat(64) },
+      summary: {
+        tasks: 2, observed_receipts: 2, batch_complete: true, planned_denominator_verifiable: true, lock_status: 'valid', resolved_rate: 0.5,
+        passed: 1, failed: 1, timeout: 0, unscored: 0, missing_receipt: 0, unplanned: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: 0, critic_blocking_findings: 0,
+        critic_warning_findings: 0, critic_verified_warning_findings: null,
+        critic_total_estimated_cost_usd: null,
+      },
+      trials: [
+        { task_name: 'l1', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true, critic_mode: 'active', critic_verdicts: [] },
+        { task_name: 'l2', planned_index: 1, verdict: 'failed', receipt_status: 'present', reward: 0, reward_valid: true, critic_mode: 'active', critic_verdicts: [] },
+      ],
+    },
+  }
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1/', '')
+    if (path === 'auth/config') return route.fulfill({ json: { bearer: true, oidc: false } })
+    if (!route.request().headers().authorization) return route.fulfill({ status: 401, json: {} })
+    if (path === 'workspaces') return route.fulfill({ json: { provider: 'fake', repair_enabled: false, context_window_tokens: 100000, workspaces: [], experiment_available: true } })
+    if (path === 'threads') return route.fulfill({ json: [] })
+    if (path === 'experiments') return route.fulfill({ json: { reports: rows, unavailable: [] } })
+    const id = path.replace('experiments/', '')
+    const entry = rows.find(r => r.id === id)
+    if (!entry) return route.fulfill({ status: 404, json: {} })
+    return route.fulfill({ json: { ...entry, sha256: 'b'.repeat(64), report: reports[id] } })
+  })
+  await page.goto('/')
+  await page.getByLabel('访问令牌').fill('fixture-token')
+  await page.getByRole('button', { name: '连接', exact: true }).click()
+  await page.getByRole('button', { name: '实验记录', exact: true }).click()
+  const panel = page.getByRole('region', { name: '实验记录', exact: true })
+  const criticBox = panel.getByRole('region', { name: 'Critic 遥测摘要' })
+  // Partial coverage
+  await expect(criticBox).toContainText('告警 已采集 2 条（覆盖 2/3）')
+  await expect(criticBox).toContainText('已采集 Critic 费用 $0.1500（覆盖 2/3）')
+  // All missing -> 未采集 (never 0)
+  await panel.getByRole('button', { name: /全缺失历史批次/ }).click()
+  await expect(criticBox).toContainText('阻断 未采集')
+  await expect(criticBox).toContainText('告警 未采集')
+  await expect(criticBox).toContainText('Critic 估算费用 未采集')
+  // True zero -> 0 条 (without partial caveat)
+  await panel.getByRole('button', { name: /全零真实采集批次/ }).click()
+  await expect(criticBox).toContainText('阻断 0 条')
+  await expect(criticBox).toContainText('告警 0 条')
+  await expect(criticBox).not.toContainText('覆盖 0/')
+  // Missing lock -> explicitly marks 无计划锁 (never implies verified planned denominator)
+  await panel.getByRole('button', { name: /无计划锁批次/ }).click()
+  await expect(criticBox).toContainText('已观测 1/1，无计划锁')
+  // Legacy archive without coverage -> explicitly marks 历史覆盖未知
+  await panel.getByRole('button', { name: /旧存档历史批次/ }).click()
+  await expect(criticBox).toContainText('阻断 0 条（历史覆盖未知）')
+})
