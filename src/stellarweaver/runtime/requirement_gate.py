@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from stellarweaver.domain import JSONDict, ToolResult
@@ -23,6 +24,7 @@ RequirementKind = Literal[
     "negative_constraint",
     "no_verification",
     "forbid_verification",
+    "ambiguous_exemption",
     "clause",
 ]
 RequirementVerdict = Literal[
@@ -35,44 +37,69 @@ RequirementVerdict = Literal[
 ]
 ConstraintScope = Literal["paths", "any_file", "semantic"]
 
-_MAX_INTERNAL_REQUIREMENTS = 64
+_DEFENSIVE_MAX_ITEMS = 2048
 _MAX_REMINDER_REQUIREMENTS = 12
+_MAX_REMINDER_GAPS = 8
 _MAX_REMINDER_CHARS = 1800
 
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)、])\s+(?P<body>.+?)\s*$")
-_PATH_TOKEN_RE = re.compile(
-    r"(?:`(?P<quoted>[\w./-]+\.[A-Za-z0-9]{1,10})`|(?<![\w/])(?P<bare>(?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]{1,10})(?![\w/]))"
+_PROTECTED_SPAN_RE = re.compile(r"`[^`\n]+`|\"[^\"\n]+\"|'[^'\n]+'")
+_COMMA_CLAUSE_SPLIT_RE = re.compile(
+    r"\s*[，,]\s*(?=(?:不要|不用|无需|不需要|不得|禁止|不允许|勿|切勿|允许|可以|现在|请|并|且|同时|但是|但|另外|再|重新|"
+    r"do not|don't|must not|never|no need|skip|without|allow|you may|please|rerun|re-run|and\s+(?:run|do|don't|never|skip)))",
+    re.IGNORECASE,
 )
+
+_QUOTED_OR_BARE_TOKEN_RE = re.compile(
+    r"`(?P<bt>[^`\n]+)`|\"(?P<dq>[^\"\n]+)\"|'(?P<sq>[^'\n]+)'|(?P<raw>[^\s，,。！？；;()（）\[\]{}<>]+)"
+)
+_ROOT_KNOWN_FILES = frozenset({"Dockerfile", "Makefile", "Procfile", "Jenkinsfile", "LICENSE", "README"})
+_BARE_FILE_EXT_RE = re.compile(
+    r"^(?:\.[A-Za-z0-9][A-Za-z0-9._-]*|[\w\u4e00-\u9fff.-]+\.[A-Za-z][A-Za-z0-9]{0,9})$"
+)
+_DIR_PATH_RE = re.compile(
+    r"^(?:\.?[\w\u4e00-\u9fff.-]+/)+[\w\u4e00-\u9fff.-]+(?:\.[A-Za-z0-9]{1,10})?$"
+)
+
 _NEGATIVE_EDIT_RE = re.compile(
     r"(?:\b(?:do not|don't|must not|never)\s+(?:modify|edit|change|touch|alter|delete|write)\b|"
     r"不要修改|不要改动|不要编辑|不允许修改|不得修改|禁止修改|禁止改动|勿修改|切勿修改)",
     re.IGNORECASE,
 )
 _ANY_FILE_SCOPE_RE = re.compile(
-    r"(?:\b(?:any\s+(?:files?|code|sources?)|anything|the\s+(?:repo|repository|codebase|workspace)|read[- ]?only)\b|"
-    r"任何文件|所有文件|任何代码|文件|代码|仓库)",
+    r"(?:\b(?:any\s+(?:files?|code|sources?)|all\s+files?|anything|the\s+(?:repo|repository|codebase|workspace)|read[- ]?only)\b|"
+    r"任何文件|所有文件|全部文件|任何代码|文件|代码|仓库)",
     re.IGNORECASE,
 )
 _ALLOW_EDIT_RE = re.compile(
-    r"(?:\b(?:allow(?:ed)?|you may|can now|now allow(?:ed)?|ok(?:ay)? to|permit(?:ted)?|feel free to)\s+"
-    r"(?:to\s+)?(?:modify|edit|change|touch|update|write)\b|"
+    r"(?:\b(?:allow(?:ed|ing)?|you may|can now|now allow(?:ed)?|ok(?:ay)? to|permit(?:ted|ting)?|feel free to)\s+"
+    r"(?:to\s+)?(?:modify|modifying|edit|editing|change|changing|touch|touching|update|updating|write|writing)\b|"
     r"(?:现在)?(?:允许|可以|放开|准许)(?:你)?(?:修改|改动|编辑|更新))",
     re.IGNORECASE,
 )
+_EXPLICIT_GLOBAL_ALLOW_RE = re.compile(
+    r"(?:\b(?:all\s+files?|any\s+files?|everything|entire\s+(?:repo|repository|workspace|codebase)|whole\s+(?:repo|workspace))\b|"
+    r"所有文件|全部文件|任何文件|任意文件|整个仓库|整个工作区)",
+    re.IGNORECASE,
+)
 _FORBID_VERIFY_RE = re.compile(
-    r"(?:\b(?:do not|don't|must not|never)\s+(?:run|execute|perform|trigger)\s+(?:any\s+)?(?:tests?|testing|pytest|unittest|checks?|verification|build|lint)\b|"
-    r"(?:不要|禁止|不得|不允许)(?:运行|跑|执行)(?:任何)?(?:测试|单测|验证|检查|构建))",
+    r"(?:\b(?:do not|don't|must not|never)\s+(?:run|execute|perform|trigger)\s+(?:any\s+)?(?:tests?|testing|pytest|unittest|checks?|verification|build|lint|typecheck|mypy)\b|"
+    r"(?:不要|禁止|不得|不允许)(?:运行|跑|执行)(?:任何)?(?:测试|单测|验证|检查|构建|编译|lint|类型检查))",
     re.IGNORECASE,
 )
 _NO_VERIFY_RE = re.compile(
     r"(?:\b(?:no need to|don't need to|do not need to|without running|skip(?:ping)?|no)\s+"
-    r"(?:any\s+)?(?:tests?|testing|pytest|unittest|verification|checks?)\b|"
-    r"(?:不用|无需|不需要|暂(?:时)?不用|先不用|免除)(?:做|跑|运行|执行)?(?:任何)?(?:测试|单测|验证|检查))",
+    r"(?:any\s+)?(?:tests?|testing|pytest|unittest|verification|checks?|build|lint|typecheck)\b|"
+    r"(?:不用|无需|不需要|暂(?:时)?不用|先不用|免除)(?:做|跑|运行|执行)?(?:任何)?(?:测试|单测|验证|检查|构建|编译|lint|类型检查))",
     re.IGNORECASE,
 )
 _VERIFY_REQUEST_RE = re.compile(
     r"(?:\b(?:pytest|unittest|test(?:s)?|lint|ruff|eslint|mypy|pyright|basedpyright|typecheck|build|compile|verify|verification)\b|"
     r"单测|测试|验证|编译|构建|检查)",
+    re.IGNORECASE,
+)
+_RERUN_RE = re.compile(
+    r"(?:\b(?:re-?run|run\s+again|re-?verify|re-?test|re-?check)\b|重新(?:运行|跑|执行|验证|测试|检查)|再(?:跑|运行|验证|测)一次)",
     re.IGNORECASE,
 )
 _CAT_TEST_RE = re.compile(r"(?:\b(?:pytest|unittest|vitest|jest|playwright|tests?)\b|单测|测试)", re.IGNORECASE)
@@ -114,7 +141,8 @@ _EDIT_TOOLS = frozenset({"edit_file", "create_file", "apply_patch"})
 
 @dataclass(frozen=True)
 class PathExemption:
-    paths: tuple[str, ...]  # empty => global exemption
+    scope: Literal["explicit_global", "resolved_paths"]
+    paths: tuple[str, ...]
     after_result_index: int
     reason: str
 
@@ -129,8 +157,12 @@ class RequirementItem:
     categories: tuple[VerificationCategory, ...] = ()
     source_index: int = 0
     after_result_index: int = 0
+    require_after_index: int = 0
+    ended_at_result_index: int | None = None
     exemptions: tuple[PathExemption, ...] = ()
+    superseded_categories: tuple[VerificationCategory, ...] = ()
     superseded_after: int | None = None
+    coverage_incomplete: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,6 +188,7 @@ class CompletionGateReport:
     candidate_edit_sha256: str | None
     requirements: tuple[RequirementStatus, ...]
     gaps: tuple[CompletionGap, ...]
+    coverage_incomplete: bool = False
 
     def telemetry(self) -> JSONDict:
         return {
@@ -164,15 +197,30 @@ class CompletionGateReport:
             "requirement_count": len(self.requirements),
             "gap_count": len(self.gaps),
             "gap_codes": [gap.code for gap in self.gaps],
+            "coverage_incomplete": self.coverage_incomplete,
         }
 
     def reminder_message(self) -> str:
         lines = [
             "Before finishing, reconcile the following completion-gate checks against the current workspace candidate and observed tool receipts:",
         ]
-        for gap in self.gaps:
+        gap_priority = {
+            "NEGATIVE_CONSTRAINT_VIOLATION": 0,
+            "FORBIDDEN_VERIFICATION_EXECUTED": 1,
+            "UNRESOLVED_CHECK_FAILURE": 2,
+            "UNSUPPORTED_PASS_CLAIM": 3,
+            "STALE_VERIFICATION": 4,
+            "MISSING_VERIFICATION_EVIDENCE": 5,
+            "UNVERIFIED_DELIVERABLE_PATH": 6,
+            "REQUIREMENT_COVERAGE_INCOMPLETE": 7,
+        }
+        ordered_gaps = sorted(self.gaps, key=lambda g: gap_priority.get(g.code, 9))
+        shown_gaps = ordered_gaps[:_MAX_REMINDER_GAPS]
+        for gap in shown_gaps:
             prefix = f"[{gap.requirement_id}] " if gap.requirement_id else ""
             lines.append(f"- {prefix}{gap.code}: {gap.summary}")
+        if len(ordered_gaps) > len(shown_gaps):
+            lines.append(f"- ... ({len(ordered_gaps) - len(shown_gaps)} more gap(s) omitted)")
         if self.requirements:
             priority = {
                 "violated": 0,
@@ -189,11 +237,14 @@ class CompletionGateReport:
                     0 if r.kind in {"negative_constraint", "forbid_verification"} else 1,
                     -r.source_index,
                 ),
-            )[:_MAX_REMINDER_REQUIREMENTS]
+            )
+            shown_reqs = ordered[:_MAX_REMINDER_REQUIREMENTS]
             lines.append("")
             lines.append("Public requirement checklist:")
-            for req in ordered:
+            for req in shown_reqs:
                 lines.append(f"- {req.id} ({req.status}): {req.text} — {req.evidence_note}")
+            if len(ordered) > len(shown_reqs):
+                lines.append(f"- ... ({len(ordered) - len(shown_reqs)} more item(s) omitted)")
         lines.append("")
         lines.append(
             "Verify or fix only the flagged items above on the current candidate without repeating already-passing checks. "
@@ -201,28 +252,114 @@ class CompletionGateReport:
         )
         text = "\n".join(lines)
         if len(text) > _MAX_REMINDER_CHARS:
-            return text[: _MAX_REMINDER_CHARS - 16].rstrip() + "\n...(truncated)"
+            omitted_note = "\n...(truncated; additional items omitted)"
+            return text[: _MAX_REMINDER_CHARS - len(omitted_note)].rstrip() + omitted_note
         return text
 
 
-def _normalize_path(raw: str) -> str:
-    cleaned = raw.strip().strip("`'\"()[].,;:")
+def _strip_paired_wrappers(value: str) -> str:
+    s = value.strip()
+    pairs = (("`", "`"), ('"', '"'), ("'", "'"), ("(", ")"), ("[", "]"))
+    changed = True
+    while changed and len(s) >= 2:
+        changed = False
+        for left, right in pairs:
+            if s.startswith(left) and s.endswith(right):
+                s = s[1:-1].strip()
+                changed = True
+    return s
+
+
+def _normalize_relative_path(raw: str) -> str | None:
+    """Normalize a workspace-relative path while preserving hidden dotfiles and rejecting unsafe paths."""
+    cleaned = _strip_paired_wrappers(raw).rstrip(",;:!?。！？；")
+    if not cleaned:
+        return None
+    if cleaned.startswith(("http://", "https://", "file://")):
+        return None
+    normalized = cleaned.replace("\\", "/")
+    if any(ch in normalized for ch in ("\0", "\n", "\r", "*", "?")):
+        return None
+    # Reject absolute POSIX/UNC paths and Windows drive paths.
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        return None
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.rstrip("/")
+    if not normalized or normalized == ".":
+        return None
+    parts = normalized.split("/")
+    if any(part in {"", ".."} for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _normalize_observed_path(raw: str) -> str:
+    cleaned = _strip_paired_wrappers(raw).replace("\\", "/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
-    return cleaned.replace("\\", "/")
+    return cleaned.rstrip("/")
 
 
-def _extract_paths(text: str) -> tuple[str, ...]:
+def _looks_like_path_candidate(token: str, *, quoted: bool) -> bool:
+    if not token:
+        return False
+    if token in _ROOT_KNOWN_FILES:
+        return True
+    if "/" in token or "\\" in token:
+        return True
+    if _BARE_FILE_EXT_RE.fullmatch(token):
+        return True
+    if quoted and "." in token and not token.endswith("."):
+        return True
+    return False
+
+
+def _is_unsafe_path_attempt(token: str) -> bool:
+    t = _strip_paired_wrappers(token).rstrip(",;:!?。！？；").replace("\\", "/")
+    if not t or t.startswith(("http://", "https://")):
+        return False
+    if t.startswith("/") and len(t) > 1 and ("/" in t[1:] or "." in t[1:]):
+        return True
+    if re.match(r"^[A-Za-z]:/", t):
+        return True
+    if ".." in t.split("/"):
+        return True
+    if ("*" in t or "?" in t) and ("/" in t or "." in t):
+        return True
+    return False
+
+
+def _extract_paths(text: str) -> tuple[tuple[str, ...], bool]:
+    """Return (resolved_safe_relative_paths, rejected_unsafe_path_attempt)."""
     found: list[str] = []
     seen: set[str] = set()
-    for match in _PATH_TOKEN_RE.finditer(text):
-        token = match.group("quoted") or match.group("bare") or ""
-        normalized = _normalize_path(token)
-        if not normalized or normalized.startswith("http") or normalized in seen:
+    had_unsafe = False
+    for match in _QUOTED_OR_BARE_TOKEN_RE.finditer(text):
+        quoted = match.group("raw") is None
+        token = match.group("bt") or match.group("dq") or match.group("sq") or match.group("raw") or ""
+        token = token.strip()
+        if not token:
             continue
-        seen.add(normalized)
-        found.append(normalized)
-    return tuple(found)
+        if _is_unsafe_path_attempt(token):
+            had_unsafe = True
+            continue
+        cleaned_raw = token.rstrip(",;:!?。！？；")
+        if not _looks_like_path_candidate(cleaned_raw, quoted=quoted):
+            continue
+        # For unquoted bare tokens with slash, require valid directory-path syntax.
+        if not quoted and "/" in cleaned_raw and not _DIR_PATH_RE.fullmatch(
+            cleaned_raw.lstrip("./") if cleaned_raw.startswith("./") else cleaned_raw
+        ):
+            continue
+        normalized = _normalize_relative_path(cleaned_raw)
+        if normalized is None:
+            had_unsafe = True
+            continue
+        if normalized not in seen:
+            seen.add(normalized)
+            found.append(normalized)
+    return tuple(found), had_unsafe
 
 
 def _extract_verification_categories(text: str) -> tuple[VerificationCategory, ...]:
@@ -240,24 +377,31 @@ def _extract_verification_categories(text: str) -> tuple[VerificationCategory, .
     return tuple(cats)
 
 
-def _classify_clause(
-    clause: str, paths: tuple[str, ...]
-) -> tuple[RequirementKind, ConstraintScope, tuple[VerificationCategory, ...]]:
-    if _FORBID_VERIFY_RE.search(clause):
-        return "forbid_verification", "paths", _extract_verification_categories(clause)
-    if _NO_VERIFY_RE.search(clause):
-        return "no_verification", "paths", ()
-    if _NEGATIVE_EDIT_RE.search(clause):
-        if paths:
-            return "negative_constraint", "paths", ()
-        if _ANY_FILE_SCOPE_RE.search(clause):
-            return "negative_constraint", "any_file", ()
-        return "negative_constraint", "semantic", ()
-    if _VERIFY_REQUEST_RE.search(clause):
-        return "verification", "paths", _extract_verification_categories(clause)
-    if paths:
-        return "deliverable_path", "paths", ()
-    return "clause", "paths", ()
+def _split_protected_sentences(block: str) -> list[str]:
+    """Split prose into clauses without breaking paths, backticks, or quoted strings."""
+    placeholders: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        idx = len(placeholders)
+        placeholders.append(match.group(0))
+        return f"\x00SPAN{idx}\x00"
+
+    masked = _PROTECTED_SPAN_RE.sub(_stash, block)
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[。！？；])|(?<=[.!?;])(?:\s+|$)|\n+", masked):
+        piece = sentence.strip()
+        if not piece:
+            continue
+        for sub in _COMMA_CLAUSE_SPLIT_RE.split(piece):
+            sub_clean = sub.strip()
+            if not sub_clean:
+                continue
+            restored = re.sub(
+                r"\x00SPAN(\d+)\x00", lambda m: placeholders[int(m.group(1))], sub_clean
+            )
+            if restored.strip():
+                out.append(restored.strip())
+    return out
 
 
 def _iter_clauses(source: str) -> list[tuple[str, bool]]:
@@ -272,10 +416,8 @@ def _iter_clauses(source: str) -> list[tuple[str, bool]]:
         prose_lines.clear()
         if not block:
             return
-        for sentence in re.split(r"(?<=[。！？；])|(?<=[.!?;])(?:\s+|$)|\n+", block):
-            body = sentence.strip()
-            if body:
-                clauses.append((body, False))
+        for part in _split_protected_sentences(block):
+            clauses.append((part, False))
 
     for raw_line in source.splitlines():
         match = _LIST_ITEM_RE.match(raw_line)
@@ -283,15 +425,22 @@ def _iter_clauses(source: str) -> list[tuple[str, bool]]:
             flush_prose()
             body = match.group("body").strip()
             if body:
-                clauses.append((body, True))
+                sub_parts = _split_protected_sentences(body)
+                for part in (sub_parts or [body]):
+                    clauses.append((part, True))
         else:
             prose_lines.append(raw_line)
     flush_prose()
     return clauses
 
 
-def _path_matches(edited: str, target: str) -> bool:
-    return edited == target or edited.endswith("/" + target)
+def _path_matches(edited: str, target: str, *, case_insensitive: bool = False) -> bool:
+    """Exact workspace-relative path matching (never suffix-match subdirectories)."""
+    left = _normalize_observed_path(edited)
+    right = _normalize_observed_path(target)
+    if case_insensitive:
+        return left.casefold() == right.casefold()
+    return left == right
 
 
 def extract_public_requirements(
@@ -308,69 +457,102 @@ def extract_public_requirements(
             normalized_sources.append((idx, 0, entry))
 
     items: list[RequirementItem] = []
-    seen_texts: set[str] = set()
+    coverage_incomplete = False
 
-    def apply_allow_override(allow_paths: tuple[str, ...], after_idx: int, reason: str) -> None:
-        exemption = PathExemption(paths=allow_paths, after_result_index=after_idx, reason=reason)
-        for i, existing in enumerate(items):
-            if existing.kind != "negative_constraint":
-                continue
-            if existing.scope == "any_file":
-                # Preserve global restriction while carving out only explicitly allowed paths.
-                items[i] = RequirementItem(
-                    id=existing.id,
-                    kind=existing.kind,
-                    text=existing.text,
-                    paths=existing.paths,
-                    scope=existing.scope,
-                    categories=existing.categories,
-                    source_index=existing.source_index,
-                    after_result_index=existing.after_result_index,
+    def apply_allow_override(
+        allow_paths: tuple[str, ...],
+        *,
+        explicit_global: bool,
+        had_unsafe: bool,
+        after_idx: int,
+        reason: str,
+        source_index: int,
+    ) -> None:
+        if explicit_global and not had_unsafe:
+            exemption = PathExemption(
+                scope="explicit_global", paths=(), after_result_index=after_idx, reason=reason
+            )
+            for i, existing in enumerate(items):
+                if existing.kind != "negative_constraint":
+                    continue
+                items[i] = replace(
+                    existing,
                     exemptions=(*existing.exemptions, exemption),
-                    superseded_after=(after_idx if not allow_paths else existing.superseded_after),
-                )
-            elif existing.scope == "paths":
-                if not allow_paths or any(
-                    _path_matches(p, allowed) for p in existing.paths for allowed in allow_paths
-                ):
-                    items[i] = RequirementItem(
-                        id=existing.id,
-                        kind=existing.kind,
-                        text=existing.text,
-                        paths=existing.paths,
-                        scope=existing.scope,
-                        categories=existing.categories,
-                        source_index=existing.source_index,
-                        after_result_index=existing.after_result_index,
-                        exemptions=(*existing.exemptions, exemption),
-                        superseded_after=(
-                            after_idx
-                            if not allow_paths
-                            or all(
-                                any(_path_matches(p, a) for a in allow_paths)
-                                for p in existing.paths
-                            )
-                            else existing.superseded_after
-                        ),
-                    )
-
-    def apply_no_verification_override(after_idx: int) -> None:
-        for i, existing in enumerate(items):
-            if existing.kind == "verification" and existing.superseded_after is None:
-                items[i] = RequirementItem(
-                    id=existing.id,
-                    kind=existing.kind,
-                    text=existing.text,
-                    paths=existing.paths,
-                    scope=existing.scope,
-                    categories=existing.categories,
-                    source_index=existing.source_index,
-                    after_result_index=existing.after_result_index,
-                    exemptions=existing.exemptions,
                     superseded_after=after_idx,
                 )
+            return
+        if allow_paths and not had_unsafe:
+            exemption = PathExemption(
+                scope="resolved_paths",
+                paths=allow_paths,
+                after_result_index=after_idx,
+                reason=reason,
+            )
+            for i, existing in enumerate(items):
+                if existing.kind != "negative_constraint":
+                    continue
+                if existing.scope == "any_file":
+                    # Preserve global restriction while carving out only explicitly resolved paths.
+                    items[i] = replace(existing, exemptions=(*existing.exemptions, exemption))
+                elif existing.scope == "paths":
+                    if any(_path_matches(p, allowed) for p in existing.paths for allowed in allow_paths):
+                        all_covered = all(
+                            any(_path_matches(p, allowed) for allowed in allow_paths)
+                            for p in existing.paths
+                        )
+                        items[i] = replace(
+                            existing,
+                            exemptions=(*existing.exemptions, exemption),
+                            superseded_after=(after_idx if all_covered else existing.superseded_after),
+                        )
+            return
+        # Unresolved or unsafe path exemption: DO NOT lift any existing restriction; record unknown.
+        add_item(
+            "ambiguous_exemption",
+            reason,
+            (),
+            scope="semantic",
+            categories=(),
+            source_index=source_index,
+            after_result_index=after_idx,
+            seen_in_source=set(),
+        )
 
-    def add(
+    def apply_verification_exemption(
+        categories: tuple[VerificationCategory, ...], after_idx: int
+    ) -> None:
+        all_cats = "generic" in categories
+        for i, existing in enumerate(items):
+            if existing.kind != "verification":
+                continue
+            target_cats = existing.categories or ("generic",)
+            if all_cats:
+                sup = tuple(dict.fromkeys((*existing.superseded_categories, *target_cats)))
+                items[i] = replace(existing, superseded_categories=sup, superseded_after=after_idx)
+            else:
+                matched = tuple(cat for cat in target_cats if cat in categories)
+                if not matched:
+                    continue
+                sup = tuple(dict.fromkeys((*existing.superseded_categories, *matched)))
+                fully_covered = all(cat in sup for cat in target_cats)
+                items[i] = replace(
+                    existing,
+                    superseded_categories=sup,
+                    superseded_after=(after_idx if fully_covered else existing.superseded_after),
+                )
+
+    def end_forbid_verification(
+        categories: tuple[VerificationCategory, ...], after_idx: int
+    ) -> None:
+        all_cats = "generic" in categories
+        for i, existing in enumerate(items):
+            if existing.kind != "forbid_verification" or existing.ended_at_result_index is not None:
+                continue
+            forbid_cats = existing.categories or ("generic",)
+            if all_cats or "generic" in forbid_cats or any(c in forbid_cats for c in categories):
+                items[i] = replace(existing, ended_at_result_index=after_idx)
+
+    def add_item(
         kind: RequirementKind,
         text: str,
         paths: tuple[str, ...],
@@ -379,14 +561,29 @@ def extract_public_requirements(
         categories: tuple[VerificationCategory, ...],
         source_index: int,
         after_result_index: int,
+        seen_in_source: set[str],
+        require_after_index: int = 0,
     ) -> None:
-        if len(items) >= _MAX_INTERNAL_REQUIREMENTS:
-            return
+        nonlocal coverage_incomplete
         compact = " ".join(text.split())[:160]
-        key = f"{kind}:{compact.lower()}"
-        if not compact or key in seen_texts:
+        if not compact:
             return
-        seen_texts.add(key)
+        key = f"{kind}:{scope}:{','.join(paths)}:{','.join(categories)}:{compact.lower()}"
+        if key in seen_in_source:
+            return
+        seen_in_source.add(key)
+        if len(items) >= _DEFENSIVE_MAX_ITEMS:
+            coverage_incomplete = True
+            # Evict oldest non-constraint clause so newer constraints are never silently dropped.
+            evict_idx = next(
+                (
+                    i
+                    for i, existing in enumerate(items)
+                    if existing.kind not in {"negative_constraint", "forbid_verification"}
+                ),
+                0,
+            )
+            items.pop(evict_idx)
         items.append(
             RequirementItem(
                 id=f"R{len(items) + 1}",
@@ -397,37 +594,127 @@ def extract_public_requirements(
                 categories=categories,
                 source_index=source_index,
                 after_result_index=after_result_index,
+                require_after_index=require_after_index,
             )
         )
 
     for source_index, after_idx, source in normalized_sources:
         if not source or not source.strip():
             continue
+        # Deduplication is strictly scoped within one input source so repeated bans across turns take effect.
+        seen_in_source: set[str] = set()
         for body, is_list_item in _iter_clauses(source):
-            paths = _extract_paths(body)
+            paths, had_unsafe = _extract_paths(body)
+            emitted_any = False
+
+            # 1) Steering edit exemption (only if not also stating an edit ban in the same clause).
             if source_index > 0 and _ALLOW_EDIT_RE.search(body) and not _NEGATIVE_EDIT_RE.search(body):
-                apply_allow_override(paths, after_idx, " ".join(body.split())[:120])
-                continue
-            kind, scope, categories = _classify_clause(body, paths)
-            if kind == "no_verification" and source_index > 0:
-                apply_no_verification_override(after_idx)
-            if is_list_item or kind in {
-                "negative_constraint",
-                "forbid_verification",
-                "no_verification",
-                "verification",
-                "deliverable_path",
-            }:
-                add(
-                    kind,
+                apply_allow_override(
+                    paths,
+                    explicit_global=bool(_EXPLICIT_GLOBAL_ALLOW_RE.search(body)),
+                    had_unsafe=had_unsafe,
+                    after_idx=after_idx,
+                    reason=" ".join(body.split())[:120],
+                    source_index=source_index,
+                )
+                emitted_any = True
+
+            # 2) Edit negative constraint (can coexist with verification clauses in one sentence).
+            if _NEGATIVE_EDIT_RE.search(body):
+                if paths:
+                    scope: ConstraintScope = "paths"
+                elif _ANY_FILE_SCOPE_RE.search(body):
+                    scope = "any_file"
+                else:
+                    scope = "semantic"
+                add_item(
+                    "negative_constraint",
                     body,
                     paths,
                     scope=scope,
-                    categories=categories,
+                    categories=(),
                     source_index=source_index,
                     after_result_index=after_idx,
+                    seen_in_source=seen_in_source,
                 )
-    return tuple(items)
+                emitted_any = True
+
+            # 3) Verification forbid / exempt / request (mutually exclusive within a single clause).
+            if _FORBID_VERIFY_RE.search(body):
+                cats = _extract_verification_categories(body)
+                apply_verification_exemption(cats, after_idx)
+                add_item(
+                    "forbid_verification",
+                    body,
+                    (),
+                    scope="paths",
+                    categories=cats,
+                    source_index=source_index,
+                    after_result_index=after_idx,
+                    seen_in_source=seen_in_source,
+                )
+                emitted_any = True
+            elif _NO_VERIFY_RE.search(body):
+                cats = _extract_verification_categories(body)
+                apply_verification_exemption(cats, after_idx)
+                add_item(
+                    "no_verification",
+                    body,
+                    (),
+                    scope="paths",
+                    categories=cats,
+                    source_index=source_index,
+                    after_result_index=after_idx,
+                    seen_in_source=seen_in_source,
+                )
+                emitted_any = True
+            elif _VERIFY_REQUEST_RE.search(body):
+                cats = _extract_verification_categories(body)
+                if source_index > 0:
+                    end_forbid_verification(cats, after_idx)
+                req_after = after_idx if _RERUN_RE.search(body) else 0
+                add_item(
+                    "verification",
+                    body,
+                    (),
+                    scope="paths",
+                    categories=cats,
+                    source_index=source_index,
+                    after_result_index=after_idx,
+                    seen_in_source=seen_in_source,
+                    require_after_index=req_after,
+                )
+                emitted_any = True
+
+            # 4) Deliverable path or general list clause if nothing higher-priority matched.
+            if not emitted_any:
+                if paths:
+                    add_item(
+                        "deliverable_path",
+                        body,
+                        paths,
+                        scope="paths",
+                        categories=(),
+                        source_index=source_index,
+                        after_result_index=after_idx,
+                        seen_in_source=seen_in_source,
+                    )
+                elif is_list_item:
+                    add_item(
+                        "clause",
+                        body,
+                        (),
+                        scope="paths",
+                        categories=(),
+                        source_index=source_index,
+                        after_result_index=after_idx,
+                        seen_in_source=seen_in_source,
+                    )
+
+    if coverage_incomplete and items:
+        items[-1] = replace(items[-1], coverage_incomplete=True)
+    # Re-assign stable sequential IDs after any defensive eviction.
+    return tuple(replace(item, id=f"R{i + 1}") for i, item in enumerate(items))
 
 
 def _claimed_categories(final_text: str) -> set[VerificationCategory]:
@@ -457,11 +744,11 @@ def _edited_paths_from_result(result: ToolResult) -> list[str]:
         for entry in entries:
             if isinstance(entry, dict) and isinstance(entry.get("path"), str):
                 if entry.get("before_sha256") != entry.get("after_sha256"):
-                    paths.append(_normalize_path(entry["path"]))
+                    paths.append(_normalize_observed_path(entry["path"]))
         return paths
     path = result.data.get("path")
     if isinstance(path, str) and result.data.get("before_sha256") != result.data.get("after_sha256"):
-        return [_normalize_path(path)]
+        return [_normalize_observed_path(path)]
     return []
 
 
@@ -472,20 +759,30 @@ def _observed_paths(results: Sequence[ToolResult]) -> set[str]:
             continue
         path = result.data.get("path")
         if isinstance(path, str):
-            seen.add(_normalize_path(path))
+            seen.add(_normalize_observed_path(path))
         entries = result.data.get("files")
         if isinstance(entries, list):
             for entry in entries:
                 if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                    seen.add(_normalize_path(entry["path"]))
+                    seen.add(_normalize_observed_path(entry["path"]))
     return seen
 
 
-def _is_exempt_at(path: str, edit_index: int, exemptions: tuple[PathExemption, ...]) -> bool:
+def _is_exempt_at(
+    path: str,
+    edit_index: int,
+    exemptions: tuple[PathExemption, ...],
+    *,
+    case_insensitive: bool,
+) -> bool:
     for ex in exemptions:
         if edit_index < ex.after_result_index:
             continue
-        if not ex.paths or any(_path_matches(path, allowed) for allowed in ex.paths):
+        if ex.scope == "explicit_global":
+            return True
+        if ex.scope == "resolved_paths" and any(
+            _path_matches(path, allowed, case_insensitive=case_insensitive) for allowed in ex.paths
+        ):
             return True
     return False
 
@@ -499,6 +796,9 @@ def evaluate_completion_gate(
     workspace: Workspace | None = None,
 ) -> CompletionGateReport:
     """Evaluate completion readiness strictly from public requirements and observed receipts."""
+    case_insensitive = workspace is not None and os.name == "nt"
+    coverage_incomplete = any(req.coverage_incomplete for req in requirements)
+
     last_edit_index = -1
     edited_events: list[tuple[int, str]] = []
     edited_paths: set[str] = set()
@@ -511,7 +811,7 @@ def evaluate_completion_gate(
                 edited_paths.add(p)
     if evidence is not None and evidence.edits:
         for raw_path in evidence.edits:
-            norm = _normalize_path(raw_path)
+            norm = _normalize_observed_path(raw_path)
             if norm not in edited_paths:
                 edited_paths.add(norm)
                 edited_events.append((max(0, last_edit_index), norm))
@@ -525,7 +825,8 @@ def evaluate_completion_gate(
     last_pass_index = -1
     post_edit_passes = 0
     passed_categories: set[VerificationCategory] = set()
-    any_verification_executed = False
+    latest_pass_index_by_category: dict[VerificationCategory, int] = {}
+    executed_verifications: list[tuple[int, frozenset[VerificationCategory], str]] = []
     parsed_operation_ids: set[str] = set()
     parsed_legacy_keys: set[tuple[str, str, str, str]] = set()
     unresolved_identities: dict[CheckIdentity, str] = {}
@@ -547,15 +848,10 @@ def evaluate_completion_gate(
             )
         elif receipt.identity.kind == "command":
             parsed_legacy_keys.add(
-                (
-                    "run_command",
-                    receipt.identity.cwd,
-                    " ".join(receipt.identity.argv[:6]),
-                    "",
-                )
+                ("run_command", receipt.identity.cwd, " ".join(receipt.identity.argv[:6]), "")
             )
         if receipt.executed:
-            any_verification_executed = True
+            executed_verifications.append((idx, receipt.categories, receipt.identity.label()))
         if receipt.observed in {"failed", "timed_out", "cancelled"}:
             unresolved_identities[receipt.identity] = receipt.identity.label()
         elif receipt.valid_pass:
@@ -572,8 +868,11 @@ def evaluate_completion_gate(
                 last_pass_index = idx
                 post_edit_passes += 1
                 passed_categories.update(receipt.categories)
+                for cat in receipt.categories:
+                    latest_pass_index_by_category[cat] = idx
                 if receipt.categories - {"syntax"}:
                     passed_categories.add("generic")
+                    latest_pass_index_by_category["generic"] = idx
 
     for label in unresolved_identities.values():
         unresolved_labels[label] = label
@@ -592,6 +891,14 @@ def evaluate_completion_gate(
     observed = _observed_paths(results)
     gaps: list[CompletionGap] = []
     statuses: list[RequirementStatus] = []
+
+    if coverage_incomplete:
+        gaps.append(
+            CompletionGap(
+                code="REQUIREMENT_COVERAGE_INCOMPLETE",
+                summary="Input exceeded defensive requirement tracking limit; review full prompt manually.",
+            )
+        )
 
     has_edits = last_edit_index >= 0 or bool(edited_paths)
     if has_edits and last_pass_index <= last_edit_index and last_pass_index >= 0:
@@ -614,9 +921,7 @@ def evaluate_completion_gate(
     claimed = _claimed_categories(final_text or "")
     if claimed:
         unsupported_claims = sorted(
-            cat
-            for cat in claimed
-            if cat not in passed_categories or bool(unresolved_labels)
+            cat for cat in claimed if cat not in passed_categories or bool(unresolved_labels)
         )
         if unsupported_claims or post_edit_passes == 0:
             detail = (
@@ -645,35 +950,43 @@ def evaluate_completion_gate(
                     )
                 )
                 continue
-            violated: list[str] = []
+            violated_entries: list[str] = []
             for edit_idx, edited in edited_events:
                 if edit_idx < req.after_result_index:
                     continue
                 if req.scope == "any_file":
-                    if not _is_exempt_at(edited, edit_idx, req.exemptions) and edited not in violated:
-                        violated.append(edited)
-                else:
-                    if (
-                        any(_path_matches(edited, target) for target in req.paths)
-                        and not _is_exempt_at(edited, edit_idx, req.exemptions)
-                        and edited not in violated
+                    if not _is_exempt_at(
+                        edited, edit_idx, req.exemptions, case_insensitive=case_insensitive
                     ):
-                        violated.append(edited)
-            if violated:
+                        entry = f"{edited} (result #{edit_idx})"
+                        if entry not in violated_entries:
+                            violated_entries.append(entry)
+                else:
+                    if any(
+                        _path_matches(edited, target, case_insensitive=case_insensitive)
+                        for target in req.paths
+                    ) and not _is_exempt_at(
+                        edited, edit_idx, req.exemptions, case_insensitive=case_insensitive
+                    ):
+                        entry = f"{edited} (result #{edit_idx})"
+                        if entry not in violated_entries:
+                            violated_entries.append(entry)
+            if violated_entries:
+                joined = ", ".join(violated_entries)
                 statuses.append(
                     RequirementStatus(
                         req.id,
                         req.kind,
                         req.text,
                         "violated",
-                        f"modified restricted path(s): {', '.join(violated)}",
+                        f"modified restricted path(s): {joined}",
                         req.source_index,
                     )
                 )
                 gaps.append(
                     CompletionGap(
                         code="NEGATIVE_CONSTRAINT_VIOLATION",
-                        summary=f"Restricted path(s) were modified ({', '.join(violated)}), conflicting with '{req.text}'.",
+                        summary=f"Restricted path(s) were modified ({joined}), conflicting with '{req.text}'.",
                         requirement_id=req.id,
                     )
                 )
@@ -699,23 +1012,58 @@ def evaluate_completion_gate(
                         req.source_index,
                     )
                 )
+        elif req.kind == "ambiguous_exemption":
+            statuses.append(
+                RequirementStatus(
+                    req.id,
+                    req.kind,
+                    req.text,
+                    "unknown",
+                    "exemption scope could not be safely resolved; prior restrictions retained",
+                    req.source_index,
+                )
+            )
         elif req.kind == "forbid_verification":
-            if any_verification_executed:
+            forbid_cats = set(req.categories or ("generic",))
+            violating_runs: list[str] = []
+            for res_idx, res_cats, res_label in executed_verifications:
+                if res_idx < req.after_result_index:
+                    continue
+                if req.ended_at_result_index is not None and res_idx >= req.ended_at_result_index:
+                    continue
+                if "generic" in forbid_cats:
+                    matched = bool(res_cats - {"syntax"})
+                else:
+                    matched = bool(res_cats & forbid_cats)
+                if matched:
+                    violating_runs.append(f"{res_label} (result #{res_idx})")
+            if violating_runs:
                 statuses.append(
                     RequirementStatus(
                         req.id,
                         req.kind,
                         req.text,
                         "violated",
-                        "verification command was executed despite explicit prohibition",
+                        f"forbidden verification executed: {', '.join(violating_runs)}",
                         req.source_index,
                     )
                 )
                 gaps.append(
                     CompletionGap(
                         code="FORBIDDEN_VERIFICATION_EXECUTED",
-                        summary=f"A verification command ran despite '{req.text}'.",
+                        summary=f"Forbidden verification ran ({', '.join(violating_runs)}), conflicting with '{req.text}'.",
                         requirement_id=req.id,
+                    )
+                )
+            elif req.ended_at_result_index is not None:
+                statuses.append(
+                    RequirementStatus(
+                        req.id,
+                        req.kind,
+                        req.text,
+                        "superseded",
+                        "prohibition lifted by a later verification request with no violation while active",
+                        req.source_index,
                     )
                 )
             else:
@@ -725,7 +1073,7 @@ def evaluate_completion_gate(
                         req.kind,
                         req.text,
                         "verified",
-                        "no verification command executed",
+                        "no forbidden verification command executed while active",
                         req.source_index,
                     )
                 )
@@ -741,20 +1089,26 @@ def evaluate_completion_gate(
                 )
             )
         elif req.kind == "verification":
-            if req.superseded_after is not None:
+            needed_all = req.categories or ("generic",)
+            active_needed = tuple(cat for cat in needed_all if cat not in req.superseded_categories)
+            if not active_needed or req.superseded_after is not None:
                 statuses.append(
                     RequirementStatus(
                         req.id,
                         req.kind,
                         req.text,
                         "superseded",
-                        "verification requirement exempted by a later user update",
+                        "verification requirement exempted or forbidden by a later user update",
                         req.source_index,
                     )
                 )
                 continue
-            needed = req.categories or ("generic",)
-            missing_cats = [cat for cat in needed if cat not in passed_categories]
+            min_idx = max(req.require_after_index, last_edit_index + 1)
+            missing_cats = [
+                cat
+                for cat in active_needed
+                if latest_pass_index_by_category.get(cat, -1) < min_idx
+            ]
             if post_edit_passes > 0 and not unresolved_labels and not missing_cats:
                 statuses.append(
                     RequirementStatus(
@@ -762,7 +1116,7 @@ def evaluate_completion_gate(
                         req.kind,
                         req.text,
                         "verified",
-                        f"{post_edit_passes} passing verification receipt(s) covering {', '.join(needed)}",
+                        f"passing verification receipt(s) covering {', '.join(active_needed)}",
                         req.source_index,
                     )
                 )
@@ -793,7 +1147,9 @@ def evaluate_completion_gate(
         elif req.kind == "deliverable_path":
             missing_paths: list[str] = []
             for path in req.paths:
-                matched_observed = any(_path_matches(obs, path) for obs in observed)
+                matched_observed = any(
+                    _path_matches(obs, path, case_insensitive=case_insensitive) for obs in observed
+                )
                 exists_on_disk = False
                 if workspace is not None:
                     try:
@@ -849,4 +1205,5 @@ def evaluate_completion_gate(
         candidate_edit_sha256=candidate_sha,
         requirements=tuple(statuses),
         gaps=tuple(gaps),
+        coverage_incomplete=coverage_incomplete,
     )
