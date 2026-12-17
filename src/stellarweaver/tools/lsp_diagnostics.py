@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import signal
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -113,6 +115,31 @@ def resolve_server_command(
     return None
 
 
+def _initialization_options(family: ServerFamily, command: tuple[str, ...]) -> JSONDict | None:
+    if family != "typescript" or not command:
+        return None
+    tsserver = _find_bundled_tsserver(Path(command[0]))
+    if tsserver is None:
+        return None
+    return {"tsserver": {"path": str(tsserver)}}
+
+
+def _find_bundled_tsserver(binary: Path) -> Path | None:
+    candidates = [
+        binary.parent.parent / "typescript" / "lib" / "tsserver.js",
+        binary.resolve().parent.parent.parent / "typescript" / "lib" / "tsserver.js",
+    ]
+    node_path = os.environ.get("NODE_PATH")
+    if node_path:
+        for entry in node_path.split(os.pathsep):
+            if entry:
+                candidates.append(Path(entry) / "typescript" / "lib" / "tsserver.js")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
 def _encode_lsp_message(payload: JSONDict) -> bytes:
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
@@ -193,9 +220,16 @@ def filter_new_diagnostics(
 class _StdioLspSession:
     """Minimal async LSP JSON-RPC client over stdio for one workspace + server family."""
 
-    def __init__(self, workspace_root: Path, command: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        workspace_root: Path,
+        command: tuple[str, ...],
+        *,
+        init_options: JSONDict | None = None,
+    ) -> None:
         self.workspace_root = workspace_root.resolve()
         self.command = command
+        self.init_options = init_options
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._next_id = 1
@@ -215,24 +249,24 @@ class _StdioLspSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             cwd=str(self.workspace_root),
+            start_new_session=(os.name != "nt"),
         )
         self._reader_task = asyncio.create_task(self._read_loop())
         root_uri = self.workspace_root.as_uri()
-        init_res = await self._request(
-            "initialize",
-            {
-                "processId": None,
-                "rootUri": root_uri,
-                "workspaceFolders": [{"uri": root_uri, "name": self.workspace_root.name}],
-                "capabilities": {
-                    "textDocument": {
-                        "publishDiagnostics": {"versionSupport": True},
-                        "diagnostic": {},
-                    }
-                },
+        init_params: JSONDict = {
+            "processId": None,
+            "rootUri": root_uri,
+            "workspaceFolders": [{"uri": root_uri, "name": self.workspace_root.name}],
+            "capabilities": {
+                "textDocument": {
+                    "publishDiagnostics": {"versionSupport": True},
+                    "diagnostic": {},
+                }
             },
-            budget_seconds=budget_seconds,
-        )
+        }
+        if self.init_options:
+            init_params["initializationOptions"] = self.init_options
+        init_res = await self._request("initialize", init_params, budget_seconds=budget_seconds)
         caps = init_res.get("capabilities") if isinstance(init_res, dict) else None
         if isinstance(caps, dict) and caps.get("diagnosticProvider"):
             self._supports_pull = True
@@ -420,11 +454,27 @@ class _StdioLspSession:
                 await self._notify("exit", {})
             except Exception:
                 pass
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
             try:
                 await asyncio.wait_for(proc.wait(), timeout=1.0)
             except Exception:
-                proc.kill()
-                await proc.wait()
+                killpg = getattr(os, "killpg", None)
+                sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+                if os.name != "nt" and callable(killpg):
+                    try:
+                        killpg(proc.pid, sigkill)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    proc.kill()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                except Exception:
+                    pass
         if self._reader_task is not None:
             self._reader_task.cancel()
             await asyncio.gather(self._reader_task, return_exceptions=True)
@@ -472,7 +522,11 @@ class LspDiagnosticManager:
 
         session = self._sessions.get(family)
         if session is None:
-            session = _StdioLspSession(self.workspace_root, command)
+            session = _StdioLspSession(
+                self.workspace_root,
+                command,
+                init_options=_initialization_options(family, command),
+            )
             self._sessions[family] = session
         try:
             uri = (await asyncio.to_thread(path.resolve)).as_uri()

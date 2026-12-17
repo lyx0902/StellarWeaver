@@ -359,6 +359,8 @@ def public_event(event: JSONDict) -> JSONDict:
                 "calibrated_context_budget",
                 "sticky_context_checkpoint",
                 "protect_fresh_tool_output",
+                "post_edit_lsp_diagnostics",
+                "requirement_completion_gate",
             )
             if key in payload
         }

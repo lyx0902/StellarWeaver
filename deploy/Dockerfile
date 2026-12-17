@@ -6,6 +6,9 @@ COPY frontend/index.html frontend/tsconfig.json frontend/vite.config.ts ./
 COPY frontend/src ./src
 RUN npm run build
 
+FROM node:22-bookworm-slim AS lsp-node
+RUN npm install --prefix /opt/lsp-ts --no-audit --no-fund typescript@5 typescript-language-server
+
 FROM docker:28-cli AS docker-cli
 
 FROM python:3.12-slim-bookworm AS python-runtime
@@ -22,6 +25,10 @@ RUN pip install --no-cache-dir uv==0.9.7 \
 FROM python-runtime AS workbench
 ARG SW_WEB_BUILD_REVISION
 ENV SW_WEB_BUILD_REVISION=${SW_WEB_BUILD_REVISION}
+ENV PATH="/opt/lsp-ts/node_modules/.bin:/app/.venv/bin:$PATH" NODE_PATH="/opt/lsp-ts/node_modules"
+COPY --from=lsp-node /usr/local/bin/node /usr/local/bin/node
+COPY --from=lsp-node /opt/lsp-ts /opt/lsp-ts
+RUN pip install --no-cache-dir basedpyright
 COPY src ./src
 RUN uv sync --locked --extra web --no-dev --no-editable
 COPY --from=frontend /build/dist /app/static

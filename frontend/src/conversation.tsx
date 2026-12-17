@@ -49,6 +49,7 @@ const eventNames: Record<string, string> = {
   'review.applying': '正在应用补丁', 'review.applied': '已应用补丁',
   'verification.started': '开始验证', 'verification.completed': '验证完成',
   'repair.diagnostic': '修复诊断', 'harness.profile': '运行配置',
+  'requirement_gate.evaluated': '交卷需求复核', 'requirement_gate.reminded': '交卷前缺口提醒',
   'task.evidence': '任务证据', 'budget.guidance': '预算提示',
   'skill.selected': '指定技能', 'context.prior_evidence': '复核续接证据',
   'changes.undo.started': '开始撤销文件修改', 'changes.undo.completed': '已撤销文件修改',
@@ -256,6 +257,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
     return ['tool.completed', 'model.started', 'model.failed', 'context.compacted',
       'approval.requested', 'approval.decided', 'approval.expired', 'approval.invalidated', 'review.applied',
       'verification.started', 'verification.completed', 'skill.selected', 'context.prior_evidence',
+      'requirement_gate.evaluated', 'requirement_gate.reminded',
       'changes.undo.started', 'changes.undo.completed', 'exploration.started'].includes(event.type)
   }) ?? []
   const result = final?.payload.content ?? run.final_text

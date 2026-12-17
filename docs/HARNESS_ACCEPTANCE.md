@@ -341,6 +341,8 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 
 **综合离线验证。** `ruff check src tests` 零告警；`mypy src` 117 个源码文件零报错；10 组定向 Python 离线回归（含实验记录、CLI steering/chat/session、需求复核、LSP、Fresh-Context Critic、Web 上下文保护、配置来源与安全矩阵）**107 通过、1 跳过**（Windows 符号链接限制）；前端生产构建及 3 项 Edge Playwright 用例全部通过。
 
+**Web 工作台正式启用与容器实测（2026-12-17）。** [deploy/Dockerfile](../deploy/Dockerfile) 已在 `workbench` 镜像内预装 `basedpyright-langserver`（Python）与 `typescript@5` + `typescript-language-server`（TS/JS），[deploy/compose.g5.yaml](../deploy/compose.g5.yaml) 已透传 `SW_WEB_POST_EDIT_LSP_DIAGNOSTICS` 与 `SW_WEB_REQUIREMENT_COMPLETION_GATE`，前端时间线同步显示「交卷需求复核 / 交卷前缺口提醒」。本机 `.stellarweaver/workbench.compose.env` 已启用两项开关并重部署，在运行中的 `stellarweaver-worker-1` 容器内实测探针通过：`basedpyright-langserver` 精准检出新引入未定义变量并过滤 3 条历史错误，`typescript-language-server` 经 `initializationOptions.tsserver.path` 精准检出 TS 类型错误（`TS2322`），进程组清理 `CLOSED_OK` 正常退出。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。
