@@ -23,6 +23,64 @@ from stellarweaver.domain import JSONDict
 
 LanguageId = Literal["python", "typescript", "typescriptreact", "javascript", "javascriptreact"]
 ServerFamily = Literal["python", "typescript"]
+BaselineStatus = Literal["available", "unavailable", "timed_out"]
+LspStatus = Literal["completed", "cancelled", "timed_out", "server_error", "budget_exhausted"]
+
+PATCH_LSP_MAX_FILES = 5
+PATCH_LSP_TOTAL_BUDGET_SECONDS = 6.0
+PATCH_LSP_MAX_TOTAL_DIAGNOSTICS = 15
+
+_LSP_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "NODE_PATH",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "SYSTEMDRIVE",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+    }
+)
+
+
+def _lsp_subprocess_env() -> dict[str, str]:
+    """Build a minimal allowlisted environment for LSP child processes."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _LSP_ENV_ALLOWLIST
+    }
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    return env
+
+
+@dataclass(frozen=True)
+class LspDiagnoseOutcome:
+    items: list[LspDiagnostic]
+    preexisting_filtered: int
+    truncated: bool
+    baseline_status: BaselineStatus
+    after_timed_out: bool = False
 
 _EXT_TO_LANGUAGE: dict[str, tuple[ServerFamily, LanguageId]] = {
     ".py": ("python", "python"),
@@ -87,14 +145,19 @@ class LspDiagnostic:
         return (self.severity, self.code, self.message)
 
 
-def lsp_hint(diagnostic: JSONDict) -> str:
+def lsp_hint(diagnostic: JSONDict, *, baseline_status: str = "available") -> str:
     path = diagnostic.get("path", "")
     line = diagnostic.get("line")
     sev = diagnostic.get("severity", "error")
     code = diagnostic.get("code")
     loc = f"{path}:{line}" if line is not None else str(path)
     code_tag = f" ({code})" if code else ""
-    return f"\n[lsp_diagnostic] {sev} {loc}{code_tag}: {diagnostic['message']}"
+    caveat = (
+        f" [pre-edit baseline {baseline_status}; may include preexisting issues]"
+        if baseline_status != "available"
+        else ""
+    )
+    return f"\n[lsp_diagnostic] {sev} {loc}{code_tag}: {diagnostic['message']}{caveat}"
 
 
 def language_for_path(path: Path) -> tuple[ServerFamily, LanguageId] | None:
@@ -249,6 +312,7 @@ class _StdioLspSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             cwd=str(self.workspace_root),
+            env=_lsp_subprocess_env(),
             start_new_session=(os.name != "nt"),
         )
         self._reader_task = asyncio.create_task(self._read_loop())
@@ -360,7 +424,7 @@ class _StdioLspSession:
         text: str,
         *,
         budget_seconds: float,
-    ) -> list[Any]:
+    ) -> tuple[list[Any], bool]:
         version = self._doc_versions.get(uri, 0) + 1
         self._doc_versions[uri] = version
         waiter: asyncio.Future[tuple[int | None, list[Any]]] = asyncio.get_running_loop().create_future()
@@ -394,7 +458,7 @@ class _StdioLspSession:
                 )
                 items = pulled.get("items")
                 if isinstance(items, list):
-                    return items
+                    return items, False
             except Exception:
                 pass
         try:
@@ -402,14 +466,14 @@ class _StdioLspSession:
             while True:
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
-                    return []
+                    return [], True
                 pub_ver, diags = await asyncio.wait_for(waiter, timeout=remaining)
                 if pub_ver is None or pub_ver >= version:
-                    return diags
+                    return diags, False
                 waiter = asyncio.get_running_loop().create_future()
                 self._publish_waiters.setdefault(uri, []).append(waiter)
         except TimeoutError:
-            return []
+            return [], True
         finally:
             waiters = self._publish_waiters.get(uri)
             if waiters and waiter in waiters:
@@ -426,34 +490,57 @@ class _StdioLspSession:
         after_sha256: str | None,
         budget_seconds: float,
         max_items: int,
-    ) -> tuple[list[LspDiagnostic], int, bool]:
+    ) -> LspDiagnoseOutcome:
         async with self._lock:
             await self.start(budget_seconds)
             before_diags: list[LspDiagnostic] = []
+            baseline_status: BaselineStatus = "available"
             if before_text is not None:
-                raw_before = await self._sync_and_collect(
+                raw_before, before_timed_out = await self._sync_and_collect(
                     uri, language_id, before_text, budget_seconds=max(0.5, budget_seconds / 2)
                 )
-                before_diags = _parse_lsp_diagnostics(
-                    raw_before, relative=relative, after_sha256=None
-                )
-            raw_after = await self._sync_and_collect(
+                if before_timed_out:
+                    baseline_status = "timed_out"
+                else:
+                    before_diags = _parse_lsp_diagnostics(
+                        raw_before, relative=relative, after_sha256=None
+                    )
+            raw_after, after_timed_out = await self._sync_and_collect(
                 uri, language_id, after_text, budget_seconds=budget_seconds
             )
             after_diags = _parse_lsp_diagnostics(
                 raw_after, relative=relative, after_sha256=after_sha256
             )
-            return filter_new_diagnostics(before_diags, after_diags, max_items=max_items)
+            if baseline_status != "available":
+                items, _, truncated = filter_new_diagnostics([], after_diags, max_items=max_items)
+                return LspDiagnoseOutcome(
+                    items=items,
+                    preexisting_filtered=0,
+                    truncated=truncated,
+                    baseline_status=baseline_status,
+                    after_timed_out=after_timed_out,
+                )
+            items, filtered, truncated = filter_new_diagnostics(
+                before_diags, after_diags, max_items=max_items
+            )
+            return LspDiagnoseOutcome(
+                items=items,
+                preexisting_filtered=filtered,
+                truncated=truncated,
+                baseline_status="available",
+                after_timed_out=after_timed_out,
+            )
 
     async def aclose(self) -> None:
         proc = self._proc
-        self._proc = None
         if proc is not None and proc.returncode is None:
             try:
                 await self._request("shutdown", {}, budget_seconds=1.0)
                 await self._notify("exit", {})
             except Exception:
                 pass
+            finally:
+                self._proc = None
             if proc.stdin is not None:
                 try:
                     proc.stdin.close()
@@ -475,6 +562,8 @@ class _StdioLspSession:
                     await asyncio.wait_for(proc.wait(), timeout=1.0)
                 except Exception:
                     pass
+        else:
+            self._proc = None
         if self._reader_task is not None:
             self._reader_task.cancel()
             await asyncio.gather(self._reader_task, return_exceptions=True)
@@ -506,6 +595,8 @@ class LspDiagnosticManager:
         before_bytes: bytes | None,
         after_bytes: bytes,
         after_sha256: str | None = None,
+        budget_seconds: float | None = None,
+        max_items: int | None = None,
     ) -> JSONDict:
         lang = language_for_path(path)
         if lang is None:
@@ -520,6 +611,12 @@ class LspDiagnosticManager:
         except UnicodeDecodeError:
             return {}
 
+        effective_budget = (
+            max(0.2, float(budget_seconds)) if budget_seconds is not None else self.timeout_seconds
+        )
+        effective_max_items = (
+            max(1, int(max_items)) if max_items is not None else self.max_diagnostics
+        )
         session = self._sessions.get(family)
         if session is None:
             session = _StdioLspSession(
@@ -528,9 +625,11 @@ class LspDiagnosticManager:
                 init_options=_initialization_options(family, command),
             )
             self._sessions[family] = session
+        server_name = Path(command[0]).name if command[0] != sys.executable else "python-lsp"
+        diag_task: asyncio.Task[LspDiagnoseOutcome] | None = None
         try:
             uri = (await asyncio.to_thread(path.resolve)).as_uri()
-            items, preexisting_filtered, truncated = await asyncio.wait_for(
+            diag_task = asyncio.create_task(
                 session.diagnose(
                     uri,
                     relative,
@@ -538,27 +637,100 @@ class LspDiagnosticManager:
                     before_text=before_text,
                     after_text=after_text,
                     after_sha256=after_sha256,
-                    budget_seconds=self.timeout_seconds,
-                    max_items=self.max_diagnostics,
-                ),
-                timeout=self.timeout_seconds + 2.0,
+                    budget_seconds=effective_budget,
+                    max_items=effective_max_items,
+                )
             )
-        except Exception:
-            # Language server failure must never block or fail normal file edits.
+            outcome = await asyncio.wait_for(
+                asyncio.shield(diag_task),
+                timeout=effective_budget + 2.0,
+            )
+        except asyncio.CancelledError:
+            if diag_task is not None and not diag_task.done():
+                diag_task.cancel()
+                await asyncio.gather(diag_task, return_exceptions=True)
+            self._sessions.pop(family, None)
+            try:
+                await asyncio.wait_for(asyncio.shield(session.aclose()), timeout=2.0)
+            except BaseException:
+                pass
+            return {
+                "lsp_meta": {
+                    "language": language_id,
+                    "server": server_name,
+                    "after_sha256": after_sha256,
+                    "status": "cancelled",
+                    "baseline_status": "unavailable",
+                    "new_count": 0,
+                    "preexisting_filtered": 0,
+                    "truncated": False,
+                }
+            }
+        except TimeoutError:
+            if diag_task is not None and not diag_task.done():
+                diag_task.cancel()
+                await asyncio.gather(diag_task, return_exceptions=True)
             self._sessions.pop(family, None)
             await session.aclose()
-            return {}
-        if not items:
+            return {
+                "lsp_meta": {
+                    "language": language_id,
+                    "server": server_name,
+                    "after_sha256": after_sha256,
+                    "status": "timed_out",
+                    "baseline_status": "timed_out",
+                    "new_count": 0,
+                    "preexisting_filtered": 0,
+                    "truncated": False,
+                }
+            }
+        except Exception as exc:
+            # Language server failure must never block or fail normal file edits.
+            if diag_task is not None and not diag_task.done():
+                diag_task.cancel()
+                await asyncio.gather(diag_task, return_exceptions=True)
+            self._sessions.pop(family, None)
+            await session.aclose()
+            return {
+                "lsp_meta": {
+                    "language": language_id,
+                    "server": server_name,
+                    "after_sha256": after_sha256,
+                    "status": "server_error",
+                    "baseline_status": "unavailable",
+                    "error": type(exc).__name__,
+                    "new_count": 0,
+                    "preexisting_filtered": 0,
+                    "truncated": False,
+                }
+            }
+        if outcome.after_timed_out and not outcome.items:
+            return {
+                "lsp_meta": {
+                    "language": language_id,
+                    "server": server_name,
+                    "after_sha256": after_sha256,
+                    "status": "timed_out",
+                    "baseline_status": outcome.baseline_status,
+                    "new_count": 0,
+                    "preexisting_filtered": 0,
+                    "truncated": False,
+                }
+            }
+        if not outcome.items:
             return {}
         return {
-            "lsp_diagnostics": [item.as_dict() for item in items],
+            "lsp_diagnostics": [item.as_dict() for item in outcome.items],
             "lsp_meta": {
                 "language": language_id,
-                "server": Path(command[0]).name if command[0] != sys.executable else "python-lsp",
+                "server": server_name,
                 "after_sha256": after_sha256,
-                "new_count": len(items),
-                "preexisting_filtered": preexisting_filtered,
-                "truncated": truncated,
+                "status": "completed",
+                "baseline_status": outcome.baseline_status,
+                "new_count": len(outcome.items) if outcome.baseline_status == "available" else None,
+                "reported_count": len(outcome.items),
+                "preexisting_filtered": outcome.preexisting_filtered,
+                "truncated": outcome.truncated,
             },
         }
 

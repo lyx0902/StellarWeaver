@@ -329,11 +329,40 @@ async def prepare_create_file(args: CreateFileArgs, ctx: ToolContext) -> Prepare
         hint = syntax_hint(syntax["syntax_diagnostic"]) if syntax else ""
         lsp: dict[str, Any] = {}
         if not syntax and ctx.lsp_diagnostics is not None:
-            lsp = await ctx.lsp_diagnostics.diagnose_edit(
-                path, relative, before_bytes=None, after_bytes=content, after_sha256=after_hash
-            )
+            try:
+                lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                    path,
+                    relative,
+                    before_bytes=None,
+                    after_bytes=content,
+                    after_sha256=after_hash,
+                )
+            except asyncio.CancelledError:
+                lsp = {
+                    "lsp_meta": {
+                        "status": "cancelled",
+                        "after_sha256": after_hash,
+                        "new_count": 0,
+                        "preexisting_filtered": 0,
+                        "truncated": False,
+                    }
+                }
+            except Exception as exc:
+                lsp = {
+                    "lsp_meta": {
+                        "status": "server_error",
+                        "error": type(exc).__name__,
+                        "after_sha256": after_hash,
+                        "new_count": 0,
+                        "preexisting_filtered": 0,
+                        "truncated": False,
+                    }
+                }
             if lsp.get("lsp_diagnostics"):
-                hint += "".join(lsp_hint(item) for item in lsp["lsp_diagnostics"])
+                bstatus = str((lsp.get("lsp_meta") or {}).get("baseline_status", "available"))
+                hint += "".join(
+                    lsp_hint(item, baseline_status=bstatus) for item in lsp["lsp_diagnostics"]
+                )
         return {
             "content": f"Created {relative}\n{diff}{hint}",
             "data": {
@@ -540,11 +569,40 @@ async def prepare_edit_file(
         hint = syntax_hint(syntax["syntax_diagnostic"]) if syntax else ""
         lsp: dict[str, Any] = {}
         if not syntax and ctx.lsp_diagnostics is not None:
-            lsp = await ctx.lsp_diagnostics.diagnose_edit(
-                path, relative, before_bytes=old_bytes, after_bytes=new_bytes, after_sha256=new_hash
-            )
+            try:
+                lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                    path,
+                    relative,
+                    before_bytes=old_bytes,
+                    after_bytes=new_bytes,
+                    after_sha256=new_hash,
+                )
+            except asyncio.CancelledError:
+                lsp = {
+                    "lsp_meta": {
+                        "status": "cancelled",
+                        "after_sha256": new_hash,
+                        "new_count": 0,
+                        "preexisting_filtered": 0,
+                        "truncated": False,
+                    }
+                }
+            except Exception as exc:
+                lsp = {
+                    "lsp_meta": {
+                        "status": "server_error",
+                        "error": type(exc).__name__,
+                        "after_sha256": new_hash,
+                        "new_count": 0,
+                        "preexisting_filtered": 0,
+                        "truncated": False,
+                    }
+                }
             if lsp.get("lsp_diagnostics"):
-                hint += "".join(lsp_hint(item) for item in lsp["lsp_diagnostics"])
+                bstatus = str((lsp.get("lsp_meta") or {}).get("baseline_status", "available"))
+                hint += "".join(
+                    lsp_hint(item, baseline_status=bstatus) for item in lsp["lsp_diagnostics"]
+                )
         return {
             "content": f"Edited {relative}\n{diff}{hint}",
             "data": {

@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from stellarweaver.config import HarnessConfig
 from stellarweaver.domain import ToolCall
@@ -201,3 +202,224 @@ async def test_lsp_unavailable_or_crashing_server_degrades_gracefully(tmp_path: 
     assert result.status == "ok"
     assert "lsp_diagnostics" not in result.data
     assert "export const x = 2;" in target.read_text(encoding="utf-8")
+
+
+async def test_lsp_aclose_sends_shutdown_and_exit_and_strips_sensitive_env(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    log_file = tmp_path / "lsp_methods.json"
+    server = tmp_path / "audit_lsp.py"
+    server.write_text(
+        f"""
+import json, os, sys
+methods = []
+leaked = [k for k in ("DEEPSEEK_API_KEY", "DATABASE_URL") if k in os.environ]
+def read_msg():
+    cl = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if line in (b"\\r\\n", b"\\n"):
+            break
+        t = line.decode("ascii", errors="ignore").strip()
+        if t.lower().startswith("content-length:"):
+            cl = int(t.split(":", 1)[1].strip())
+    if cl is None:
+        return None
+    return json.loads(sys.stdin.buffer.read(cl).decode("utf-8"))
+def send_msg(p):
+    b = json.dumps(p).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {{len(b)}}\\r\\n\\r\\n".encode("ascii") + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_msg()
+    if m is None:
+        break
+    method = m.get("method")
+    methods.append(method)
+    if method == "initialize":
+        send_msg({{"jsonrpc": "2.0", "id": m["id"], "result": {{"capabilities": {{}}}}}})
+    elif method == "textDocument/didOpen":
+        doc = m["params"]["textDocument"]
+        send_msg({{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {{"uri": doc["uri"], "version": doc["version"], "diagnostics": []}}}})
+    elif method == "shutdown":
+        send_msg({{"jsonrpc": "2.0", "id": m["id"], "result": None}})
+    elif method == "exit":
+        break
+with open({str(log_file)!r}, "w", encoding="utf-8") as fh:
+    json.dump({{"methods": methods, "leaked": leaked}}, fh)
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "secret-key-should-not-leak")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://secret")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = repo / "m.py"
+    target.write_text("x = 1\n", encoding="utf-8", newline="\n")
+    mgr = LspDiagnosticManager(
+        repo,
+        timeout_seconds=3.0,
+        server_commands={"python": (sys.executable, str(server))},
+    )
+    await mgr.diagnose_edit(target, "m.py", before_bytes=None, after_bytes=b"x = 1\n", after_sha256="abc")
+    await mgr.aclose()
+    recorded = json.loads(log_file.read_text(encoding="utf-8"))
+    assert "shutdown" in recorded["methods"]
+    assert "exit" in recorded["methods"]
+    assert recorded["methods"].index("shutdown") < recorded["methods"].index("exit")
+    assert recorded["leaked"] == []
+
+
+async def test_lsp_baseline_timeout_is_not_misreported_as_new_errors(tmp_path: Path) -> None:
+    server = tmp_path / "slow_before_lsp.py"
+    server.write_text(
+        """
+import json, sys
+def read_msg():
+    cl = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if line in (b"\\r\\n", b"\\n"):
+            break
+        t = line.decode("ascii", errors="ignore").strip()
+        if t.lower().startswith("content-length:"):
+            cl = int(t.split(":", 1)[1].strip())
+    if cl is None:
+        return None
+    return json.loads(sys.stdin.buffer.read(cl).decode("utf-8"))
+def send_msg(p):
+    b = json.dumps(p).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(b)}\\r\\n\\r\\n".encode("ascii") + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_msg()
+    if m is None:
+        break
+    method = m.get("method")
+    if method == "initialize":
+        send_msg({"jsonrpc": "2.0", "id": m["id"], "result": {"capabilities": {}}})
+    elif method == "textDocument/didOpen":
+        # Deliberately omit publishDiagnostics so baseline times out.
+        pass
+    elif method == "textDocument/didChange":
+        doc = m["params"]["textDocument"]
+        send_msg({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": doc["uri"],
+                "version": doc["version"],
+                "diagnostics": [{
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "severity": 1,
+                    "code": "E999",
+                    "message": "preexisting error",
+                }],
+            },
+        })
+    elif method == "shutdown":
+        send_msg({"jsonrpc": "2.0", "id": m["id"], "result": None})
+    elif method == "exit":
+        break
+""",
+        encoding="utf-8",
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = repo / "app.py"
+    target.write_text("a = 1\n", encoding="utf-8", newline="\n")
+    before_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+    harness = HarnessConfig(post_edit_syntax_hook=True, post_edit_lsp_diagnostics=True)
+    registry = ToolRegistry(repo, PolicyEngine("auto", workspace=repo), harness=harness)
+    registry.lsp_diagnostics = LspDiagnosticManager(
+        repo,
+        timeout_seconds=0.8,
+        server_commands={"python": (sys.executable, str(server))},
+    )
+    try:
+        res = await registry.dispatch(
+            ToolCall(
+                "e3",
+                "edit_file",
+                json.dumps(
+                    {
+                        "path": "app.py",
+                        "expected_sha256": before_hash,
+                        "old_text": "a = 1",
+                        "new_text": "a = 2",
+                    }
+                ),
+            ),
+            operation_id="op-lsp-baseline-timeout",
+        )
+    finally:
+        await registry.aclose()
+    assert res.status == "ok"
+    assert res.data["lsp_meta"]["baseline_status"] == "timed_out"
+    assert res.data["lsp_meta"]["new_count"] is None
+    assert "pre-edit baseline timed_out" in res.content
+
+
+def _init_git_repo_for_lsp(repo: Path) -> None:
+    import subprocess
+
+    repo.mkdir()
+    git_bin = r"D:\Git\cmd\git.exe" if Path(r"D:\Git\cmd\git.exe").exists() else "git"
+    subprocess.run([git_bin, "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run([git_bin, "config", "user.email", "t@e.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run([git_bin, "config", "user.name", "T"], cwd=repo, check=True, capture_output=True)
+    (repo / "base.py").write_text("x = 0\n", encoding="utf-8")
+    subprocess.run([git_bin, "add", "base.py"], cwd=repo, check=True, capture_output=True)
+    subprocess.run([git_bin, "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+
+async def test_apply_patch_enforces_shared_lsp_file_budget(tmp_path: Path) -> None:
+    from stellarweaver.tools.staging import register_apply_patch
+
+    repo = tmp_path / "repo"
+    _init_git_repo_for_lsp(repo)
+
+    calls_seen: list[str] = []
+
+    class _CountingLsp:
+        timeout_seconds = 4.0
+
+        async def diagnose_edit(
+            self,
+            path: Path,
+            relative: str,
+            *,
+            before_bytes: bytes | None,
+            after_bytes: bytes,
+            after_sha256: str | None = None,
+            budget_seconds: float | None = None,
+            max_items: int | None = None,
+        ) -> dict[str, Any]:
+            del path, before_bytes, after_bytes, after_sha256, budget_seconds, max_items
+            calls_seen.append(relative)
+            return {}
+
+        async def aclose(self) -> None:
+            return None
+
+    harness = HarnessConfig(post_edit_syntax_hook=True, post_edit_lsp_diagnostics=True)
+    registry = ToolRegistry(
+        repo, PolicyEngine("auto", workspace=repo), artifacts_dir=tmp_path / "art", harness=harness
+    )
+    register_apply_patch(registry)
+    registry.lsp_diagnostics = _CountingLsp()  # type: ignore[assignment]
+    changes = [
+        {"path": f"f{i}.py", "expected_sha256": None, "content": f"v = {i}\n"} for i in range(7)
+    ]
+    res = await registry.dispatch(
+        ToolCall("ap-budget", "apply_patch", json.dumps({"changes": changes})),
+        operation_id="op-ap-budget",
+    )
+    assert res.status == "ok"
+    assert len(calls_seen) == 5
+    assert res.data["lsp_meta"]["status"] == "budget_exhausted"
+    assert res.data["lsp_meta"]["skipped_files"] == 2

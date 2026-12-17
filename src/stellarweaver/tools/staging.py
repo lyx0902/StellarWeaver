@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
@@ -9,7 +10,12 @@ from pydantic import Field
 
 from stellarweaver.domain import JSONDict
 from stellarweaver.tools.files import Arguments, syntax_diagnostic, syntax_hint, write_durable
-from stellarweaver.tools.lsp_diagnostics import lsp_hint
+from stellarweaver.tools.lsp_diagnostics import (
+    PATCH_LSP_MAX_FILES,
+    PATCH_LSP_MAX_TOTAL_DIAGNOSTICS,
+    PATCH_LSP_TOTAL_BUDGET_SECONDS,
+    lsp_hint,
+)
 from stellarweaver.tools.patch_write import (
     NEW_MODE,
     PATCH_LIMIT,
@@ -275,6 +281,11 @@ async def prepare_apply_patch(args: StagePatchArgs, ctx: ToolContext) -> Prepare
         write_files(ctx.workspace, writes, conflict="PATCH_BASE_CHANGED")
         diagnostics = []
         lsp_items: list[JSONDict] = []
+        lsp_hints: list[str] = []
+        lsp_meta: JSONDict | None = None
+        lsp_deadline = time.monotonic() + PATCH_LSP_TOTAL_BUDGET_SECONDS
+        lsp_diagnosed_files = 0
+        lsp_skipped_files = 0
         for change in writes:
             if change.after.content is not None:
                 target_path = ctx.workspace.root / change.path
@@ -284,25 +295,88 @@ async def prepare_apply_patch(args: StagePatchArgs, ctx: ToolContext) -> Prepare
                 if diagnostic is not None:
                     diagnostics.append(diagnostic)
                 elif ctx.lsp_diagnostics is not None:
-                    lsp = await ctx.lsp_diagnostics.diagnose_edit(
-                        target_path,
-                        change.path,
-                        before_bytes=change.before.content,
-                        after_bytes=change.after.content,
-                        after_sha256=sha256_bytes(change.after.content),
+                    remaining_budget = lsp_deadline - time.monotonic()
+                    remaining_items = PATCH_LSP_MAX_TOTAL_DIAGNOSTICS - len(lsp_items)
+                    if (
+                        lsp_diagnosed_files >= PATCH_LSP_MAX_FILES
+                        or remaining_budget <= 0.2
+                        or remaining_items <= 0
+                    ):
+                        lsp_skipped_files += 1
+                        lsp_meta = {
+                            "status": "budget_exhausted",
+                            "diagnosed_files": lsp_diagnosed_files,
+                            "skipped_files": lsp_skipped_files,
+                            "reported_count": len(lsp_items),
+                        }
+                        continue
+                    lsp_diagnosed_files += 1
+                    lsp_timeout = float(
+                        getattr(ctx.lsp_diagnostics, "timeout_seconds", PATCH_LSP_TOTAL_BUDGET_SECONDS)
                     )
+                    try:
+                        lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                            target_path,
+                            change.path,
+                            before_bytes=change.before.content,
+                            after_bytes=change.after.content,
+                            after_sha256=sha256_bytes(change.after.content),
+                            budget_seconds=min(lsp_timeout, remaining_budget),
+                            max_items=remaining_items,
+                        )
+                    except TypeError:
+                        # Support test doubles implementing the original 5-arg signature.
+                        try:
+                            lsp = await ctx.lsp_diagnostics.diagnose_edit(
+                                target_path,
+                                change.path,
+                                before_bytes=change.before.content,
+                                after_bytes=change.after.content,
+                                after_sha256=sha256_bytes(change.after.content),
+                            )
+                        except asyncio.CancelledError:
+                            lsp_meta = {"status": "cancelled", "reported_count": len(lsp_items)}
+                            break
+                        except Exception as exc:
+                            lsp_meta = {
+                                "status": "server_error",
+                                "error": type(exc).__name__,
+                                "reported_count": len(lsp_items),
+                            }
+                            continue
+                    except asyncio.CancelledError:
+                        lsp_meta = {"status": "cancelled", "reported_count": len(lsp_items)}
+                        break
+                    except Exception as exc:
+                        lsp_meta = {
+                            "status": "server_error",
+                            "error": type(exc).__name__,
+                            "reported_count": len(lsp_items),
+                        }
+                        continue
+                    raw_file_meta = lsp.get("lsp_meta")
+                    file_meta: JSONDict = raw_file_meta if isinstance(raw_file_meta, dict) else {}
+                    bstatus = str(file_meta.get("baseline_status", "available"))
                     if isinstance(lsp.get("lsp_diagnostics"), list):
-                        lsp_items.extend(lsp["lsp_diagnostics"])
+                        for item in lsp["lsp_diagnostics"][:remaining_items]:
+                            lsp_items.append(item)
+                            lsp_hints.append(lsp_hint(item, baseline_status=bstatus))
+                    if file_meta:
+                        lsp_meta = file_meta
+                        if file_meta.get("status") == "cancelled":
+                            break
         data = {**metadata, "diff": patch, "workspace_applied": True}
         if diagnostics:
             data["syntax_diagnostics"] = diagnostics
         if lsp_items:
             data["lsp_diagnostics"] = lsp_items
+        if lsp_meta is not None:
+            data["lsp_meta"] = lsp_meta
         return {
             "data": data,
             "content": f"Applied {len(files)} file(s).\n{patch}"
             + "".join(syntax_hint(diagnostic) for diagnostic in diagnostics)
-            + "".join(lsp_hint(item) for item in lsp_items),
+            + "".join(lsp_hints),
             "artifact_ids": (*backups, str(artifact)),
         }
 
