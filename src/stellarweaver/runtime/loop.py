@@ -1115,14 +1115,19 @@ class Agent:
                 )
 
     async def _lookup_web(self, query: str) -> AssistantReply:
-        message = Message(
-            "user",
-            "Search the public web now using the tool. Return a brief summary based on "
-            "retrieved sources. Public search query:\n" + query,
+        is_google = self.provider.capabilities().web_search_tool_name == GOOGLE_SEARCH
+        instruction = (
+            "Search the public web now using Google Search. If the first query returns sparse "
+            "or no results, refine or broaden it (for example using quoted names, alternate "
+            "terms, or English/native equivalents) and search again. Return a concise factual "
+            "summary based on the retrieved sources in the same language as the query. "
+            "Public search query:\n"
+            if is_google
+            else "Search the public web now using the tool. Return a brief summary based on "
+            "retrieved sources. Public search query:\n"
         )
-        search_limit = (
-            2048 if self.provider.capabilities().web_search_tool_name == GOOGLE_SEARCH else 1024
-        )
+        message = Message("user", instruction + query)
+        search_limit = 2048 if is_google else 1024
         request = ModelRequest(
             (message,), max_output_tokens=min(search_limit, self.max_output_tokens), web_search=True
         )

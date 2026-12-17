@@ -23,8 +23,6 @@ RUN pip install --no-cache-dir uv==0.9.7 \
     && uv sync --locked --extra web --no-dev --no-install-project
 
 FROM python-runtime AS workbench
-ARG SW_WEB_BUILD_REVISION
-ENV SW_WEB_BUILD_REVISION=${SW_WEB_BUILD_REVISION}
 ENV PATH="/opt/lsp-ts/node_modules/.bin:/app/.venv/bin:$PATH" NODE_PATH="/opt/lsp-ts/node_modules"
 COPY --from=lsp-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=lsp-node /opt/lsp-ts /opt/lsp-ts
@@ -32,6 +30,8 @@ RUN pip install --no-cache-dir basedpyright==1.29.1
 COPY src ./src
 RUN uv sync --locked --extra web --no-dev --no-editable
 COPY --from=frontend /build/dist /app/static
+ARG SW_WEB_BUILD_REVISION
+ENV SW_WEB_BUILD_REVISION=${SW_WEB_BUILD_REVISION}
 ENTRYPOINT ["python", "-m", "stellarweaver.web"]
 
 FROM python-runtime AS verification
