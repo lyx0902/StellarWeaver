@@ -264,3 +264,87 @@ def test_terminal_publication_projects_existing_receipts_and_pairs_verified_tria
     invalid["summary"]["tasks"] = 999
     (folder / "invalid.json").write_text(json.dumps(invalid), encoding="utf-8")
     assert library.list()["unavailable"] == ["invalid"]
+
+
+def test_terminal_publication_projects_critic_handoff_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "c" * 64
+    rows = [
+        {
+            "task_name": "fin-saccr-rwa",
+            "task_digest": f"sha256:{sha}",
+            "task_checksum": sha,
+            "planned_index": 0,
+            "planned": True,
+            "lock_status": "valid",
+            "receipt_status": "present",
+            "harbor_result_present": True,
+            "agent_report_present": True,
+            "verdict": "passed",
+            "reward": 1.0,
+            "reward_valid": True,
+            "harbor_version": "0.25.0",
+            "code_sha": sha[:40],
+            "planned_agent": "StellarWeaver",
+            "planned_model": "fixture/model",
+            "tools_sha256": sha,
+            "config_sha256": sha,
+            "reported_input_tokens": 1000,
+            "reported_output_tokens": 200,
+            "reported_cached_input_tokens": 800,
+            "reported_estimated_cost_usd": 0.5925,
+            "usage_accounting_version": 2,
+            "usage_accounting_source": "events",
+            "outcome": {"run_status": "completed", "duration_ms": 3932400},
+            "critic_enabled": True,
+            "critic_expected": True,
+            "critic_mode": "active",
+            "critic_budget_mode": "shared",
+            "critic_handoff_policy": "verified_warnings",
+            "critic_run_state": "completed",
+            "critic_verdicts": ["fail"],
+            "critic_comparison_valid": True,
+            "critic_audited_cleanly": True,
+            "critic_blocking_findings": 1,
+            "critic_warning_findings": 1,
+            "critic_verified_warning_findings": 1,
+            "critic_handoff_triggered": True,
+            "critic_workspace_audit_status": "unchanged",
+            "critic_model_calls": 17,
+            "critic_tool_calls": 24,
+            "critic_wall_seconds": 321.5,
+            "critic_estimated_cost_usd": 0.1059,
+            "post_critic_parent_model_calls": 34,
+            "post_critic_parent_tool_calls": 33,
+            "post_critic_parent_wall_seconds": 950.0,
+        }
+    ]
+    lock = {
+        "created_at": "2026-12-06T18:24:49Z",
+        "trials": [
+            {
+                "task": {"name": "fin-saccr-rwa"},
+                "agent": {"name": "StellarWeaver"},
+                "environment": {"type": "docker"},
+                "verifier": {"disable": False},
+            }
+        ],
+    }
+    (tmp_path / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    monkeypatch.setattr(terminal_bench, "collect_harbor_job_reports", lambda _path: rows)
+    report = build_publication(tmp_path)
+    assert report.summary.critic_handoff_trials == 1
+    assert report.summary.critic_blocking_findings == 1
+    assert report.summary.critic_warning_findings == 1
+    assert report.summary.critic_verified_warning_findings == 1
+    assert report.summary.critic_total_wall_seconds == 321.5
+    assert report.summary.post_critic_parent_wall_seconds == 950.0
+    assert report.summary.critic_total_estimated_cost_usd == 0.1059
+    assert report.summary.total_reported_estimated_cost_usd == 0.5925
+    trial = report.trials[0]
+    assert trial.critic_handoff_policy == "verified_warnings"
+    assert trial.critic_handoff_triggered is True
+    assert trial.post_critic_parent_model_calls == 34
+    assert trial.post_critic_parent_tool_calls == 33
+    assert trial.critic_workspace_audit_status == "unchanged"

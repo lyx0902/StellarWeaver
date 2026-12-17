@@ -56,11 +56,20 @@ test('experiment dashboard keeps planned denominators and explains excluded pair
     manifest: { lock_sha256: 'b'.repeat(64) },
     summary: { tasks: 1, observed_receipts: 1, batch_complete: true, lock_status: 'valid', resolved_rate: 0,
       passed: 0, failed: 1, timeout: 0, unscored: 0, missing_receipt: 0,
-      input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true },
+      input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+      critic_batch_comparison_valid: true, critic_handoff_trials: 1, critic_blocking_findings: 1,
+      critic_warning_findings: 2, critic_verified_warning_findings: 1,
+      critic_total_wall_seconds: 120, post_critic_parent_wall_seconds: 300,
+      critic_total_estimated_cost_usd: 0.0812, total_reported_estimated_cost_usd: 0.45 },
     trials: [
       { task_name: 'terminal-bench/fixture', planned_index: 0, verdict: 'failed', receipt_status: 'present',
         reward: 0, reward_valid: true, ctrf_passed: 22, ctrf_total: 24, duration_ms: 754000,
-        run_status: 'completed', critic_verdicts: [] },
+        run_status: 'completed', critic_mode: 'active', critic_handoff_policy: 'verified_warnings',
+        critic_run_state: 'completed', critic_verdicts: ['fail'], critic_blocking_findings: 1,
+        critic_warning_findings: 2, critic_verified_warning_findings: 1, critic_handoff_triggered: true,
+        critic_wall_seconds: 120, critic_estimated_cost_usd: 0.0812,
+        post_critic_parent_model_calls: 12, post_critic_parent_tool_calls: 18,
+        post_critic_parent_wall_seconds: 300 },
     ],
   }
   await page.route('**/api/v1/**', async route => {
@@ -111,7 +120,11 @@ test('experiment dashboard keeps planned denominators and explains excluded pair
   await expect(panel.getByRole('button', { name: /终端复验/ }).locator('time')).toHaveAttribute('datetime', '2026-11-28T06:01:00+00:00')
   const tbTable = panel.getByRole('region', { name: 'Terminal-Bench 试次' })
   await expect(tbTable.getByRole('columnheader', { name: '子测试' })).toBeVisible()
+  await expect(tbTable.getByRole('columnheader', { name: 'Critic' })).toBeVisible()
   await expect(tbTable.getByRole('columnheader', { name: '试次记录' })).toHaveCount(0)
+  await expect(panel.getByRole('region', { name: 'Critic 遥测摘要' })).toContainText('含已验证告警')
+  await expect(panel.getByRole('region', { name: 'Critic 遥测摘要' })).toContainText('触发回传 1 题')
+  await expect(tbTable).toContainText('复核 12 模型 / 18 工具')
   await expect(tbTable).toContainText('12m34s')
   await expect(tbTable).toContainText('22/24')
   await panel.getByRole('button', { name: /终端基线/ }).click()

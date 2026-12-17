@@ -20,7 +20,9 @@ Suite = Literal["terminal_bench"]
 Verdict = Literal["passed", "failed", "timeout", "unscored"]
 LockStatus = Literal["valid", "absent", "corrupt"]
 Count = Annotated[int, Field(ge=0)]
+NonNegFloat = Annotated[FiniteFloat, Field(ge=0)]
 Key = Annotated[str, StringConstraints(pattern=r"^[\w./:@+-]{1,180}$")]
+ReasonText = Annotated[str, StringConstraints(min_length=1, max_length=120)]
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 CodeSha = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 TaskDigest = Annotated[str, StringConstraints(pattern=r"^(?:sha256:)?[0-9a-f]{64}$")]
@@ -74,7 +76,16 @@ class TerminalSummary(_Projection):
     input_usage_complete: bool
     output_usage_complete: bool
     cache_usage_complete: bool
+    total_reported_estimated_cost_usd: NonNegFloat | None = None
     critic_batch_comparison_valid: bool | None = None
+    critic_audited_trials: Count | None = None
+    critic_handoff_trials: Count | None = None
+    critic_blocking_findings: Count | None = None
+    critic_warning_findings: Count | None = None
+    critic_verified_warning_findings: Count | None = None
+    critic_total_wall_seconds: NonNegFloat | None = None
+    post_critic_parent_wall_seconds: NonNegFloat | None = None
+    critic_total_estimated_cost_usd: NonNegFloat | None = None
 
 
 class TerminalTrial(_Projection):
@@ -115,12 +126,28 @@ class TerminalTrial(_Projection):
     input_usage_complete: bool | None = None
     output_usage_complete: bool | None = None
     cache_usage_complete: bool | None = None
+    reported_estimated_cost_usd: NonNegFloat | None = None
     compactions: Count | None = None
     unexpected_prefix_divergences: Count | None = None
     critic_mode: Literal["shadow", "active"] | None = None
+    critic_budget_mode: Literal["isolated", "shared"] | None = None
+    critic_handoff_policy: Literal["blocking_only", "verified_warnings"] | None = None
     critic_run_state: Key | None = None
     critic_verdicts: list[Literal["pass", "fail", "inconclusive"]] = Field(default_factory=list, max_length=10)
     critic_comparison_valid: bool | None = None
+    critic_blocking_findings: Count | None = None
+    critic_warning_findings: Count | None = None
+    critic_verified_warning_findings: Count | None = None
+    critic_handoff_triggered: bool | None = None
+    critic_handoff_blocked_reasons: list[ReasonText] = Field(default_factory=list, max_length=20)
+    critic_workspace_audit_status: Literal["unchanged", "mutated", "unverified"] | None = None
+    critic_model_calls: Count | None = None
+    critic_tool_calls: Count | None = None
+    critic_wall_seconds: NonNegFloat | None = None
+    critic_estimated_cost_usd: NonNegFloat | None = None
+    post_critic_parent_model_calls: Count | None = None
+    post_critic_parent_tool_calls: Count | None = None
+    post_critic_parent_wall_seconds: NonNegFloat | None = None
 
     @model_validator(mode="after")
     def validate_official_result(self) -> TerminalTrial:
@@ -255,6 +282,65 @@ def _lock_controls(entry: JSONDict) -> JSONDict:
     }
 
 
+def _nonneg_float(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+    return None
+
+
+def _nonneg_int(value: object) -> int:
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
+    planned = [
+        row
+        for row in rows
+        if row.get("planned") is not False
+        and not (row.get("task_name") is None and row.get("trial_dir") is None)
+    ]
+    has_critic = agg.get("critic_batch_comparison_valid") is not None or any(
+        row.get("critic_mode") is not None
+        or (row.get("critic_run_state") not in {None, "not_run"})
+        for row in planned
+    )
+    if not has_critic:
+        return {}
+    critic_costs = [
+        cost
+        for row in planned
+        if (cost := _nonneg_float(row.get("critic_estimated_cost_usd"))) is not None
+    ]
+    critic_wall = [
+        sec
+        for row in planned
+        if (sec := _nonneg_float(row.get("critic_wall_seconds"))) is not None
+    ]
+    post_wall = [
+        sec
+        for row in planned
+        if (sec := _nonneg_float(row.get("post_critic_parent_wall_seconds"))) is not None
+    ]
+    return {
+        "critic_audited_trials": _nonneg_int(agg.get("critic_audited_trials")),
+        "critic_handoff_trials": sum(
+            1 for row in planned if row.get("critic_handoff_triggered") is True
+        ),
+        "critic_blocking_findings": sum(
+            _nonneg_int(row.get("critic_blocking_findings")) for row in planned
+        ),
+        "critic_warning_findings": sum(
+            _nonneg_int(row.get("critic_warning_findings")) for row in planned
+        ),
+        "critic_verified_warning_findings": sum(
+            _nonneg_int(row.get("critic_verified_warning_findings")) for row in planned
+        ),
+        "critic_total_wall_seconds": round(sum(critic_wall), 3) if critic_wall else None,
+        "post_critic_parent_wall_seconds": round(sum(post_wall), 3) if post_wall else None,
+        "critic_total_estimated_cost_usd": round(sum(critic_costs), 4) if critic_costs else None,
+    }
+
+
 def build_publication(job_dir: Path) -> TerminalReport:
     from stellarweaver.evals.terminal_bench import (
         aggregate_trial_reports,
@@ -264,7 +350,17 @@ def build_publication(job_dir: Path) -> TerminalReport:
     lock = job_dir / "lock.json"
     before = lock.read_bytes() if lock.is_file() else None
     rows = collect_harbor_job_reports(job_dir)
-    summary = TerminalSummary.model_validate(aggregate_trial_reports(rows))
+    agg = aggregate_trial_reports(rows)
+    summary_payload: JSONDict = {**agg, **_critic_summary_extras(agg, rows)}
+    for float_key in (
+        "total_reported_estimated_cost_usd",
+        "critic_total_wall_seconds",
+        "post_critic_parent_wall_seconds",
+        "critic_total_estimated_cost_usd",
+    ):
+        if float_key in summary_payload and summary_payload[float_key] is not None:
+            summary_payload[float_key] = _nonneg_float(summary_payload[float_key])
+    summary = TerminalSummary.model_validate(summary_payload)
     entries = []
     lock_sha256 = None
     run_started_at = None
@@ -283,6 +379,20 @@ def build_publication(job_dir: Path) -> TerminalReport:
         controls = _lock_controls(entries[index]) if type(index) is int and row.get("planned") is True else {}
         outcome = row.get("outcome") or {}
         values = {key: row[key] for key in TerminalTrial.model_fields if key in row}
+        for float_key in (
+            "reported_estimated_cost_usd",
+            "critic_wall_seconds",
+            "critic_estimated_cost_usd",
+            "post_critic_parent_wall_seconds",
+        ):
+            if float_key in values and values[float_key] is not None:
+                values[float_key] = _nonneg_float(values[float_key])
+        if isinstance(values.get("critic_handoff_blocked_reasons"), list):
+            values["critic_handoff_blocked_reasons"] = [
+                str(reason)[:120]
+                for reason in values["critic_handoff_blocked_reasons"][:20]
+                if str(reason).strip()
+            ]
         trials.append(TerminalTrial.model_validate({
             **values, **controls,
             **{key: outcome[key] for key in ("run_status", "stop_reason", "duration_ms") if key in outcome},

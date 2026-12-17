@@ -161,8 +161,17 @@ type TerminalTrial = {
   reported_cached_input_tokens?: number | null; estimated_input_tokens?: number | null; estimated_output_tokens?: number | null
   failed_estimated_input_tokens?: number | null; failed_estimated_output_tokens?: number | null
   input_usage_complete?: boolean | null; output_usage_complete?: boolean | null
-  critic_mode?: string | null; critic_run_state?: string | null; critic_verdicts: string[]
+  reported_estimated_cost_usd?: number | null
+  critic_mode?: string | null; critic_budget_mode?: string | null; critic_handoff_policy?: string | null
+  critic_run_state?: string | null; critic_verdicts: string[]
   critic_comparison_valid?: boolean | null
+  critic_blocking_findings?: number | null; critic_warning_findings?: number | null
+  critic_verified_warning_findings?: number | null; critic_handoff_triggered?: boolean | null
+  critic_handoff_blocked_reasons?: string[]; critic_workspace_audit_status?: string | null
+  critic_model_calls?: number | null; critic_tool_calls?: number | null
+  critic_wall_seconds?: number | null; critic_estimated_cost_usd?: number | null
+  post_critic_parent_model_calls?: number | null; post_critic_parent_tool_calls?: number | null
+  post_critic_parent_wall_seconds?: number | null
 }
 type TerminalBatch = {
   manifest: { lock_sha256?: string | null }
@@ -173,7 +182,12 @@ type TerminalBatch = {
     total_reported_input_tokens?: number | null; total_reported_output_tokens?: number | null
     total_reported_cached_input_tokens?: number | null; total_estimated_input_tokens?: number | null
     total_estimated_output_tokens?: number | null; input_usage_complete: boolean; output_usage_complete: boolean
-    cache_usage_complete: boolean; critic_batch_comparison_valid?: boolean | null
+    cache_usage_complete: boolean; total_reported_estimated_cost_usd?: number | null
+    critic_batch_comparison_valid?: boolean | null; critic_audited_trials?: number | null
+    critic_handoff_trials?: number | null; critic_blocking_findings?: number | null
+    critic_warning_findings?: number | null; critic_verified_warning_findings?: number | null
+    critic_total_wall_seconds?: number | null; post_critic_parent_wall_seconds?: number | null
+    critic_total_estimated_cost_usd?: number | null
   }
   trials: TerminalTrial[]
 }
@@ -327,6 +341,11 @@ const receipts: Record<string, string> = {
 }
 const displayCount = (value: number | null | undefined) => value == null ? '未知' : value.toLocaleString()
 
+const formatUsd = (value: number | null | undefined) => value == null ? '—' : `$${value.toFixed(4)}`
+const criticPolicyLabels: Record<string, string> = {
+  blocking_only: '仅阻断回传', verified_warnings: '含已验证告警',
+}
+
 function formatTerminalDuration(durationMs: number): string {
   const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
   if (totalSeconds < 60) return `${totalSeconds}s`
@@ -336,10 +355,27 @@ function formatTerminalDuration(durationMs: number): string {
   return hours > 0 ? `${hours}h${minutes}m${seconds}s` : `${minutes}m${seconds}s`
 }
 
+function criticSummaryLine(row: TerminalTrial): string {
+  const verdicts = row.critic_verdicts?.length ? row.critic_verdicts.join('/') : row.critic_run_state ?? '—'
+  const handoff = row.critic_handoff_triggered === true
+    ? '已回传'
+    : row.critic_mode === 'shadow'
+      ? '影子记录'
+      : row.critic_handoff_triggered === false
+        ? '未回传'
+        : ''
+  return [verdicts, handoff].filter(Boolean).join(' · ')
+}
+
 function TerminalDetail({ report }: { report: TerminalBatch }) {
   const [filter, setFilter] = useState<TerminalVerdict | ''>('')
   const summary = report.summary
   const trials = report.trials.filter(row => !filter || row.verdict === filter)
+  const hasCritic = summary.critic_batch_comparison_valid != null
+    || report.trials.some(row => row.critic_mode != null || (row.critic_run_state != null && row.critic_run_state !== 'not_run'))
+  const criticPolicies = Array.from(new Set(
+    report.trials.map(row => row.critic_handoff_policy).filter((v): v is string => Boolean(v)),
+  ))
   return <>
     <Metrics items={[
       ['计划试次', displayCount(summary.tasks)],
@@ -351,9 +387,25 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
       {' · '}{summary.passed} 通过 · {summary.failed} 未通过 · {summary.timeout} 超时 · {summary.unscored} 未评分
       {summary.unplanned > 0 && ` · ${summary.unplanned} 项计划外`}
       {summary.critic_batch_comparison_valid != null && ` · Critic 对照${summary.critic_batch_comparison_valid ? '有效' : '无效'}`}</p>
+    {hasCritic && <section aria-label="Critic 遥测摘要">
+      <h3>Critic 审查与回传</h3>
+      <p className="muted">
+        {criticPolicies.length > 0 && `回传策略 ${criticPolicies.map(p => criticPolicyLabels[p] ?? p).join(' / ')} · `}
+        {summary.critic_handoff_trials != null && `触发回传 ${summary.critic_handoff_trials} 题 · `}
+        阻断 {summary.critic_blocking_findings ?? 0} 条 · 告警 {summary.critic_warning_findings ?? 0} 条
+        {summary.critic_verified_warning_findings != null && `（已验证 ${summary.critic_verified_warning_findings} 条）`}
+      </p>
+      {(summary.critic_total_wall_seconds != null || summary.post_critic_parent_wall_seconds != null || summary.critic_total_estimated_cost_usd != null) &&
+        <p className="muted">
+          Critic 耗时 {summary.critic_total_wall_seconds != null ? formatTerminalDuration(summary.critic_total_wall_seconds * 1000) : '—'}
+          {' · '}回传后复核耗时 {summary.post_critic_parent_wall_seconds != null ? formatTerminalDuration(summary.post_critic_parent_wall_seconds * 1000) : '—'}
+          {' · '}Critic 估算费用 {formatUsd(summary.critic_total_estimated_cost_usd)}
+        </p>}
+    </section>}
     <h3>用量来源</h3>
     <p className="muted">实报输入 {displayCount(summary.total_reported_input_tokens)} · 实报输出 {displayCount(summary.total_reported_output_tokens)}
-      {' · '}实报缓存命中 {displayCount(summary.total_reported_cached_input_tokens)}</p>
+      {' · '}实报缓存命中 {displayCount(summary.total_reported_cached_input_tokens)}
+      {summary.total_reported_estimated_cost_usd != null && ` · 实报估算费用 ${formatUsd(summary.total_reported_estimated_cost_usd)}`}</p>
     <p className="muted">估算输入 {displayCount(summary.total_estimated_input_tokens)} · 估算输出 {displayCount(summary.total_estimated_output_tokens)}
       {(!summary.input_usage_complete || !summary.output_usage_complete) && ' · 存在未完整实报的用量'}
       {!summary.cache_usage_complete && ' · 缓存用量未完整实报'}</p>
@@ -365,7 +417,7 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
     </div>
     <div className="experiment-table" role="region" aria-label="Terminal-Bench 试次" tabIndex={0}>
       <table><thead><tr><th scope="col">题目</th><th scope="col">官方评分</th><th scope="col">Agent 运行</th>
-        <th scope="col">子测试</th><th scope="col">证据</th></tr></thead>
+        <th scope="col">子测试</th>{hasCritic && <th scope="col">Critic</th>}<th scope="col">证据</th></tr></thead>
         <tbody>{trials.map((row, index) => <tr key={`${row.planned_index ?? 'extra'}-${index}`}>
           <th scope="row"><code>{row.task_name}</code></th>
           <td className="terminal-verdict" data-verdict={row.verdict}>{terminalVerdicts[row.verdict]}</td>
@@ -373,6 +425,22 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
             {row.duration_ms != null && <div className="muted">{formatTerminalDuration(row.duration_ms)}</div>}</td>
           <td>{row.ctrf_total != null ? `${row.ctrf_passed ?? '?'}/${row.ctrf_total}` : '—'}
             {row.receipt_status !== 'present' && <div className="muted">{receipts[row.receipt_status] ?? row.receipt_status}</div>}</td>
+          {hasCritic && <td>
+            <div>{criticSummaryLine(row)}</div>
+            {(row.critic_blocking_findings != null || row.critic_warning_findings != null) && <div className="muted">
+              B:{row.critic_blocking_findings ?? 0} / W:{row.critic_warning_findings ?? 0}
+              {row.critic_verified_warning_findings != null && `(验${row.critic_verified_warning_findings})`}
+              {row.critic_handoff_policy && ` · ${criticPolicyLabels[row.critic_handoff_policy] ?? row.critic_handoff_policy}`}
+            </div>}
+            {(row.post_critic_parent_model_calls != null && row.post_critic_parent_model_calls > 0) && <div className="muted">
+              复核 {row.post_critic_parent_model_calls} 模型 / {row.post_critic_parent_tool_calls ?? 0} 工具
+              {row.post_critic_parent_wall_seconds != null && ` · ${formatTerminalDuration(row.post_critic_parent_wall_seconds * 1000)}`}
+            </div>}
+            {(row.critic_wall_seconds != null || row.critic_estimated_cost_usd != null) && <div className="muted">
+              审查 {row.critic_wall_seconds != null ? formatTerminalDuration(row.critic_wall_seconds * 1000) : '—'}
+              {row.critic_estimated_cost_usd != null && ` · ${formatUsd(row.critic_estimated_cost_usd)}`}
+            </div>}
+          </td>}
           <td><Evidence title="试次详情" data={{
             official_reward: row.reward_valid ? row.reward : null,
             verifier_checks: row.ctrf_total != null ? `${row.ctrf_passed ?? '?'}/${row.ctrf_total}` : null,
@@ -381,11 +449,25 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
             code_sha: row.code_sha, config_sha256: row.config_sha256, execution_sha256: row.execution_sha256,
             harbor_version: row.harbor_version, usage_source: row.usage_accounting_source,
             reported_input_tokens: row.reported_input_tokens, reported_output_tokens: row.reported_output_tokens,
-            reported_cached_input_tokens: row.reported_cached_input_tokens, estimated_input_tokens: row.estimated_input_tokens,
+            reported_cached_input_tokens: row.reported_cached_input_tokens,
+            reported_estimated_cost_usd: row.reported_estimated_cost_usd,
+            estimated_input_tokens: row.estimated_input_tokens,
             estimated_output_tokens: row.estimated_output_tokens, failed_estimated_input_tokens: row.failed_estimated_input_tokens,
             failed_estimated_output_tokens: row.failed_estimated_output_tokens,
-            critic_mode: row.critic_mode, critic_state: row.critic_run_state, critic_verdicts: row.critic_verdicts,
-            critic_comparison_valid: row.critic_comparison_valid,
+            critic_mode: row.critic_mode, critic_budget_mode: row.critic_budget_mode,
+            critic_handoff_policy: row.critic_handoff_policy, critic_state: row.critic_run_state,
+            critic_verdicts: row.critic_verdicts, critic_comparison_valid: row.critic_comparison_valid,
+            critic_blocking_findings: row.critic_blocking_findings,
+            critic_warning_findings: row.critic_warning_findings,
+            critic_verified_warning_findings: row.critic_verified_warning_findings,
+            critic_handoff_triggered: row.critic_handoff_triggered,
+            critic_handoff_blocked_reasons: row.critic_handoff_blocked_reasons,
+            critic_workspace_audit_status: row.critic_workspace_audit_status,
+            critic_model_calls: row.critic_model_calls, critic_tool_calls: row.critic_tool_calls,
+            critic_wall_seconds: row.critic_wall_seconds, critic_estimated_cost_usd: row.critic_estimated_cost_usd,
+            post_critic_parent_model_calls: row.post_critic_parent_model_calls,
+            post_critic_parent_tool_calls: row.post_critic_parent_tool_calls,
+            post_critic_parent_wall_seconds: row.post_critic_parent_wall_seconds,
           }} /></td>
         </tr>)}</tbody>
       </table>
