@@ -307,6 +307,27 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 - **非阻断复核模板与审计护栏**：新增 `CRITIC_ADVISORY_HANDOFF_TEMPLATE`（强调先核对公开题面、未确认违约不得修改可工作交付物），并纳入 Harbor `manifest.json` 指纹与 `summarize_harbor_job()` 批次锁定校验；三态容器审计与清理护栏（`workspace_mutated` / `cleanup_failed` / `workspace_audit_unverified`）同样阻断告警回传。 [Harbor 集成](../src/stellarweaver/evals/terminal_bench.py)
 - **离线验证结果（未发起在线 API 实战）**：新增 6 组（9 项）离线单测覆盖策略解析、同提交 `config_sha256` 隔离、单收据校验与匹配收据过滤、零告警不唤醒、脏写阻断及批次锁定；Critic / TB4.1 / Harness / 安全矩阵定向离线测试 **106 项全绿**，`ruff` 与 `mypy`（112 文件）零告警。后续在线验证须在同一提交上仅切换 `blocking_only` vs `verified_warnings`，优先用冻结候选对照（含误修率哨兵）。 [专项测试](../tests/unit/test_fresh_context_critic.py)
 
+## Web 运行中补充与排队追问 P0.1–P0.3（2026-12-17）
+
+本节编号属于 Web 交互改进，独立于 12 月 6 日的权限与恢复验收。[操作说明](USAGE.md#运行中补充与排队追问) · [执行架构](ARCHITECTURE.md) · [数据模型](DATABASE.md#run_inputs)
+
+| 阶段 | 已实现行为 | 核验重点 |
+|---|---|---|
+| P0.1 排队追问 | 独立 Worker 模式下，`follow_up` 按提交顺序持久化，父轮正常结束时只创建一个后继 Run。其余消息随队列转移。 | 复用原线程、工作区、模式、技能版本和配额检查，避免并发编辑。中断、取消、验证失败、未确认操作或权限变更时暂停并可取回草稿。 |
+| P0.2 立即补充 | `steer` 绑定本轮，按序批量追加真实用户消息。原始任务与补充一起参与证据选择和上下文压缩保护。 | 同一运行内修正最终回复，保留工具结果、历史续接、时间线、收据和脱敏导出。已接收、已注入、已发起模型请求分开记录。 |
+| P0.3 操作与审批 | 接收、关闭输入和写入工具启动意图共用行锁。新补充使旧待审批及未消费的批准失效。 | 旧操作尚未启动时阻止执行，按原调用顺序补齐工具结果，再交给模型重新规划。已经启动的动作仍可能完成，没有自动回滚。 |
+
+**边界。** 只有 Web 普通任务装配 `WebInbox`。共享 Agent 的可选输入源默认为空，CLI、SWE-bench、Terminal-Bench、Critic 和探索子任务均不接收额外人工输入。当前实现等待在途模型调用收尾，不主动截断流式响应。追加不重置预算，不授予权限。审批失效后即便撤回补充也不会恢复旧授权。
+
+**验证环境与结果。** 在 Windows 上使用独立 PostgreSQL 17、合成项目、FakeModel 和本地固定摘要的 Docker 验证镜像。下列测试分批运行，含交叉复测。
+
+- [运行消息集成用例](../tests/integration/test_web_inputs.py) 9 项及 [上下文压缩](../tests/unit/test_web_input_context.py) 1 项通过。涵盖提交去重、乐观版本冲突、两条追问串行调度、目标轮次过期、生成期间追加、审批失效、已批准未启动、跨租户隔离、中断恢复、授权撤销与未知副作用。
+- Web 既有回归 63 项通过，首轮缺少独立账号库及验证镜像参数的 5 项在补齐条件后全部通过。[联合备份恢复](../tests/integration/test_recovery_drill.py) 2 项通过，恢复后检查两类待处理消息、17 张强制 RLS 表和跨租户不可见性。
+- 前端生产构建通过。[运行中输入](../frontend/tests/run-inputs.spec.ts)、输入框布局、历史工作台升级共 7 项 Edge Playwright 用例通过，使用模拟 HTTP 和 SSE 验证交互、刷新、编辑、撤回、自动跳转和暂停取回。Ruff 及所改运行源码的 mypy 检查通过。
+- CLI、共享循环、上下文、SWE-bench 与 Terminal-Bench 共 216 项定向回归，分批复测后 215 项通过。Windows 不允许测试夹具创建符号链接，1 项跳过。Critic 探针在仓库内的临时目录会发现外层 Git 根目录，改用仓库外的临时目录后 Critic 全部 48 项通过。SWE 合成沙箱用例使用固定镜像补验通过。
+
+**部署。** 新增 [`g15_run_inputs`](../src/stellarweaver/web/migrations/versions/g15_run_inputs.py)。升级时应先完成迁移，再一起切换 API、Worker 和前端。此次验证未迁移日常工作台数据卷、未重部署现有实例、未调用付费模型或运行真实榜单任务。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。

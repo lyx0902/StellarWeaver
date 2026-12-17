@@ -346,6 +346,8 @@ FastAPI 使用 `Principal` 确定租户、成员、访问范围及能否修改�
 | --- | --- |
 | `auth/config`、`auth/login`、`auth/register` | 决定登录方式，建立账号及会话。 |
 | `workspaces`、`workspaces/folders`、`threads` | 提供工作区、可选择目录和线程列表。`PATCH /workspaces/{workspace_id}` 更新本机项目别名，`PATCH /threads/{session_id}` 更新线程归档状态。 |
+| `POST /runs/{run_id}/inputs`、`GET /runs/{run_id}/inputs` | 追加或查询本轮消息。提交包含 `client_message_id`、`kind`（`steer` 或 `follow_up`）与 `content`。接受返回 202，内容冲突或任务已封口返回 409。 |
+| `PATCH /runs/{run_id}/inputs/{id}`、`DELETE /runs/{run_id}/inputs/{id}?version=…` | 仅可更改仍在等待的消息。编辑正文同时提交当前 `version`，旧版本收到 409。 |
 | `POST /runs`、`GET /runs/{run_id}` | 提交任务并取得运行标识，读取运行快照、历史窗口和待审批状态。排队部署返回 `202` 表示请求已受理。 |
 | `GET /runs/{run_id}/events` | 逐段接收可见文本与状态事件。断线可按最后处理的事件 `seq` 补读。 |
 | `POST /runs/{run_id}/approvals/{approval_id}`、`POST /runs/{run_id}/cancel` | 对单项操作提交决定，或请求停止该次运行。 |
@@ -365,6 +367,10 @@ FastAPI 使用 `Principal` 确定租户、成员、访问范围及能否修改�
 `runs.status` 表示用户看到的运行状态，`run_jobs.state` 表示调度状态。新任务可同时处于 `active` 和 `queued`，领取后队列行变为 `running`。结果、报告与终态入库时，队列行一并变为 `done`。
 
 **窗口与用量。** 默认 200,000 token 窗口约束一次模型请求。Web 关闭 Agent 的单次运行累计预算，仍按成员周额度管理 DeepSeek 用量，默认每周 1 亿 token，按 UTC 周一划界。每次请求开始时按估算输入与输出上限预留，收到用量后按服务端用量或估算结算。请求中断且缺少可靠用量时，账本保留对应预留或估算状态。 [额度默认值](../src/stellarweaver/web/identity.py) · [用量事务](../src/stellarweaver/web/db.py) · [PostgreSQL Journal](../src/stellarweaver/web/journal.py)
+
+**运行中输入。** 只有 [Web 普通任务](../src/stellarweaver/web/execution.py) 装配 [WebInbox](../src/stellarweaver/web/inputs.py)。共享循环的 `steering` 默认为空。API 接收、审批、工具启动、批量消费与关闭输入均锁定同一个 `runs` 行。Worker 额外校验领取者和尝试号。收到补充后，尚未开始的旧计划用 `SUPERSEDED_BY_USER_INPUT` 补齐每个工具结果，跳过计入日志，避免触发重复失败停机。已开始的操作按原路径结算。模型返回最终文本和收尾时会再次检查，只有无待处理补充时才能关闭输入。
+
+原始任务和真实补充共同用于任务证据，并在压缩时保留。历史续接只加入已消费的补充，按轮次保留原有重置边界。排队追问不参与当前上下文。父运行终态事务复用 `db.submit` 在保存点中提交队首，保留权限、配额、工作区和上一轮身份检查，余下的追问转到下一轮等待。拒绝时保留父轮结果并暂停队列。SSE 的 `input.*` 事件只携带标识和状态，客户端从权限过滤后的快照读取正文。
 
 **审批、取消与恢复。** 策略要求审批时，`ApprovalGate` 将操作及指纹登记为待审，worker 等待用户决定。批准需匹配当前运行、操作、指纹和有效期，消费后再复检文件、指令或命令边界。取消排队任务可直接保存终态。任务已领取时，API 写入取消标志，worker 的监控据此中止当前执行，并由执行层报告清理结果。Worker 重启会将遗留的已领取运行标记为中断，保留原操作记录和未确认状态供用户核查。 [审批与取消](../src/stellarweaver/web/approval.py) · [中断恢复](../src/stellarweaver/web/worker.py)
 

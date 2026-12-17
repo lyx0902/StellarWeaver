@@ -6,7 +6,7 @@ SWE-bench Lite 批量评测独立保存清单、各次尝试、候选补丁和�
 
 ## 本机 PostgreSQL 连接
 
-当前工作台使用 `postgres:17`，源码的 Alembic 最新迁移为 `g14_thread_title`。从 PyCharm 的 **Database → Data Source → PostgreSQL** 创建连接，填写下列参数。选择 **Test Connection** 后，在架构列表中选中 `sw`，需要查看迁移版本时同时选中 `public`。
+当前工作台使用 `postgres:17`，源码的 Alembic 最新迁移为 `g15_run_inputs`。从 PyCharm 的 **Database → Data Source → PostgreSQL** 创建连接，填写下列参数。选择 **Test Connection** 后，在架构列表中选中 `sw`，需要查看迁移版本时同时选中 `public`。
 
 | 配置 | 当前本机工作台 |
 | --- | --- |
@@ -42,7 +42,7 @@ ROLLBACK;
 
 ## PostgreSQL 数据模型
 
-`sw` 包含 17 张业务表。`tenant_id` 是主要数据隔离边界，`workspace_id` 表示项目或普通对话分组，`session_id` 标识对话线程，`run_id` 标识线程中的一次运行。下图按实际外键绘制。下文的字段表用 `NULL` 标记允许为空的字段，其余 PostgreSQL 字段均为 `NOT NULL`，包括由主键隐式约束的字段。
+`sw` 包含 18 张业务表。`tenant_id` 是主要数据隔离边界，`workspace_id` 表示项目或普通对话分组，`session_id` 标识对话线程，`run_id` 标识线程中的一次运行。下图按实际外键绘制。下文的字段表用 `NULL` 标记允许为空的字段，其余 PostgreSQL 字段均为 `NOT NULL`，包括由主键隐式约束的字段。
 
 ```mermaid
 erDiagram
@@ -58,6 +58,10 @@ erDiagram
     SESSIONS ||--o{ RUNS : contains
     MEMBERSHIPS |o--o{ RUNS : submits
     RUNS ||--o| RUN_JOBS : queues
+    RUNS ||--o{ RUN_INPUTS : receives
+    RUNS ||--o{ RUN_INPUTS : awaits
+    RUNS |o--o{ RUN_INPUTS : schedules
+    MESSAGES |o--o| RUN_INPUTS : delivers
     RUNS ||--o{ MESSAGES : stores
     RUNS ||--o{ EVENTS : emits
     MESSAGES ||--o{ OPERATIONS : plans
@@ -71,7 +75,7 @@ erDiagram
 
 ### 租户和访问边界
 
-除 `local_accounts` 外，16 张业务表均启用并强制使用行级安全策略（RLS）。API 在认证后确定租户，API 和 Worker 的业务事务用 `set_config('sw.tenant_id', ..., true)` 绑定租户，`tenant_scope` 策略用该值过滤可读行并检查写入行。事务级参数随提交或回滚结束，同一连接可安全归还连接池。复合外键同时携带租户和实体标识，阻止一条记录关联到其他租户的父记录。在同一租户内，应用还根据 `workspace_grants`、成员角色和线程归属筛选资源。`stellarweaver_app` 具有 `NOBYPASSRLS`，因此普通业务查询需要正确的事务租户。应用持有的数据库角色同时是多租户服务使用的角色，事务上下文由服务设置。 [事务和可见性过滤](../src/stellarweaver/web/db.py) · [角色初始化](../deploy/init-role.sh)
+除 `local_accounts` 外，17 张业务表均启用并强制使用行级安全策略（RLS）。API 在认证后确定租户，API 和 Worker 的业务事务用 `set_config('sw.tenant_id', ..., true)` 绑定租户，`tenant_scope` 策略用该值过滤可读行并检查写入行。事务级参数随提交或回滚结束，同一连接可安全归还连接池。复合外键同时携带租户和实体标识，阻止一条记录关联到其他租户的父记录。在同一租户内，应用还根据 `workspace_grants`、成员角色和线程归属筛选资源。`stellarweaver_app` 具有 `NOBYPASSRLS`，因此普通业务查询需要正确的事务租户。应用持有的数据库角色同时是多租户服务使用的角色，事务上下文由服务设置。 [事务和可见性过滤](../src/stellarweaver/web/db.py) · [角色初始化](../deploy/init-role.sh)
 
 ### 身份与项目
 
@@ -177,6 +181,7 @@ erDiagram
 | `status` | `text`，默认 `active`。应用写入 `completed`、`blocked`、`cancelled`、`budget_exceeded`、`failed` 或 `interrupted` 等运行终态。 |
 | `created_at` | `timestamptz`，默认 `now()`。 |
 | `mode` | `text`，数据库默认 `read-only`，`CHECK` 允许 `read-only`、`repair` 和 `auto`。用于保存每次运行的授权模式。 |
+| `inputs_closed` | `boolean`，默认 `false`。正常返回前与最后一次检查补充消息一起封口。 |
 | `cancel_requested` | `boolean`，默认 `false`，表示取消请求已登记，供执行器检查。 |
 | `continuation` | `text`，可为 `NULL`，保存 `history`、`fresh` 等由入口校验和选定的续接方式。 |
 | `outcome` | `jsonb`，可为 `NULL`，保存终态、验证状态、错误代码和恢复所需计数等结果。 |
@@ -189,6 +194,19 @@ erDiagram
 | `undo` | `jsonb`，可为 `NULL`。撤销运行保存目标工具操作 ID，由 worker 核对线程内最近可撤销的编辑。 |
 
 `request_key` 让客户端重试返回已存在的运行，相同键对应的主要输入不一致时由事务拒绝。`UNIQUE (tenant_id, id, session_id)` 为事件的三列外键提供约束目标，确保运行和事件的线程一致。`runs_recent (tenant_id, created_at DESC)` 面向最近运行，`runs_by_thread (tenant_id, session_id, created_at DESC)` 面向线程历史，`member_runs (tenant_id, member_id, status)` 支持按成员和状态筛选。`outcome` 负责描述执行结果，`report` 保存文件和验证证据，`review` 则是复验运行的输入。`status` 和 `continuation` 的合法转移由应用控制。 [提交和去重](../src/stellarweaver/web/db.py) · [运行收尾](../src/stellarweaver/web/journal.py) · [交付报告](../src/stellarweaver/web/delivery.py)
+
+#### `run_inputs`
+
+Web 消息按 `position` 排序，作用域是同一租户、线程和运行。仅对线程所有者展示未投递正文，旁观者只能看到已加入对话的补充。清理已删除线程时先清理本表，再删除消息。
+
+| 字段 | 用途 |
+|---|---|
+| `tenant_id`、`id`、`session_id`、`actor_id` | 复合主键、所属会话和提交人。单机令牌模式的提交人可为 NULL。 |
+| `run_id`、`waiting_on`、`next_run_id` | 初始目标、当前等待的运行、实际创建的后续运行（可为 NULL）。三个引用均约束在同租户同线程内。 |
+| `client_id`、`digest`、`version` | 初次提交按租户、目标和客户端 ID 去重，使用原文摘要检测冲突。编辑、撤回须匹配当前版本。 |
+| `kind`、`content`、`position`、`created_at` | 消息类型、正文、顺序和接收时间。 |
+| `state`、`reason` | 等待、撤回、注入、已启动模型请求、已安排、暂停或过期。暂停或过期可附原因。 |
+| `message_id`、`injected_at` | 补充被消费时在同一事务中写入正式消息 ID 和时间。未消费时均为 NULL。 |
 
 #### `run_jobs`
 
@@ -250,6 +268,7 @@ erDiagram
 | `state` | `text`，`CHECK` 允许 `pending`、`approved`、`denied`、`consumed`、`expired`、`cancelled`。 |
 | `expires_at` | `timestamptz`，由数据库时钟和审批有效期计算。 |
 | `preview` | `jsonb`，浏览器展示的精确预览，例如补丁及文件哈希，或命令参数和超时。 |
+| `superseded` | `boolean`，默认 `false`。本轮补充使原审批失效时记为 `true`。 |
 | `fingerprint` | `text`，对按键排序序列化的调用描述计算的 SHA-256 指纹。 |
 
 每个操作最多对应一条审批，审批状态独立于工具操作状态。浏览器提交决定后，执行器仅在有效期内、状态为 `approved` 且指纹仍匹配时原子更新为 `consumed`。一次批准因此绑定一次待执行的具体调用。超时和运行取消分别进入相应终态，运行收尾会清理仍等待或尚未消费的审批。 [审批表迁移](../src/stellarweaver/web/migrations/versions/g2_repair.py) · [审批与消费](../src/stellarweaver/web/approval.py)
@@ -305,7 +324,7 @@ erDiagram
 
 ### `public.alembic_version`
 
-`version_num` 为 `varchar(32)` 主键，由 Alembic 随迁移更新。当前源码的迁移历史为单线，最新版本是 `g14_thread_title`。版本表位于 `public`，与 `sw` 的业务事务及租户隔离独立。排查表或字段缺失时，可先查询该版本，再查看对应迁移增加了哪些结构。 [迁移环境](../src/stellarweaver/web/migrations/env.py)
+`version_num` 为 `varchar(32)` 主键，由 Alembic 随迁移更新。当前源码的迁移历史为单线，最新版本是 `g15_run_inputs`。版本表位于 `public`，与 `sw` 的业务事务及租户隔离独立。排查表或字段缺失时，可先查询该版本，再查看对应迁移增加了哪些结构。 [迁移环境](../src/stellarweaver/web/migrations/env.py)
 
 | Revision | 内容 |
 | --- | --- |
@@ -323,6 +342,7 @@ erDiagram
 | `g12_thread_deletion` | 增加会话删除和清理状态。Worker 清理会话正文和制品，审计与用量继续关联保留的运行标识。 |
 | `g13_history` | 增加历史快照收据和分支来源。旧轮次缺少快照收据时继续支持普通历史查看。 |
 | `g14_thread_title` | 增加 Web 线程标题字段。普通任务的成功终态和命名事件由同一事务写入。 |
+| `g15_run_inputs` | 新增按租户隔离的运行消息队列、收尾标志和审批失效标记。先迁移，再同步启动新版本 API 和 Worker。 |
 
 通过 Compose 启动时，`migrate` 服务先用管理员权限升级，再启动日常服务。开发环境可以用 `STELLARWEAVER_MIGRATION_DSN` 指定管理员 DSN 后运行 `uv run --locked --extra web python -m stellarweaver.web migrate`，并通过 `STELLARWEAVER_DATABASE_DSN` 为 API 或 worker 提供应用账号 DSN。数据库镜像初始化脚本在首次创建空数据卷时建立数据库角色。运行中的密码轮换需同步更新数据库角色与 Compose 配置。
 
@@ -344,7 +364,7 @@ erDiagram
 
 | 场景 | 核对内容 |
 | --- | --- |
-| A 同批次恢复 | 迁移版本与表计数、16 张租户表的 RLS、已完成和排队状态、分页输出、历史分叉与快照、中断状态和审批失效 |
+| A 同批次恢复 | 迁移版本与表计数、17 张租户表的 RLS、已完成和排队状态、分页输出、历史分叉与快照、中断状态和审批失效 |
 | B 缺少制品 | 输出降级为有限预览、分叉快照显式不可用、跨租户读取拒绝 |
 | C 批次不匹配 | 数据库检查点与状态归档不一致，报告待人工核对的运行与制品 |
 
