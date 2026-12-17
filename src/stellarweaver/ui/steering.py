@@ -219,6 +219,14 @@ class CliSteeringInbox:
             return
         await self._event_signal().wait()
 
+    def before_intent(self) -> None:
+        """Synchronously fence tool start right before SQLite record_intent."""
+        if self.pending():
+            raise ToolError(
+                "SUPERSEDED_BY_USER_INPUT",
+                "Not executed. Replan after the user's update.",
+            )
+
 
 class TerminalFocusController:
     """Coordinate terminal stdin focus between concurrent ChatLoop input and tool approval."""

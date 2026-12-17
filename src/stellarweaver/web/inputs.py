@@ -194,6 +194,10 @@ class WebInbox:
         with self.journal.execution_scope() as conn:
             return pending(conn, self.journal.run_id)
 
+    def before_intent(self) -> None:
+        """Web enforces steering serialization atomically inside PgJournal.record_intent."""
+        return None
+
     def drain(self, *, closing: bool = False) -> list[Message]:
         journal = self.journal
         run = journal.run_id

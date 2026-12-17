@@ -391,13 +391,23 @@ async def execute_task(
         config = config.model_copy(
             update={"harness": config.harness.model_copy(update={"task_plan_tool": False})}
         )
+    if config != settings.config or plan_tool is not None:
+        overrides = list(settings.provenance.cli_overrides)
+        if plan_tool is not None and "harness.task_plan_tool" not in overrides:
+            overrides.append("harness.task_plan_tool")
+        settings = LoadedConfig(
+            config,
+            replace(settings.provenance, cli_overrides=tuple(overrides)),
+        )
     protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
     has_extensions = extensions is not None or trust_workspace or bool(skill_dirs)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
     ui = TerminalUI(json_output=json_output)
+    agent: Agent | None = None
     try:
         with SessionStore(workspace, data_dir=data_dir) as store:
             def on_event(event: AgentEvent) -> None:
+                assert agent is not None
                 cli_run_event(
                     event, store, ui, agent.registry, settings, before_extensions=has_extensions
                 )
@@ -430,8 +440,12 @@ async def execute_task(
             ui.outcome(outcome)
             return outcome_exit_code(outcome, fail_on_verification_error)
     finally:
-        if isinstance(model, OpenAICompatibleChatProvider):
-            await model.aclose()
+        try:
+            if agent is not None:
+                await finish_cleanup(agent.registry.aclose())
+        finally:
+            if isinstance(model, OpenAICompatibleChatProvider):
+                await model.aclose()
 
 
 def outcome_exit_code(outcome: RunOutcome, fail_on_verification_error: bool = False) -> int:
@@ -470,6 +484,14 @@ async def execute_chat(
     elif plan_tool is False and config.harness.task_plan_tool:
         config = config.model_copy(
             update={"harness": config.harness.model_copy(update={"task_plan_tool": False})}
+        )
+    if config != settings.config or plan_tool is not None:
+        overrides = list(settings.provenance.cli_overrides)
+        if plan_tool is not None and "harness.task_plan_tool" not in overrides:
+            overrides.append("harness.task_plan_tool")
+        settings = LoadedConfig(
+            config,
+            replace(settings.provenance, cli_overrides=tuple(overrides)),
         )
     protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
@@ -1042,12 +1064,12 @@ def exec_command(
         ),
     ] = None,
     plan_tool: Annotated[
-        bool,
+        bool | None,
         typer.Option(
             "--plan-tool/--no-plan-tool",
             help="Expose the read-only update_plan tool for step-by-step progress (default on).",
         ),
-    ] = True,
+    ] = None,
 ) -> None:
     """Execute one task without interactive authorization; missing grants stop the run."""
     if (task is None) == (prompt is None):
@@ -1112,12 +1134,12 @@ def chat_command(
         ),
     ] = None,
     plan_tool: Annotated[
-        bool,
+        bool | None,
         typer.Option(
             "--plan-tool/--no-plan-tool",
             help="Expose the read-only update_plan tool for step-by-step progress (default on).",
         ),
-    ] = True,
+    ] = None,
 ) -> None:
     """Continue a conversation with TTY approvals. Use exec for automation."""
     if not sys.stdin.isatty() or not sys.stdout.isatty():

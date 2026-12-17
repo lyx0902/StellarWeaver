@@ -38,6 +38,7 @@ from stellarweaver.policy.risk import fingerprint
 from stellarweaver.providers.base import ModelProvider
 from stellarweaver.providers.fake import FakeModel
 from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvider
+from stellarweaver.runtime.loop import Agent
 from stellarweaver.runtime.service import build_agent
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db
@@ -199,6 +200,7 @@ async def run(
     if runner and journal.delivery is not None:
         journal.delivery.required_commands = commands
     model: ModelProvider | None = None
+    agent: Agent | None = None
     task: asyncio.Task[None] | asyncio.Task[RunOutcome]
     purpose = "undo" if undo is not None else "reverify" if review is not None else "agent"
     settings_pending = False
@@ -296,6 +298,7 @@ async def run(
                     hooks_binding=agent.registry.hooks.binding,
                 )
                 journal.append_event("run.authorization_restore", {"dropped_stale_grants": dropped})
+            raw_prompt = prompt
             interruption = journal.latest_interruption() if continuation else None
             if interruption is not None:
                 journal.append_event("run.recovery_context", interruption)
@@ -374,7 +377,7 @@ async def run(
                             isolated_worktree=bool(journal.delivery and journal.delivery.isolated),
                         )
                     )
-                    return await agent.run(prompt, history=history)
+                    return await agent.run(prompt, history=history, public_prompt=raw_prompt)
 
             task = asyncio.create_task(run_agent())
 
@@ -404,9 +407,16 @@ async def run(
             if settings_pending and not journal.connection_interrupted:
                 record_settings()
         finally:
-            await agent.registry.aclose()
-            if isinstance(model, OpenAICompatibleChatProvider):
-                await model.aclose()
+            try:
+                if agent is not None:
+                    await agent.registry.aclose()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Failed to close tool registry during Web run cleanup.", exc_info=True
+                )
+            finally:
+                if isinstance(model, OpenAICompatibleChatProvider):
+                    await model.aclose()
 
 
 async def verify_selection(journal: PgJournal, runner: Runner, review: JSONDict) -> None:

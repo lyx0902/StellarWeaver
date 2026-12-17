@@ -380,6 +380,8 @@ class Agent:
         self.messages: list[Message] = []
         self.steering: SteeringSource | None = None
         self._task_inputs: list[Message] = []
+        self._public_prompt: str | None = None
+        self._steering_events: list[tuple[int, str]] = []
         self._published_seqs: set[int] = set()
         self.results: list[ToolResult] = []
         self._running = False
@@ -397,6 +399,9 @@ class Agent:
 
     def _reset_run(self) -> None:
         self.results = []
+        self._task_inputs = []
+        self._public_prompt = None
+        self._steering_events = []
         self._assistant_id = ""
         self._pending_calls: list[ToolCall] = []
         self._operations: dict[str, str] = {}
@@ -471,6 +476,10 @@ class Agent:
             if kind == "tool.authorization":
                 await self._publish(self.store.record_approved(self._assistant_id, payload))
             elif kind == "tool.started":
+                if self.steering is not None:
+                    before_intent = getattr(self.steering, "before_intent", None)
+                    if callable(before_intent):
+                        before_intent()
                 self._operations[payload["call_id"]] = payload["operation_id"]
                 await self._publish(self.store.record_intent(self._assistant_id, payload))
             elif kind == "tool.finished":
@@ -1825,25 +1834,37 @@ class Agent:
             self.registry.after_authorize = self._previous_after_authorize
             self._running = False
 
-    async def run(self, task: str, *, history: tuple[Message, ...] = ()) -> RunOutcome:
+    async def run(
+        self,
+        task: str,
+        *,
+        history: tuple[Message, ...] = (),
+        public_prompt: str | None = None,
+    ) -> RunOutcome:
         if self.messages:
             raise ValueError("Use continue_run for a subsequent task in this session")
         if history:
             self.messages = [Message("system", self.system_prompt), *history]
             self.store.append_message(self.messages[0])
-        return await self._run_task(task, continuing=False)
+        return await self._run_task(task, continuing=False, public_prompt=public_prompt)
 
-    async def continue_run(self, task: str) -> RunOutcome:
+    async def continue_run(
+        self, task: str, *, public_prompt: str | None = None
+    ) -> RunOutcome:
         if not self.messages or self._owns_store:
             raise ValueError("Continuing requires a started, externally managed session store")
-        return await self._run_task(task, continuing=True)
+        return await self._run_task(task, continuing=True, public_prompt=public_prompt)
 
-    async def resume(self, task: str | None = None) -> RunOutcome:
+    async def resume(
+        self, task: str | None = None, *, public_prompt: str | None = None
+    ) -> RunOutcome:
         if self._running or self.messages or self._owns_store:
             raise ValueError(
                 "Resume requires a fresh agent and an opened, externally managed store"
             )
-        return await self._run_task(task, continuing=True, recovering=True)
+        return await self._run_task(
+            task, continuing=True, recovering=True, public_prompt=public_prompt
+        )
 
     def _restore_history(self, store: SessionStore) -> None:
         self.messages = list(store.load_messages())
@@ -1895,7 +1916,12 @@ class Agent:
         return None
 
     async def _run_task(
-        self, task: str | None, *, continuing: bool, recovering: bool = False
+        self,
+        task: str | None,
+        *,
+        continuing: bool,
+        recovering: bool = False,
+        public_prompt: str | None = None,
     ) -> RunOutcome:
         if self._running:
             raise ValueError("A session can execute only one task at a time")
@@ -1906,6 +1932,7 @@ class Agent:
             raise ValueError("Continuing requires a local session store")
         self._running = True
         self._reset_run()
+        self._public_prompt = public_prompt if public_prompt is not None else task
         self._recovery_report = None
         self._start = time.monotonic()
         self._previous_journal = self.registry.journal
@@ -2171,12 +2198,19 @@ class Agent:
             or self._tools_exhausted()
         ):
             return False
-        if self._task_inputs:
+        if self._public_prompt is not None:
+            primary_prompt = self._public_prompt
+        elif self._task_inputs:
             primary_prompt = self._task_inputs[0].content
-            steering_updates = [item.content for item in self._task_inputs[1:]]
         else:
-            primary_prompt = next((m.content for m in self.messages if m.role == "user"), "")
-            steering_updates = []
+            primary_prompt = next(
+                (m.content for m in reversed(self.messages) if m.role == "user"), ""
+            )
+        steering_updates: list[str | tuple[int, str]] = (
+            list(self._steering_events)
+            if self._steering_events
+            else [item.content for item in self._task_inputs[1:]]
+        )
         requirements = extract_public_requirements(primary_prompt, steering_updates)
         report = evaluate_completion_gate(
             requirements,
@@ -2305,6 +2339,9 @@ class Agent:
         batch = self.steering.drain(closing=closing)
         self.messages.extend(batch)
         self._task_inputs.extend(batch)
+        current_result_count = len(self.results)
+        for item in batch:
+            self._steering_events.append((current_result_count, item.content))
         return bool(batch)
 
     async def _drive(self) -> tuple[RunStatus, str, str]:
