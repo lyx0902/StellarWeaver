@@ -42,7 +42,7 @@ __all__ = [
     "SessionWorkspaceMismatch",
     "list_sessions",
 ]
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 FINAL_STATES = frozenset({"succeeded", "failed", "denied", "cancelled", "unknown"})
 RESULT_STATES = {"ok": "succeeded", "error": "failed", "blocked": "denied"}
 
@@ -152,7 +152,7 @@ def _readonly(path: Path) -> sqlite3.Connection:
 
 def _metadata(connection: sqlite3.Connection, path: Path) -> JSONDict:
     version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-    if version not in {1, SCHEMA_VERSION}:
+    if version not in {1, 2, SCHEMA_VERSION}:
         raise SessionError(f"Unsupported session schema version: {version}")
     if version == 1:
         rows = connection.execute("SELECT DISTINCT session_id,workspace FROM runs").fetchall()
@@ -193,6 +193,7 @@ class SessionSnapshot:
     tool_executions: tuple[JSONDict, ...]
     runs: tuple[JSONDict, ...]
     checkpoints: tuple[JSONDict, ...] = ()
+    run_inputs: tuple[JSONDict, ...] = ()
 
     @property
     def session_id(self) -> str:
@@ -231,6 +232,7 @@ class SessionSnapshot:
             "tool_results": [asdict(item) for item in self.results],
             "runs": list(self.runs),
             "checkpoints": list(self.checkpoints),
+            "run_inputs": list(self.run_inputs),
         }
 
 
@@ -375,13 +377,19 @@ class SessionStore:
                 dict(row) for row in connection.execute("SELECT * FROM runs ORDER BY rowid")
             )
             checkpoints: tuple[JSONDict, ...] = ()
+            run_inputs: tuple[JSONDict, ...] = ()
             if metadata["schema_version"] >= 2:
                 checkpoints = tuple(
                     cls._checkpoint_row(row)
                     for row in connection.execute("SELECT * FROM checkpoints ORDER BY rowid")
                 )
+            if metadata["schema_version"] >= 3:
+                run_inputs = tuple(
+                    dict(row)
+                    for row in connection.execute("SELECT * FROM run_inputs ORDER BY rowid")
+                )
             return SessionSnapshot(
-                path, metadata, messages, events, results, operations, runs, checkpoints
+                path, metadata, messages, events, results, operations, runs, checkpoints, run_inputs
             )
         except SessionError:
             raise
@@ -412,66 +420,92 @@ class SessionStore:
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA journal_mode=WAL")
         version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
-        if version == 2:
+        if version == SCHEMA_VERSION:
             return
-        if version != 1:
+        if version not in {1, 2}:
             raise SessionError(f"Unsupported session schema version: {version}")
-        with self.connection:
-            # Explicit BEGIN keeps DDL transactional under sqlite3 legacy mode.
-            self.connection.execute("BEGIN IMMEDIATE")
-            self.connection.execute(
-                "CREATE TABLE sessions(session_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,status TEXT NOT NULL,config_json TEXT NOT NULL,schema_version INTEGER NOT NULL)"
-            )
-            self.connection.execute(
-                "INSERT INTO sessions VALUES(?,?,?,?,?,?,?)",
-                (
-                    self.session_id,
-                    str(self.workspace),
-                    now(),
-                    now(),
-                    "active",
-                    "{}",
-                    SCHEMA_VERSION,
-                ),
-            )
-            for definition in (
-                "args_json TEXT NOT NULL DEFAULT '{}'",
-                "decision_json TEXT NOT NULL DEFAULT '{}'",
-                "started_at TEXT",
-                "finished_at TEXT",
-                "result_event_seq INTEGER",
-            ):
-                self.connection.execute("ALTER TABLE tool_executions ADD COLUMN " + definition)
-            self.connection.execute("ALTER TABLE tool_executions RENAME TO tool_executions_v1")
-            self.connection.execute("""CREATE TABLE tool_executions (
-                operation_id TEXT PRIMARY KEY, assistant_message_id TEXT NOT NULL REFERENCES messages(message_id),
-                call_id TEXT NOT NULL, tool_name TEXT NOT NULL, state TEXT NOT NULL,
-                intent_json TEXT, result_json TEXT, args_json TEXT NOT NULL DEFAULT '{}',
-                decision_json TEXT NOT NULL DEFAULT '{}', started_at TEXT, finished_at TEXT,
-                result_event_seq INTEGER REFERENCES events(seq), UNIQUE(assistant_message_id,call_id)
-            )""")
-            self.connection.execute("INSERT INTO tool_executions SELECT * FROM tool_executions_v1")
-            self.connection.execute("DROP TABLE tool_executions_v1")
-            self.connection.execute(
-                "CREATE TABLE checkpoints(checkpoint_id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(session_id),through_event_seq INTEGER NOT NULL,summary_json TEXT NOT NULL,created_at TEXT NOT NULL)"
-            )
-            self.connection.execute(
-                "CREATE TABLE artifacts(artifact_id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(session_id),kind TEXT NOT NULL,relative_storage_path TEXT NOT NULL,sha256 TEXT NOT NULL,byte_length INTEGER NOT NULL,metadata_json TEXT NOT NULL)"
-            )
-            self.connection.execute("CREATE INDEX execution_state ON tool_executions(state)")
-            self.connection.execute(
-                "UPDATE tool_executions SET state=CASE state WHEN 'ok' THEN 'succeeded' WHEN 'error' THEN 'failed' WHEN 'blocked' THEN 'denied' ELSE state END"
-            )
-            for message_row in self.connection.execute(
-                "SELECT message_id,body_json FROM messages"
-            ).fetchall():
-                message = _message(message_row["body_json"])
-                for call in message.tool_calls:
-                    self.connection.execute(
-                        "UPDATE tool_executions SET args_json=? WHERE assistant_message_id=? AND call_id=?",
-                        (call.arguments_json, message_row["message_id"], call.call_id),
+        if version == 1:
+            with self.connection:
+                # Explicit BEGIN keeps DDL transactional under sqlite3 legacy mode.
+                self.connection.execute("BEGIN IMMEDIATE")
+                self.connection.execute(
+                    "CREATE TABLE sessions(session_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,status TEXT NOT NULL,config_json TEXT NOT NULL,schema_version INTEGER NOT NULL)"
+                )
+                self.connection.execute(
+                    "INSERT INTO sessions VALUES(?,?,?,?,?,?,?)",
+                    (
+                        self.session_id,
+                        str(self.workspace),
+                        now(),
+                        now(),
+                        "active",
+                        "{}",
+                        2,
+                    ),
+                )
+                for definition in (
+                    "args_json TEXT NOT NULL DEFAULT '{}'",
+                    "decision_json TEXT NOT NULL DEFAULT '{}'",
+                    "started_at TEXT",
+                    "finished_at TEXT",
+                    "result_event_seq INTEGER",
+                ):
+                    self.connection.execute("ALTER TABLE tool_executions ADD COLUMN " + definition)
+                self.connection.execute("ALTER TABLE tool_executions RENAME TO tool_executions_v1")
+                self.connection.execute("""CREATE TABLE tool_executions (
+                    operation_id TEXT PRIMARY KEY, assistant_message_id TEXT NOT NULL REFERENCES messages(message_id),
+                    call_id TEXT NOT NULL, tool_name TEXT NOT NULL, state TEXT NOT NULL,
+                    intent_json TEXT, result_json TEXT, args_json TEXT NOT NULL DEFAULT '{}',
+                    decision_json TEXT NOT NULL DEFAULT '{}', started_at TEXT, finished_at TEXT,
+                    result_event_seq INTEGER REFERENCES events(seq), UNIQUE(assistant_message_id,call_id)
+                )""")
+                self.connection.execute("INSERT INTO tool_executions SELECT * FROM tool_executions_v1")
+                self.connection.execute("DROP TABLE tool_executions_v1")
+                self.connection.execute(
+                    "CREATE TABLE checkpoints(checkpoint_id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(session_id),through_event_seq INTEGER NOT NULL,summary_json TEXT NOT NULL,created_at TEXT NOT NULL)"
+                )
+                self.connection.execute(
+                    "CREATE TABLE artifacts(artifact_id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(session_id),kind TEXT NOT NULL,relative_storage_path TEXT NOT NULL,sha256 TEXT NOT NULL,byte_length INTEGER NOT NULL,metadata_json TEXT NOT NULL)"
+                )
+                self.connection.execute("CREATE INDEX execution_state ON tool_executions(state)")
+                self.connection.execute(
+                    "UPDATE tool_executions SET state=CASE state WHEN 'ok' THEN 'succeeded' WHEN 'error' THEN 'failed' WHEN 'blocked' THEN 'denied' ELSE state END"
+                )
+                for message_row in self.connection.execute(
+                    "SELECT message_id,body_json FROM messages"
+                ).fetchall():
+                    message = _message(message_row["body_json"])
+                    for call in message.tool_calls:
+                        self.connection.execute(
+                            "UPDATE tool_executions SET args_json=? WHERE assistant_message_id=? AND call_id=?",
+                            (call.arguments_json, message_row["message_id"], call.call_id),
+                        )
+                self.connection.execute("PRAGMA user_version=2")
+            version = 2
+        if version == 2:
+            with self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
+                self.connection.execute("""
+                    CREATE TABLE IF NOT EXISTS run_inputs (
+                        id TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL,
+                        kind TEXT NOT NULL CHECK (kind IN ('steer','follow_up')),
+                        content TEXT NOT NULL,
+                        state TEXT NOT NULL DEFAULT 'pending',
+                        created_at TEXT NOT NULL,
+                        injected_at TEXT,
+                        message_id TEXT,
+                        reason TEXT
                     )
-            self.connection.execute("PRAGMA user_version=2")
+                """)
+                self.connection.execute(
+                    "CREATE INDEX IF NOT EXISTS run_inputs_run_state ON run_inputs(run_id, state, created_at)"
+                )
+                self.connection.execute(
+                    "UPDATE sessions SET schema_version=?, updated_at=?",
+                    (SCHEMA_VERSION, now()),
+                )
+                self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def begin_run(self) -> str:
         if self._closed:
@@ -500,6 +534,91 @@ class SessionStore:
             return self.record_assistant(message)
         with self.connection:
             return self._insert_message(message)
+
+    def add_run_input(
+        self,
+        kind: str,
+        content: str,
+        *,
+        run_id: str | None = None,
+    ) -> JSONDict:
+        if self._closed:
+            raise SessionError("Session store is closed")
+        if kind not in {"steer", "follow_up"}:
+            raise ValueError(f"Unsupported run input kind: {kind!r}")
+        item_id = uuid4().hex
+        target_run = run_id or self.run_id
+        created = now()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO run_inputs(id, run_id, kind, content, state, created_at)
+                VALUES(?, ?, ?, ?, 'pending', ?)
+                """,
+                (item_id, target_run, kind, content, created),
+            )
+        return {
+            "id": item_id,
+            "run_id": target_run,
+            "kind": kind,
+            "content": content,
+            "state": "pending",
+            "created_at": created,
+            "injected_at": None,
+            "message_id": None,
+            "reason": None,
+        }
+
+    def list_run_inputs(
+        self,
+        *,
+        run_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+    ) -> list[JSONDict]:
+        if self._closed:
+            raise SessionError("Session store is closed")
+        clauses: list[str] = []
+        params: list[Any] = []
+        if run_id is not None:
+            clauses.append("run_id=?")
+            params.append(run_id)
+        if kind is not None:
+            clauses.append("kind=?")
+            params.append(kind)
+        if state is not None:
+            clauses.append("state=?")
+            params.append(state)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.connection.execute(
+            f"SELECT * FROM run_inputs{where} ORDER BY rowid",
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_run_input(
+        self,
+        input_id: str,
+        state: str,
+        *,
+        message_id: str | None = None,
+        reason: str | None = None,
+        injected_at: str | None = None,
+    ) -> None:
+        if self._closed:
+            raise SessionError("Session store is closed")
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE run_inputs
+                SET state=?,
+                    message_id=COALESCE(?, message_id),
+                    reason=COALESCE(?, reason),
+                    injected_at=COALESCE(?, injected_at)
+                WHERE id=?
+                """,
+                (state, message_id, reason, injected_at, input_id),
+            )
 
     def record_assistant(self, message: Message) -> str:
         if message.role != "assistant":

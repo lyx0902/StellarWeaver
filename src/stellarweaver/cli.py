@@ -48,6 +48,7 @@ from stellarweaver.session.views import render_jsonl, render_markdown
 from stellarweaver.tools.registry import ToolRegistry
 from stellarweaver.ui.chat import ChatLoop
 from stellarweaver.ui.console import TerminalUI
+from stellarweaver.ui.steering import CliSteeringInbox, TerminalFocusController
 
 app = typer.Typer(no_args_is_help=True, help="StellarWeaver: an explicit local coding agent.")
 console = Console(stderr=True)
@@ -459,11 +460,13 @@ async def execute_chat(
     try:
         with SessionStore(workspace, data_dir=data_dir) as store:
             store.set_config(config.model_dump())
+            inbox = CliSteeringInbox(store)
+            focus = TerminalFocusController(inbox, ui.approve)
             engine = PolicyEngine(
                 policy or config.policy.preset,
                 workspace=workspace,
                 interactive=True,
-                approval=ui.approve,
+                approval=focus.approve,
                 policy_file=policy_file,
                 scoped_test_grants=config.harness.scoped_test_grants,
             )
@@ -504,6 +507,7 @@ async def execute_chat(
                 max_output_tokens=config.model.max_output_tokens,
                 enable_web_search=True,
             )
+            agent.steering = inbox
             changes = ChangesManager(registry.workspace, store, engine, on_event=ui.event)
             build_preset = engine.preset
 
@@ -513,6 +517,7 @@ async def execute_chat(
                 # this callback or Agent.run starts. Actual context determines
                 # whether there is a prior turn to continue.
                 del continued
+                inbox.reset_for_run()
                 last = await agent.continue_run(task) if agent.messages else await agent.run(task)
                 return last
 
@@ -669,9 +674,20 @@ async def execute_chat(
                 return outcome_exit_code(setup_outcome)
             try:
                 prompts: PromptSession[str] = PromptSession()
-                return await ChatLoop(prompts.prompt_async, run, ui, status, command=command).run()
+                interactive_tty = sys.stdin.isatty() and sys.stdout.isatty()
+                return await ChatLoop(
+                    prompts.prompt_async,
+                    run,
+                    ui,
+                    status,
+                    command=command,
+                    steering=inbox,
+                    concurrent_input=interactive_tty,
+                    focus=focus,
+                ).run()
             finally:
                 await finish_cleanup(extension_manager.aclose())
+                await finish_cleanup(registry.aclose())
     finally:
         if isinstance(model, OpenAICompatibleChatProvider):
             await model.aclose()
