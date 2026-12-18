@@ -13,7 +13,18 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from stellarweaver.config import ContextConfig
-from stellarweaver.domain import JSONDict, Message
+from stellarweaver.domain import AssistantReply, JSONDict, Message
+
+
+def budget_payload(value: Message | AssistantReply) -> JSONDict:
+    """Keep the pre-Gemini byte estimate, including reasoning and all legacy nulls."""
+    data = asdict(value)
+    if value.provider_extra is None:
+        del data["provider_extra"]
+    for call in data["tool_calls"]:
+        if call["provider_extra"] is None:
+            del call["provider_extra"]
+    return data
 
 
 def estimate_tokens(value: Any) -> int:
@@ -433,7 +444,9 @@ class ContextManager:
             )
 
         def measure(items: tuple[Message, ...]) -> ContextSize:
-            raw_bytes = estimate_tokens({"messages": [asdict(item) for item in items], "tools": tools})
+            raw_bytes = estimate_tokens(
+                {"messages": [budget_payload(item) for item in items], "tools": tools}
+            )
             return ContextSize(raw_bytes, calibration_factor)
 
         working = baseline.extend(messages) if baseline is not None and not force else messages

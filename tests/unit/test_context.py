@@ -49,10 +49,10 @@ def test_small_context_is_unchanged_and_counts_schema_output_and_safety() -> Non
     assert not projection.compacted
     assert projection.usage_estimated
     assert projection.input_budget == 24000 - 1000 - 2048
-    assert projection.estimated_tokens == estimate_tokens(
-        {"messages": [asdict(item) for item in messages], "tools": tools}
-    )
-    assert projection.estimated_tokens > estimate_tokens([asdict(item) for item in messages])
+    # Freeze the pre-Gemini shape independently of any new dataclass fields.
+    expected = [{**item.recorded(), "reasoning_content": None} for item in messages]
+    assert projection.estimated_tokens == estimate_tokens({"messages": expected, "tools": tools}) == 318
+    assert projection.estimated_tokens > estimate_tokens(expected)
 
 
 def test_many_rounds_compact_whole_groups_without_mutating_history() -> None:

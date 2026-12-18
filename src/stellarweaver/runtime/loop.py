@@ -27,7 +27,12 @@ from stellarweaver.context import (
 from stellarweaver.context import (
     estimate_tokens as estimate_tokens,
 )
-from stellarweaver.context.manager import ContextBaseline, ContextSize, thinking_history
+from stellarweaver.context.manager import (
+    ContextBaseline,
+    ContextSize,
+    budget_payload,
+    thinking_history,
+)
 from stellarweaver.context.navigation import IssueSignals
 from stellarweaver.context.repo_map import RepoMap
 from stellarweaver.domain import (
@@ -1437,7 +1442,7 @@ class Agent:
             accounting = self._account_usage(
                 reply.usage,
                 input_estimate,
-                estimate_tokens(asdict(reply)),
+                estimate_tokens(budget_payload(reply)),
                 exploration=exploration,
             )
             if self.harness_config.pipeline_metrics or calibrate:
