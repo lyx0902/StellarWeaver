@@ -402,6 +402,21 @@ def test_p124_web_isolated_worktree_follow_up_decisions_matrix(
     j2d.finish_run({"run_status": "completed"}, "run.completed")
     _assert_paused(j2d)
 
+    # A successful exit with no passing tests cannot release queued work.
+    for framework, summary in (
+        ("pytest", "1 skipped, 1 xfailed in 0.02s\n"),
+        ("unittest", "Ran 2 tests in 0.01s\n\nOK (skipped=1, expected failures=1)\n"),
+    ):
+        skipped, _ = _create_isolated_journal(isolated_site)
+        assert skipped.delivery is not None
+        skipped.delivery.started({"operation_id": "first", "tool": "run_tests"})
+        skipped.delivery.result(_rt("first", framework=framework, exit_code=1, status="error"))
+        skipped.delivery.started({"operation_id": "again", "tool": "run_tests"})
+        skipped.delivery.result(_rt("again", framework=framework, exit_code=0, stdout=summary))
+        inputs.submit(skipped, str(uuid4()), "follow_up", "pause after all skipped")
+        skipped.finish_run({"run_status": "completed"}, "run.completed")
+        _assert_paused(skipped)
+
     # 3) Formal required run_command passes, BUT supplemental run_tests failed -> pause!
     j3, _ = _create_isolated_journal(isolated_site, required_commands=(("pytest",),))
     assert j3.delivery is not None

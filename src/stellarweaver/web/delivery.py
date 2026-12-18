@@ -16,7 +16,7 @@ from stellarweaver.runtime.verification_receipts import (
     CheckIdentity,
     check_identity_from_record,
     classify_delivery_check,
-    extract_test_count,
+    parse_test_counts,
 )
 from stellarweaver.tools.workspace import ToolError, Workspace
 from stellarweaver.web.isolation import git_bounded, snapshot_hashes
@@ -242,7 +242,7 @@ class Delivery:
             after = manifest_sha(self.snapshot())
             stdout_raw = str(data.get("stdout", ""))
             stderr_raw = str(data.get("stderr", ""))
-            test_count, _ = extract_test_count(stdout_raw, stderr_raw)
+            counts = parse_test_counts(stdout_raw, stderr_raw)
             self.checks.append(
                 {
                     "operation_id": result.operation_id,
@@ -254,7 +254,10 @@ class Delivery:
                     "exit_code": data.get("exit_code"),
                     "status": result.status,
                     "code": data.get("code"),
-                    "test_count": test_count,
+                    "test_count": counts.count,
+                    "skipped_count": counts.skipped,
+                    "xfailed_count": counts.xfailed,
+                    "all_tests_excluded": counts.all_excluded,
                     "cleanup_confirmed": data.get("process_management", {}).get(
                         "cleanup_confirmed"
                     ),

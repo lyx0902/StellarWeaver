@@ -33,6 +33,8 @@ TEST_TOOL_NAMES = frozenset({"run_tests", "run_visible_tests", "run_reproduction
 CHECK_TOOL_NAMES = frozenset({"run_command", "run_tests", "check_syntax", "run_linter"})
 
 _UNITTEST_RAN_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
+_UNITTEST_EXCLUDED_RE = re.compile(r"\b(skipped|expected failures)=(\d+)")
+_PYTEST_EXCLUDED_RE = re.compile(r"\b(\d+)\s+(skipped|xfailed)\b", re.IGNORECASE)
 _PYTEST_PASSED_RE = re.compile(r"\b(\d+)\s+passed\b", re.IGNORECASE)
 _PYTEST_ZERO_RE = re.compile(
     r"(?:\bno tests ran\b|\bcollected 0 items\b|\b0 passed\b(?!.*\b[1-9]\d*\s+passed\b)|\bno tests found\b)",
@@ -362,22 +364,42 @@ def parse_command_verification(
     return False, frozenset()
 
 
+@dataclass(frozen=True)
+class TestCounts:
+    # Effective count excludes skips and expected failures. None means no known summary.
+    count: int | None
+    skipped: int = 0
+    xfailed: int = 0
+
+    @property
+    def all_excluded(self) -> bool:
+        return self.count == 0 and self.skipped + self.xfailed > 0
+
+
+def parse_test_counts(stdout: str, stderr: str) -> TestCounts:
+    combined = f"{stdout}\n{stderr}"
+    # Prefer the final summary over examples or earlier results in captured output.
+    for line in reversed(combined.splitlines()):
+        if match := _UNITTEST_RAN_RE.match(line):
+            tail = combined.rsplit(line, 1)[-1]
+            excluded = dict(_UNITTEST_EXCLUDED_RE.findall(tail))
+            skipped = int(excluded.get("skipped", "0"))
+            xfailed = int(excluded.get("expected failures", "0"))
+            return TestCounts(max(0, int(match[1]) - skipped - xfailed), skipped, xfailed)
+        passed = _PYTEST_PASSED_RE.search(line)
+        ignored = {key.lower(): int(n) for n, key in _PYTEST_EXCLUDED_RE.findall(line)}
+        if passed or ignored:
+            return TestCounts(
+                int(passed[1]) if passed else 0, ignored.get("skipped", 0), ignored.get("xfailed", 0)
+            )
+        if _PYTEST_ZERO_RE.search(line):
+            return TestCounts(0)
+    return TestCounts(None)
+
+
 def extract_test_count(stdout: str, stderr: str) -> tuple[int | None, bool]:
-    """Return (test_count, zero_tests_detected) from command output."""
-    unit_matches = _UNITTEST_RAN_RE.findall(stderr or "")
-    if unit_matches:
-        count = int(unit_matches[-1])
-        return count, count == 0
-    combined = f"{stdout or ''}\n{stderr or ''}"
-    pytest_matches = _PYTEST_PASSED_RE.findall(combined)
-    if pytest_matches:
-        count = int(pytest_matches[-1])
-        if count == 0:
-            return 0, True
-        return count, False
-    if _PYTEST_ZERO_RE.search(combined):
-        return 0, True
-    return None, False
+    count = parse_test_counts(stdout, stderr).count
+    return count, count == 0
 
 
 def _extract_exit_code(data: Mapping[str, object]) -> int | None:
@@ -462,10 +484,16 @@ def classify_delivery_check(
     skipped = _is_skipped(check)
     stdout = str(check.get("stdout") or "")
     stderr = str(check.get("stderr") or "")
-    parsed_count, zero_detected = extract_test_count(stdout, stderr)
-    raw_test_count = check.get("test_count")
-    test_count = raw_test_count if type(raw_test_count) is int else parsed_count
-    zero_tests = (test_count == 0) or zero_detected
+    # Delivery captures these counts before clipping the displayed stdout/stderr.
+    test_count = check.get("test_count")
+    if "all_tests_excluded" in check:
+        skipped |= bool(check["all_tests_excluded"])
+    else:
+        counts = parse_test_counts(stdout, stderr)
+        skipped |= counts.all_excluded
+        if type(test_count) is not int or counts.count == 0:
+            test_count = counts.count
+    zero_tests = test_count == 0
     tool_name = str(check.get("tool") or "")
 
     if _is_not_executed(status, check):
@@ -493,7 +521,7 @@ def classify_delivery_check(
     # Valid exit_code == 0 and status == "ok":
     if tool_name in {"check_syntax", "run_linter"}:
         return "passed", False, False
-    if test_count is not None and test_count > 0:
+    if type(test_count) is int and test_count > 0:
         return "passed", False, False
     if isolated and check.get("cleanup_confirmed") and check.get("input_sha256"):
         return "passed", False, False
@@ -511,7 +539,9 @@ def parse_tool_receipt(result: ToolResult, seq_index: int) -> VerificationReceip
     skipped = _is_skipped(data)
     stdout = str(data.get("stdout") or result.content or "")
     stderr = str(data.get("stderr") or "")
-    test_count, zero_tests = extract_test_count(stdout, stderr)
+    counts = parse_test_counts(stdout, stderr)
+    test_count, zero_tests = counts.count, counts.count == 0
+    skipped |= counts.all_excluded
     pm = data.get("process_management")
     cleanup_confirmed = (
         bool(pm.get("cleanup_confirmed"))
