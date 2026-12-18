@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
+from urllib.parse import unquote
 
 DS_SEARCH = "ds_search"
 GOOGLE_SEARCH = "google_search"
@@ -20,11 +22,34 @@ _CREDENTIAL_NAME = re.compile(
 )
 _NONPUBLIC_QUERY = re.compile(
     r"""[\x00-\x1f\x7f]|(?:[a-z]:[\\/]|\\\\)|"""
-    r"""(?:^|\s)/(?:home|users|mnt|root|etc)/|"""
-    r"""(?:api[_ -]?key|password|secret|token|dsn)\s*[:=]|"""
+    r"""(?:^|[\s"'=(：:])(?:[.~]|\.\.)?/(?!/)\S|(?:file://|(?:^|\s)~\\)|"""
+    r"""(?:api[_ -]?key|access[_ -]?key|password|secret|token|dsn|authorization)["']?\s*[:=]|"""
+    r"""\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|"""
+    r"""(?:^|[^a-z0-9_])(?:\.env(?:\.\w+)?|\.ssh|\.aws|\.netrc|id_rsa)(?=$|[^a-z0-9_])|"""
+    r"""(?:sk-|tvly-|ghp_|AIza)[a-z0-9_-]{16,}|"""
     r"""(?:https?|postgres(?:ql)?)://[^\s/@]+:[^\s/@]+@""",
     re.IGNORECASE,
 )
+_POSSIBLE_PROJECT_PATH = re.compile(
+    r"""(?:^|[\s"'=(])(?:[\w.-]+[/\\])+[\w.-]+\.[a-z0-9]{1,12}\b|"""
+    r"""(?:^|[\s"'=(])(?:src|tests?|config|internal|private|secrets?)[/\\]\S+""",
+    re.IGNORECASE,
+)
+
+
+def _search_risk(query: object, workspace: object, executor: str) -> Risk:
+    capabilities = ("network:public-search-query",)
+    text = unicodedata.normalize("NFKC", unquote(query)).strip() if isinstance(query, str) else ""
+    root = str(workspace or "").replace("\\", "/").rstrip("/").casefold()
+    if (
+        not text
+        or _NONPUBLIC_QUERY.search(text)
+        or (root and root in text.replace("\\", "/").casefold())
+    ):
+        return Risk("L3", ("NONPUBLIC_SEARCH_QUERY",), capabilities, "deny", executor)
+    if _POSSIBLE_PROJECT_PATH.search(text):
+        return Risk("L2", ("POSSIBLE_WORKSPACE_QUERY",), capabilities, "ask", executor)
+    return Risk("L0", ("PUBLIC_QUERY_EGRESS",), capabilities, "allow", executor)
 
 
 def fingerprint(value: Any) -> str:
@@ -56,11 +81,7 @@ def assess(invocation: dict[str, Any], *, read_only: bool = False) -> Risk:
     executor = invocation.get("executor", "builtin")
     capabilities: tuple[str, ...]
     if tool in WEB_SEARCH_TOOLS:
-        query = invocation.get("query")
-        capabilities = ("network:public-search-query",)
-        if not isinstance(query, str) or not query or _NONPUBLIC_QUERY.search(query):
-            return Risk("L3", ("NONPUBLIC_SEARCH_QUERY",), capabilities, "deny", executor)
-        return Risk("L0", ("PUBLIC_QUERY_EGRESS",), capabilities, "allow", executor)
+        return _search_risk(invocation.get("query"), invocation.get("workspace"), executor)
     if tool == "mcp_start":
         capabilities = ("process:start", "extension:stdio")
         if any(

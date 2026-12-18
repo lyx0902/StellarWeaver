@@ -91,7 +91,7 @@ Enter 提交，Shift+Enter 换行。任务运行期间，发送按钮会变成�
 
 ### 技能与网页搜索
 
-使用支持搜索的 DeepSeek 模型时，普通对话和项目任务可按需调用 `ds_search`。公开查询按 L0 自动执行，命中凭据或本地路径保护规则的查询会被拦截。搜索来源可从「执行过程」展开。Web 对关联成员的搜索模型请求按周额度记账，CLI 按配置的运行预算记录调用。 [工具安全](SECURITY.md#l0-l3-风险分级) · [DeepSeek 搜索说明](https://api-docs.deepseek.com/guides/search/)
+按模型和密钥配置，普通对话和项目任务可使用 `ds_search`、`google_search` 或 `tav_search`。公开查询按 L0 自动执行。疑似项目相对路径（如 `src/example.py`）需要逐次确认，审批卡显示搜索服务和查询原文。命中凭据或本地绝对路径保护规则的查询会被拦截。Web 对关联成员的搜索模型请求按周额度记账，CLI 按配置的运行预算记录调用。 [工具安全](SECURITY.md#l0-l3-风险分级) · [DeepSeek 搜索说明](https://api-docs.deepseek.com/guides/search/)
 
 点击侧栏「Skills 库」，在与会话同级的页面搜索、查看和刷新本机技能。输入框的技能菜单也可进入该页，点「返回会话」可继续编辑原来的草稿。项目任务和普通对话的模型收到可用目录，可自主调用 `load_skill` 读取 `SKILL.md`。执行过程会显示名称与来源，技能中的操作仍遵循当前权限。
 
@@ -160,7 +160,7 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 | --- | --- |
 | `SW_PG_ADMIN_PASSWORD`、`SW_PG_APP_PASSWORD` | 为首次创建的数据库分别设置密码。管理员供迁移，应用角色供日常运行。 |
 | `SW_WORKBENCH_WORKSPACE`、`SW_WORKBENCH_PROJECTS_ROOT` | 初始 Git 项目的绝对路径，以及允许用户浏览选择的上级项目目录。用正斜杠表示 Windows 路径，例如 `D:/Projects/Example` 与 `D:/Projects`。 |
-| `SW_WORKBENCH_PROVIDER`、`SW_WORKBENCH_REPAIR` | `fake` 用于离线演示，`deepseek` 或 `gemini` 决定默认在线模型。修复开关设为 `1` 时，可写项目提供 `auto` 和「修改」。 |
+| `SW_WORKBENCH_PROVIDER`、`SW_WORKBENCH_REPAIR` | `fake` 仅允许离线模型，即使环境里已有在线密钥也会拒绝切换。`deepseek` 或 `gemini` 决定默认在线模型。修复开关设为 `1` 时，可写项目提供 `auto` 和「修改」。 |
 | `SW_WEB_DEEPSEEK_THINKING`、`SW_WEB_DEEPSEEK_REASONING_EFFORT`、`SW_WEB_GEMINI_REASONING_EFFORT` | 分别设置 DeepSeek（默认 `enabled`/`high`）与 Gemini 4（默认 `high`，可选 `low`/`medium`/`high`/`xhigh`）的默认思考档位；同时可在 Web 输入框底部按轮次实时切换模型与思考档位。 |
 | `GEMINI_API_KEY`、`SW_WEB_GEMINI_BASE_URL` | 在仓库根 `.env` 中填入 Google AI Studio 密钥 `GEMINI_API_KEY` 即可在 Web 工作台启用 **Gemini 4 Neon**（`gemini-4-neon`）与 **Gemini 4 Hydrogen**（`gemini-4-hydrogen`）；默认走官方 OpenAI 兼容端点 `https://generativelanguage.googleapis.com/v1beta/openai/`，自动复用 `SW_WORKBENCH_HTTPS_PROXY` 代理，密钥仅传入 `worker` 容器（`api` 仅接收可用性布尔标记）。 |
 | `SW_WEB_CONTEXT_WINDOW_TOKENS` | Web 新运行的上下文窗口，默认 `200000`。API 在提交时保存该值，已入队的运行按保存值执行。 |

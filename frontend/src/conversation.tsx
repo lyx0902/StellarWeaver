@@ -224,7 +224,7 @@ export function ApprovalCard({ item, busy, onDecision }: {
     <p><code>{item.tool}</code> {item.path}</p>
     {item.paths && <p>{item.paths.join(' · ')}</p>}
     {item.patch_sha256 && <p>补丁 SHA-256 <code>{item.patch_sha256}</code></p>}
-    {item.query && <p>以下查询将发送给 DeepSeek 网页搜索</p>}
+    {item.query && <p>以下查询将发送给 {item.tool === 'google_search' ? 'Google Search' : item.tool === 'tav_search' ? 'Tavily' : 'DeepSeek 网页搜索'}，请确认可以公开。</p>}
     <pre>{item.query ?? item.diff ?? JSON.stringify(item.argv)}</pre>
     {item.security && <p>风险等级 {item.security.level} · {item.security.capabilities.join(' · ')}</p>}
     {item.argv && <p>工作目录 {item.cwd} · 超时 {item.timeout_seconds} 秒</p>}

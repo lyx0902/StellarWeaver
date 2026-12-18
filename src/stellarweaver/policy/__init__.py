@@ -398,6 +398,8 @@ class PolicyEngine:
                 "decision": "blocked",
                 "reason": "Benchmark cannot request interactive approval",
             }
+        if tool in WEB_SEARCH_TOOLS and assess(invocation).recommendation == "ask":
+            return await self._ask(invocation, one_shot=True, check=before_approval)
         if tool in READ_TOOLS and not force_approval:
             return {
                 "decision": "allow",

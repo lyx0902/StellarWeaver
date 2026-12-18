@@ -60,6 +60,9 @@ test('composer model selector and thinking-level selector adapt per model, submi
     isolated: true,
     can_continue: true,
     created_at: '2026-12-17T11:30:00Z',
+    pending_approval: {
+      tool: 'tav_search', query: 'src/demo.py example', expires_at: '2030-12-17T11:35:00Z',
+    },
     inputs: [],
   }
 
@@ -135,4 +138,9 @@ test('composer model selector and thinking-level selector adapt per model, submi
   await expect(thinkingSelect).toBeDisabled()
   await expect(modelSelect).toHaveValue('gemini-4-hydrogen')
   await expect(thinkingSelect).toHaveValue('xhigh')
+  // The external recipient depends on the search tool, independently of the model.
+  const approval = page.getByRole('region', { name: '待审批操作' })
+  await expect(approval).toContainText('发送给 Tavily')
+  await expect(approval).toContainText('src/demo.py example')
+  await expect(approval.getByRole('button', { name: '批准一次' })).toBeVisible()
 })

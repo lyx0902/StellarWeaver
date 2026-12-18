@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from stellarweaver.domain import JSONDict
-from stellarweaver.policy import DS_SEARCH
+from stellarweaver.policy import WEB_SEARCH_TOOLS
 from stellarweaver.policy.risk import fingerprint
 from stellarweaver.tools.development import SnippetArgs, decode_development
 from stellarweaver.web import inputs
@@ -191,7 +191,7 @@ class ApprovalGate:
                     before_sha256=invocation.get("before_sha256"),
                     after_sha256=invocation.get("after_sha256"),
                 )
-        elif tool == DS_SEARCH:
+        elif tool in WEB_SEARCH_TOOLS:
             preview = {"tool": tool, "query": invocation["query"]}
         else:
             return "deny"
