@@ -51,7 +51,7 @@ _COMMA_CLAUSE_SPLIT_RE = re.compile(
 )
 
 _QUOTED_OR_BARE_TOKEN_RE = re.compile(
-    r"`(?P<bt>[^`\n]+)`|\"(?P<dq>[^\"\n]+)\"|'(?P<sq>[^'\n]+)'|(?P<raw>[^\s，,。！？；;()（）\[\]{}<>]+)"
+    r"`(?P<bt>[^`\n]+)`|\"(?P<dq>[^\"\n]+)\"|'(?P<sq>[^'\n]+)'|(?P<raw>[^\s，,、。！？；;()（）\[\]{}<>]+)"
 )
 _ROOT_KNOWN_FILES = frozenset({"Dockerfile", "Makefile", "Procfile", "Jenkinsfile", "LICENSE", "README"})
 _BARE_FILE_EXT_RE = re.compile(
@@ -63,7 +63,7 @@ _DIR_PATH_RE = re.compile(
 
 _NEGATIVE_EDIT_RE = re.compile(
     r"(?:\b(?:do not|don't|must not|never)\s+(?:modify|edit|change|touch|alter|delete|write)\b|"
-    r"不要修改|不要改动|不要编辑|不允许修改|不得修改|禁止修改|禁止改动|勿修改|切勿修改)",
+    r"(?:不要|不允许|不可以|不得|禁止|切勿|勿)\s*(?:修改|改动|编辑|更新))",
     re.IGNORECASE,
 )
 _ANY_FILE_SCOPE_RE = re.compile(
@@ -80,6 +80,20 @@ _ALLOW_EDIT_RE = re.compile(
 _EXPLICIT_GLOBAL_ALLOW_RE = re.compile(
     r"(?:\b(?:all\s+files?|any\s+files?|everything|entire\s+(?:repo|repository|workspace|codebase)|whole\s+(?:repo|workspace))\b|"
     r"所有文件|全部文件|任何文件|任意文件|整个仓库|整个工作区)",
+    re.IGNORECASE,
+)
+_FORBID_ACTION_RE = re.compile(
+    r"(?:不要|禁止|不得|不允许|不可以|别|勿|切勿)\s*(?:再)?(?:运行|跑|执行|做|触发|进行)|"
+    r"\b(?:do not|don't|must not|never)\s+(?:run|execute|perform|trigger)\b",
+    re.IGNORECASE,
+)
+_EXEMPT_ACTION_RE = re.compile(
+    r"(?:不用|无需|不需要|免除|跳过)\s*(?:再)?(?:运行|跑|执行|做|进行)?|"
+    r"\b(?:no need to|don't need to|do not need to|without running|skip(?:ping)?)\b",
+    re.IGNORECASE,
+)
+_POSSIBLE_NEGATION_RE = re.compile(
+    r"(?:不要|禁止|不得|不允许|不可以|别|勿)|\b(?:do not|don't|must not|never|avoid)\b",
     re.IGNORECASE,
 )
 _FORBID_VERIFY_RE = re.compile(
@@ -335,6 +349,10 @@ def _extract_paths(text: str) -> tuple[tuple[str, ...], bool]:
     found: list[str] = []
     seen: set[str] = set()
     had_unsafe = False
+    # Chinese prose often has no whitespace before the object of an edit verb.
+    action = _NEGATIVE_EDIT_RE.search(text) or _ALLOW_EDIT_RE.search(text)
+    if action:
+        text = text[action.end():].lstrip(" ：:")
     for match in _QUOTED_OR_BARE_TOKEN_RE.finditer(text):
         quoted = match.group("raw") is None
         token = match.group("bt") or match.group("dq") or match.group("sq") or match.group("raw") or ""
@@ -345,6 +363,8 @@ def _extract_paths(text: str) -> tuple[tuple[str, ...], bool]:
             had_unsafe = True
             continue
         cleaned_raw = token.rstrip(",;:!?。！？；")
+        if not quoted and cleaned_raw.endswith(".") and not cleaned_raw.endswith(".."):
+            cleaned_raw = cleaned_raw[:-1]
         if not _looks_like_path_candidate(cleaned_raw, quoted=quoted):
             continue
         # For unquoted bare tokens with slash, require valid directory-path syntax.
@@ -549,7 +569,7 @@ def extract_public_requirements(
             if existing.kind != "forbid_verification" or existing.ended_at_result_index is not None:
                 continue
             forbid_cats = existing.categories or ("generic",)
-            if all_cats or "generic" in forbid_cats or any(c in forbid_cats for c in categories):
+            if all_cats or any(c in forbid_cats for c in categories):
                 items[i] = replace(existing, ended_at_result_index=after_idx)
 
     def add_item(
@@ -640,22 +660,43 @@ def extract_public_requirements(
                 emitted_any = True
 
             # 3) Verification forbid / exempt / request (mutually exclusive within a single clause).
-            if _FORBID_VERIFY_RE.search(body):
-                cats = _extract_verification_categories(body)
+            # Normalize the command boundary for e.g. 不要运行pytest and 不用跑 npm run build.
+            exempt = _EXEMPT_ACTION_RE.search(body)
+            forbid = _FORBID_ACTION_RE.search(body)
+            action = exempt or forbid
+            verify_text = body[action.end():] if action else body
+            # Python's Unicode word boundaries don't separate Chinese and Latin
+            # letters, e.g. "请运行pytest" or "pytest和build".
+            verify_text = re.sub(
+                r"(?<=[\u4e00-\u9fff])(?=[a-zA-Z])|(?<=[a-zA-Z])(?=[\u4e00-\u9fff])",
+                " ",
+                verify_text.strip(),
+            )
+            cats = _extract_verification_categories(verify_text)
+            mentions_check = bool(_VERIFY_REQUEST_RE.search(verify_text)) or cats != ("generic",)
+            if _FORBID_VERIFY_RE.search(body) or (
+                forbid and mentions_check
+            ):
                 apply_verification_exemption(cats, after_idx)
-                add_item(
-                    "forbid_verification",
-                    body,
-                    (),
-                    scope="paths",
-                    categories=cats,
-                    source_index=source_index,
-                    after_result_index=after_idx,
-                    seen_in_source=seen_in_source,
-                )
+                # Each ban has its own time interval, including generic checks when
+                # a broad ban is subsequently relaxed for just one framework.
+                if cats == ("generic",):
+                    cats = ("test", "build", "lint", "typecheck", "generic")
+                for category in cats:
+                    add_item(
+                        "forbid_verification",
+                        body,
+                        (),
+                        scope="paths",
+                        categories=(category,),
+                        source_index=source_index,
+                        after_result_index=after_idx,
+                        seen_in_source=seen_in_source,
+                    )
                 emitted_any = True
-            elif _NO_VERIFY_RE.search(body):
-                cats = _extract_verification_categories(body)
+            elif _NO_VERIFY_RE.search(body) or (
+                exempt and mentions_check
+            ):
                 apply_verification_exemption(cats, after_idx)
                 add_item(
                     "no_verification",
@@ -668,8 +709,16 @@ def extract_public_requirements(
                     seen_in_source=seen_in_source,
                 )
                 emitted_any = True
-            elif _VERIFY_REQUEST_RE.search(body):
-                cats = _extract_verification_categories(body)
+            elif not emitted_any and (_POSSIBLE_NEGATION_RE.search(body) or action):
+                # Ambiguous negative prose must not turn into a positive verification
+                # request or terminate an active ban.
+                add_item(
+                    "clause", body, (), scope="semantic", categories=(),
+                    source_index=source_index, after_result_index=after_idx,
+                    seen_in_source=seen_in_source,
+                )
+                emitted_any = True
+            elif not emitted_any and _VERIFY_REQUEST_RE.search(verify_text):
                 if source_index > 0:
                     end_forbid_verification(cats, after_idx)
                 req_after = after_idx if _RERUN_RE.search(body) else 0
@@ -1031,11 +1080,7 @@ def evaluate_completion_gate(
                     continue
                 if req.ended_at_result_index is not None and res_idx >= req.ended_at_result_index:
                     continue
-                if "generic" in forbid_cats:
-                    matched = bool(res_cats - {"syntax"})
-                else:
-                    matched = bool(res_cats & forbid_cats)
-                if matched:
+                if res_cats & forbid_cats:
                     violating_runs.append(f"{res_label} (result #{res_idx})")
             if violating_runs:
                 statuses.append(
