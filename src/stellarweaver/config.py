@@ -14,6 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from stellarweaver.domain import DEFAULT_CONTEXT_WINDOW_TOKENS, JSONDict
 
+GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+GEMINI_DEFAULT_MODEL = "gemini-4-neon"
+
 
 class StrictConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
@@ -37,9 +40,15 @@ def _default_request_timeout(data: dict[str, object]) -> int:
 
 class ModelConfig(StrictConfig):
     provider: Literal["fake", "deepseek", "gemini", "openai-compatible-chat"] = "fake"
-    base_url: str = "https://api.deepseek.com"
-    model: str = "deepseek-flash"
-    api_key_env: str = "STELLARWEAVER_API_KEY"
+    base_url: str = Field(default_factory=lambda data: (
+        GEMINI_OPENAI_BASE_URL if data.get("provider") == "gemini" else "https://api.deepseek.com"
+    ))
+    model: str = Field(default_factory=lambda data: (
+        GEMINI_DEFAULT_MODEL if data.get("provider") == "gemini" else "deepseek-flash"
+    ))
+    api_key_env: str = Field(default_factory=lambda data: (
+        "GEMINI_API_KEY" if data.get("provider") == "gemini" else "STELLARWEAVER_API_KEY"
+    ))
     thinking: Literal["enabled", "disabled"] = "enabled"
     reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     context_window_tokens: int = Field(default=DEFAULT_CONTEXT_WINDOW_TOKENS, ge=2048)
@@ -50,6 +59,16 @@ class ModelConfig(StrictConfig):
 
     @model_validator(mode="after")
     def output_fits_context(self) -> "ModelConfig":
+        if self.provider == "gemini" and (
+            self.model.lower().startswith("deepseek-")
+            or urlsplit(self.base_url).hostname == "api.deepseek.com"
+        ):
+            raise ValueError("Gemini cannot use a DeepSeek model or endpoint")
+        if self.provider == "deepseek" and (
+            self.model.lower().startswith("gemini-")
+            or urlsplit(self.base_url).hostname == "generativelanguage.googleapis.com"
+        ):
+            raise ValueError("DeepSeek cannot use a Gemini model or endpoint")
         if self.max_output_tokens >= self.context_window_tokens:
             raise ValueError("max_output_tokens must be smaller than context_window_tokens")
         if not self.base_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):

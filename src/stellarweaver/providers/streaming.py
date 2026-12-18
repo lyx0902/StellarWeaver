@@ -75,6 +75,15 @@ def usage_fields(usage: CompletionUsage) -> JSONDict:
     return fields
 
 
+def generated_call_id(index: int, reserved: set[str]) -> str:
+    """Generate a response-local ID without shadowing a later explicit ID."""
+    candidate = f"call_{index}"
+    while candidate in reserved:
+        candidate += "_"
+    reserved.add(candidate)
+    return candidate
+
+
 @dataclass
 class _CallFragments:
     call_id: str = ""
@@ -228,17 +237,25 @@ class ChatCompletionAccumulator:
             self._count(text)
             self._text.append(text)
             self.partial = True
-        for call in delta.tool_calls or []:
+        calls = delta.tool_calls or []
+        reserved_indices = {
+            index for item in calls if (index := getattr(item, "index", None)) is not None
+        } if self._normalize_tool_finish else set()
+        for call in calls:
             raw_index = getattr(call, "index", None)
             if raw_index is None:
                 if not self._normalize_tool_finish:
                     raise self._fail("Model stream returned an invalid tool call index")
                 if call.id and call.id in self._ids:
                     call_index = self._ids[call.id]
-                elif call.id or not self._calls:
+                elif call.id or (call.function and call.function.name):
                     call_index = max(self._calls.keys(), default=-1) + 1
+                    while call_index in reserved_indices:
+                        call_index += 1
+                elif len(self._calls) == 1 and len(calls) == 1:
+                    call_index = next(iter(self._calls))
                 else:
-                    call_index = max(self._calls.keys())
+                    raise self._fail("Ambiguous unindexed tool call fragment")
             else:
                 call_index = raw_index
             if call_index < 0 or call_index > 1023:
@@ -292,10 +309,11 @@ class ChatCompletionAccumulator:
                 partial_output_tokens=self.partial_output_tokens(),
             )
         raw_calls = []
+        reserved_ids = set(self._ids)
         for idx, fragments in sorted(self._calls.items()):
             call_id = fragments.call_id
             if not call_id and self._normalize_tool_finish and fragments.names:
-                call_id = f"call_{idx}"
+                call_id = generated_call_id(idx, reserved_ids)
             raw_calls.append(
                 ToolCall(
                     call_id,

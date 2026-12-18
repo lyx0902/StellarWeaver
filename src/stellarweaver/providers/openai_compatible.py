@@ -31,6 +31,7 @@ from stellarweaver.providers.base import ProviderError
 from stellarweaver.providers.streaming import (
     ChatCompletionAccumulator,
     extract_extra_content,
+    generated_call_id,
     usage_fields,
 )
 from stellarweaver.tools.web_search import sanitize_public_url
@@ -521,10 +522,12 @@ class OpenAICompatibleChatProvider:
             raise ProviderError("Model response did not include a complete stop reason")
         calls: list[ToolCall] = []
         seen: set[str] = set()
-        for idx, call in enumerate(choice.message.tool_calls or []):
+        raw_calls = choice.message.tool_calls or []
+        reserved_ids = {item.id for item in raw_calls if item.id} if self._is_gemini else set()
+        for idx, call in enumerate(raw_calls):
             if call.type != "function":
                 raise ProviderError("Provider returned an unsupported tool call type")
-            call_id = call.id or (f"call_{idx}" if self._is_gemini else "")
+            call_id = call.id or (generated_call_id(idx, reserved_ids) if self._is_gemini else "")
             if not call_id or not call.function.name or call_id in seen:
                 raise ProviderError("Provider returned an invalid or duplicate tool call ID")
             seen.add(call_id)

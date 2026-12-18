@@ -8,11 +8,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from stellarweaver.config import ModelConfig, get_api_key
+from stellarweaver.config import (
+    GEMINI_DEFAULT_MODEL,
+    GEMINI_OPENAI_BASE_URL,
+    ModelConfig,
+    get_api_key,
+)
 from stellarweaver.domain import JSONDict
 
 WebProvider = Literal["fake", "deepseek", "gemini"]
-GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 
 
@@ -99,7 +103,7 @@ _SPECS_BY_ID: dict[str, WebModelSpec] = {
 }
 _DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
     "deepseek": "deepseek-flash",
-    "gemini": "gemini-4-neon",
+    "gemini": GEMINI_DEFAULT_MODEL,
     "fake": "fake",
 }
 
@@ -133,17 +137,12 @@ def available_web_providers(
     enabled_providers: Collection[str] | None = None,
 ) -> frozenset[str]:
     """Return the set of providers enabled for this workbench process."""
+    if default_provider == "fake":
+        return frozenset({"fake"})
     if enabled_providers is not None:
         return frozenset(p for p in enabled_providers if p in _DEFAULT_MODEL_BY_PROVIDER) | {
             default_provider
         }
-    if default_provider == "fake":
-        extra = {
-            p
-            for p, key in (api_keys or {}).items()
-            if p in _DEFAULT_MODEL_BY_PROVIDER and key and key.strip()
-        }
-        return frozenset({"fake", *extra})
     enabled: set[str] = {default_provider}
     keys = api_keys or {}
     if (
@@ -181,7 +180,8 @@ def catalog_payload(
 ) -> tuple[list[JSONDict], str]:
     """Build credential-free frontend catalog metadata and default model ID."""
     avail = set(available_providers)
-    if default_provider == "fake" and avail == {"fake"}:
+    if default_provider == "fake":
+        avail = {"fake"}
         specs: tuple[WebModelSpec, ...] = (FAKE_MODEL_SPEC,)
     else:
         specs = ONLINE_MODEL_SPECS

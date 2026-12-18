@@ -75,6 +75,42 @@ def multi_model_site(tmp_path: Path):
         engine.dispose()
 
 
+def test_fake_workbench_rejects_online_model_even_with_inline_keys(tmp_path: Path) -> None:
+    dsn = os.getenv("STELLARWEAVER_TEST_DATABASE_DSN")
+    if not dsn:
+        pytest.skip("requires a migrated PostgreSQL acceptance database")
+    root = (tmp_path / "project").resolve()
+    _init_repo(root)
+    actor = Principal(uuid4(), (root,))
+    token = uuid4().hex
+    engine = db.engine_for(dsn)
+    try:
+        app = create_app(
+            engine, {token: actor}, (tmp_path / "state").resolve(),
+            provider="fake", api_keys={"gemini": "fixture", "deepseek": "fixture"}, queued=False,
+        )
+        with TestClient(
+            app, base_url="http://127.0.0.1", headers={"Authorization": "Bearer " + token}
+        ) as api:
+            catalog = api.get("/api/v1/workspaces").json()
+            assert [item["id"] for item in catalog["models"]] == ["fake"]
+            for provider, model in (("gemini", "gemini-4-neon"), ("deepseek", "deepseek-flash")):
+                response = api.post(
+                    "/api/v1/runs",
+                    json={
+                        "workspace_id": next(iter(actor.workspace_map())),
+                        "prompt": "offline only",
+                        "mode": "read-only",
+                        "provider": provider,
+                        "model": model,
+                        "request_id": str(uuid4()),
+                    },
+                )
+                assert response.status_code == 422
+    finally:
+        engine.dispose()
+
+
 def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
     multi_model_site: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

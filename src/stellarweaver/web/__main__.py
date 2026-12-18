@@ -167,11 +167,7 @@ def main() -> None:
     except (ValidationError, ValueError) as exc:
         parser.error(str(exc))
     needs_key = args.provider != "fake" and (args.command == "worker" or not args.queued)
-    keys = (
-        resolve_provider_keys(Path.cwd(), args.env_file)
-        if (args.command == "worker" or not args.queued)
-        else {}
-    )
+    keys = resolve_provider_keys(Path.cwd(), args.env_file) if needs_key else {}
     key = keys.get(args.provider)
     if needs_key and not key:
         parser.error(

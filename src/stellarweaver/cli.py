@@ -83,6 +83,18 @@ def version_command() -> None:
     typer.echo(f"Python {sys.version.split()[0]}; supported session schema: {SCHEMA_VERSION}")
 
 
+def _cli_model(config: ModelConfig, selected: str, stream: bool | None) -> ModelConfig:
+    fields = config.model_dump(exclude_unset=True)
+    if selected != config.provider and "gemini" in (selected, config.provider):
+        # Never carry another provider's host/key pair across a Gemini switch.
+        for name in ("model", "base_url", "api_key_env", "reasoning_effort", "thinking"):
+            fields.pop(name, None)
+    fields["provider"] = selected
+    if stream is not None:
+        fields["supports_streaming"] = stream
+    return ModelConfig.model_validate(fields)
+
+
 def build_provider(
     config: AppConfig,
     workspace: Path,
@@ -101,10 +113,7 @@ def build_provider(
         )
     if script is not None:
         raise ValueError("--script requires --provider fake")
-    overrides: dict[str, object] = {"provider": selected}
-    if stream is not None:
-        overrides["supports_streaming"] = stream
-    model = ModelConfig.model_validate({**config.model.model_dump(exclude_unset=True), **overrides})
+    model = _cli_model(config.model, selected, stream)
     key = get_api_key(model, workspace, env_file)
     if key is None:
         raise ValueError(
@@ -121,13 +130,7 @@ def effective_config(
     stream: bool | None,
 ) -> AppConfig:
     """Include explicit CLI overrides in the reproducible credential-free snapshot."""
-    model = ModelConfig.model_validate(
-        {
-            **config.model.model_dump(exclude_unset=True),
-            "provider": provider or config.model.provider,
-            **({"supports_streaming": stream} if stream is not None else {}),
-        }
-    )
+    model = _cli_model(config.model, provider or config.model.provider, stream)
     permissions = config.policy.model_copy(update={"preset": policy or config.policy.preset})
     return config.model_copy(update={"model": model, "policy": permissions})
 
