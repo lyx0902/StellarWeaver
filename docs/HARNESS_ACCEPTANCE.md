@@ -406,6 +406,13 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 - **普通对话 Skills 目录按需隔离**：[web/execution.py](../src/stellarweaver/web/execution.py) 在 `journal.chat=True`（普通对话）模式下默认跳过 `ExtensionManager` 全局 Skills 目录自动扫描与 `load_skill` 注入，避免无项目闲聊每轮携带 46 KB（~1.5 万 Token）的工程/科研技能元数据；用户在前端主动勾选的 Pinned Skills 仍经 `SkillLibrary.pinned()` 正常注入，项目工作区保持自动发现不变（[test_web_execution_config.py](../tests/unit/test_web_execution_config.py) 覆盖三类路径）。
 - **Gemini Google Search 与 Tavily `tav_search` 工具**：[openai_compatible.py](../src/stellarweaver/providers/openai_compatible.py) 为 `gemini-4-neon`/`gemini-4-hydrogen` 接入原生 `generateContent` + `googleSearch` Grounding（`thinkingLevel="low"`、过滤 `thought` 私有片段、优先引用来源并记录 `usage.tool_search` 查询计数），对外注册为 `google_search`；[web_search.py](../src/stellarweaver/tools/web_search.py) 新增 `tav_search`（调用 `POST https://api.tavily.com/search`，读取 `TAVILY_API_KEY` 并兼容 `TAVILY_KEY`，在 [compose.workbench.yaml](../deploy/compose.workbench.yaml) 仅透传给 `worker` 并更新 [.env.example](../.env.example)）。两者统一纳入 `WEB_SEARCH_TOOLS` 公开查询 L0/L3 防护且严格排除出 `BENCHMARK_TOOLS` 与 `enable_web_search=False` 评测入口（[test_web_search_gemini_and_tavily.py](../tests/unit/test_web_search_gemini_and_tavily.py)）。
 
+## 九次提交复审后的 P0 / P1 修复（2026-12-18）
+
+- **上下文预算**。消息、工具调用与缺失用量时的回复估算仅去掉值为 `None` 的新增 `provider_extra` 字段，仍计入真实签名、推理内容和原有空字段。用固定 20 组工具调用对照 `cd1ca7c`，`terminal-minimal` 与 `swe-python` 的初始估算分别为 354810 和 354846，两侧均保留 42 条消息且未触发压缩。两组各自的工具定义、系统提示、配置和 DeepSeek 序列化消息指纹一致。此项为离线边界检查，未执行正式榜单任务。
+- **交付与模型隔离**。在截断日志前统计 pytest 和 unittest 跳过及预期失败数。全部排除的复跑不能消除上一轮失败或自动启动排队追问。Web 的 `fake` 模式仅允许离线模型。CLI 切入或切出 Gemini 时重新选择模型、端点、密钥环境变量与思考配置。缺少索引的并行工具调用独立组装，无法归属的续片报错。
+- **指令、搜索与诊断**。完成检查识别紧邻中文动词的文件名、否定与免验语义，按测试、构建等类别分别追踪禁令的生效区间。三种搜索工具使用一致的外发检查，疑似项目路径逐次审批。LSP 诊断预算包含路径解析、服务发现和初始化选项，超时后有界等待清理。
+- **验证记录**。全量单测 682 通过、5 跳过。补充中文顿号及中英文紧连指令用例后，定向复测 79 通过。一次性 PostgreSQL 17 测试库的 5 个 Web 集成测试文件共 46 通过，Edge 下模型选择与搜索审批、实时计划与 Diff、实验看板共 6 通过。前端构建、Ruff 和 mypy 通过。新增回归见 [运行边界](../tests/unit/test_stability_boundaries.py) 和 [模型与诊断边界](../tests/unit/test_provider_boundaries.py)。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。
