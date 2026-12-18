@@ -305,7 +305,25 @@ async def prepare_apply_patch(args: StagePatchArgs, ctx: ToolContext) -> Prepare
                 continue
             supports_fn = getattr(ctx.lsp_diagnostics, "supports_path", None)
             if callable(supports_fn):
-                if not supports_fn(target_path):
+                try:
+                    supported = await asyncio.wait_for(
+                        asyncio.to_thread(supports_fn, target_path),
+                        timeout=max(0.0, lsp_deadline - time.monotonic()),
+                    )
+                except asyncio.CancelledError:
+                    lsp_started_any = True
+                    lsp_stop_status = "cancelled"
+                    break
+                except TimeoutError:
+                    lsp_skipped_files += 1
+                    lsp_stop_status = "budget_exhausted"
+                    continue
+                except Exception as exc:
+                    lsp_skipped_files += 1
+                    lsp_stop_status = "server_error"
+                    lsp_error_name = type(exc).__name__
+                    continue
+                if not supported:
                     continue
             elif language_for_path(target_path) is None:
                 continue
