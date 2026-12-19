@@ -1,0 +1,459 @@
+{
+  "baseline_meta": {
+    "source_commit": "d1e1bf79ca21325495373bd65ec8a9963ee7ea6a",
+    "source_commit_short": "d1e1bf7",
+    "eval_source_dirty": false,
+    "environment_versions": {
+      "python": "3.12.6",
+      "pydantic": "2.14.1",
+      "openai": "2.54.0",
+      "httpx": "0.28.1",
+      "harbor": "0.25.0",
+      "pyyaml": "6.0.4"
+    },
+    "updated_at_utc": "2026-12-19T10:41:50Z",
+    "reason": "P2.1 hardening: freeze effective params/stream/execution, full real-entrypoint DeepSeek wire payloads, and exact compaction retention baselines"
+  },
+  "schema_version": 1,
+  "scenario": "tb41_shared_active",
+  "entrypoint": "StellarWeaverHarborAgent.run",
+  "request_count": 5,
+  "requests": [
+    {
+      "request_index": 1,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+          "content_len": 435,
+          "content": "You are StellarWeaver running inside an isolated persistent Linux task container.\nUse the `bash` tool to inspect the environment, edit files, install packages, start required\nbackground services, and verify your work thoroughly before finishing.\nFor long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).\nVerify every requirement with real container commands and report concise, factual results."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Implement main.py edge case handling."
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash"
+        ],
+        "count": 1,
+        "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+      }
+    },
+    {
+      "request_index": 2,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "ed4a6d092f94ac6eb0ea9a8ad62f6b180d1855b6df27eedbb79d7c91029762fa",
+          "content_len": 4197,
+          "content_head": "You are an independent adversarial completion critic with ZERO prior conversation context.\nDo not assume the current del",
+          "content_tail": "ent-agent temporary scripts or baselines, and do NOT\n  search for grader internals, hidden tests, or benchmark canaries."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Public Task Requirements (verbatim):\nImplement main.py edge case handling.\n\n---\n\nMechanical Container Workspace Inventory (uninterpreted):\n[git status --short]\n M main.py\n\n---\n\nScratch directory for verification scripts ONLY: /tmp/.sw_critic_<SCRATCH_ID>"
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash",
+          "submit_critique"
+        ],
+        "count": 2,
+        "schema_sha256": "6300ca769f3378b7e60adda2acdedfdd362dcb69dc837bdf24c36e74b655108a"
+      }
+    },
+    {
+      "request_index": 3,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "ed4a6d092f94ac6eb0ea9a8ad62f6b180d1855b6df27eedbb79d7c91029762fa",
+          "content_len": 4197,
+          "content_head": "You are an independent adversarial completion critic with ZERO prior conversation context.\nDo not assume the current del",
+          "content_tail": "ent-agent temporary scripts or baselines, and do NOT\n  search for grader internals, hidden tests, or benchmark canaries."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Public Task Requirements (verbatim):\nImplement main.py edge case handling.\n\n---\n\nMechanical Container Workspace Inventory (uninterpreted):\n[git status --short]\n M main.py\n\n---\n\nScratch directory for verification scripts ONLY: /tmp/.sw_critic_<SCRATCH_ID>"
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Run independent probe #1.",
+          "tool_calls": [
+            {
+              "id": "critic_b1",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\": \"python3 probe.py\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "critic_b1",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "BOUNDARY_WARN_OBSERVED\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 23,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "critic_b1"
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash",
+          "submit_critique"
+        ],
+        "count": 2,
+        "schema_sha256": "6300ca769f3378b7e60adda2acdedfdd362dcb69dc837bdf24c36e74b655108a"
+      }
+    },
+    {
+      "request_index": 4,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "ed4a6d092f94ac6eb0ea9a8ad62f6b180d1855b6df27eedbb79d7c91029762fa",
+          "content_len": 4197,
+          "content_head": "You are an independent adversarial completion critic with ZERO prior conversation context.\nDo not assume the current del",
+          "content_tail": "ent-agent temporary scripts or baselines, and do NOT\n  search for grader internals, hidden tests, or benchmark canaries."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Public Task Requirements (verbatim):\nImplement main.py edge case handling.\n\n---\n\nMechanical Container Workspace Inventory (uninterpreted):\n[git status --short]\n M main.py\n\n---\n\nScratch directory for verification scripts ONLY: /tmp/.sw_critic_<SCRATCH_ID>"
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Run independent probe #1.",
+          "tool_calls": [
+            {
+              "id": "critic_b1",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\": \"python3 probe.py\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "critic_b1",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "BOUNDARY_WARN_OBSERVED\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 23,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "critic_b1"
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Run independent probe #2.",
+          "tool_calls": [
+            {
+              "id": "critic_b2",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\": \"echo noise\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "critic_b2",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "UNRELATED_NOISE_999\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 20,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "critic_b2"
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash",
+          "submit_critique"
+        ],
+        "count": 2,
+        "schema_sha256": "6300ca769f3378b7e60adda2acdedfdd362dcb69dc837bdf24c36e74b655108a"
+      }
+    },
+    {
+      "request_index": 5,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+          "content_len": 435,
+          "content": "You are StellarWeaver running inside an isolated persistent Linux task container.\nUse the `bash` tool to inspect the environment, edit files, install packages, start required\nbackground services, and verify your work thoroughly before finishing.\nFor long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).\nVerify every requirement with real container commands and report concise, factual results."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Implement main.py edge case handling."
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role"
+          ],
+          "role": "assistant",
+          "content": "Candidate deliverable ready.",
+          "reasoning_content": "Done implementing."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "[Fresh-Context Adversarial Critic Advisory Report — Round 1]\nAn independent reviewer with no prior session history returned `status=\"pass\"` but reported\nnon-blocking warning(s) backed by verified container command receipts.\n\nCritique summary: Pass with one verified warning. (Candidate snapshot SHA-256: 02732aaaecde4478b9ecf558d08b420ca6dd1a33bb8d3c67c34c9e9a27605aa0)\n\nVerified warning findings (with matched command receipts only):\n1. [W1] (warning) Handle edge case boundary\n   - location: main.py:12\n   - expected: Exit 0 with boundary output\n   - observed: BOUNDARY_WARN_OBSERVED\n   - fix_direction: Fix boundary check in main.py\n   - verified_receipts:\n    - receipt [critic_b1] exit_code=0 cmd=`python3 probe.py`\n      output_excerpt: BOUNDARY_WARN_OBSERVED\n\nInstructions for independent verification (Verify-Before-Changing):\n1. First verify each cited behavior directly against the verbatim public task statement and\n   real container commands. Do NOT modify working deliverables unless you confirm a genuine\n   requirement violation.\n2. If a warning exposes a real requirement defect, apply a minimal targeted fix and rerun both\n   the reproducer and a focused regression suite on the final deliverable.\n3. If direct task-grounded evidence shows the current behavior satisfies the specification,\n   leave working code unchanged and briefly state the verifying evidence."
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash"
+        ],
+        "count": 1,
+        "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+      }
+    }
+  ]
+}

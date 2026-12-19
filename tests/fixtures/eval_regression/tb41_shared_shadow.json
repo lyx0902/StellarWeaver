@@ -1,0 +1,134 @@
+{
+  "baseline_meta": {
+    "source_commit": "d1e1bf79ca21325495373bd65ec8a9963ee7ea6a",
+    "source_commit_short": "d1e1bf7",
+    "eval_source_dirty": false,
+    "environment_versions": {
+      "python": "3.12.6",
+      "pydantic": "2.14.1",
+      "openai": "2.54.0",
+      "httpx": "0.28.1",
+      "harbor": "0.25.0",
+      "pyyaml": "6.0.4"
+    },
+    "updated_at_utc": "2026-12-19T10:41:50Z",
+    "reason": "P2.1 hardening: freeze effective params/stream/execution, full real-entrypoint DeepSeek wire payloads, and exact compaction retention baselines"
+  },
+  "schema_version": 2,
+  "scenario": "tb41_shared_shadow",
+  "entrypoint": "harbor",
+  "source_config": "deploy/harbor-tb41-critic-shared-shadow.yaml",
+  "model": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "thinking": "enabled",
+    "reasoning_effort": "max",
+    "context_window_tokens": 512000,
+    "max_output_tokens": 65536,
+    "request_timeout_seconds": 240,
+    "supports_streaming": true,
+    "effective_stream": true,
+    "supports_tools": true
+  },
+  "policy": {
+    "preset": "benchmark"
+  },
+  "execution": {
+    "backend": "host",
+    "image": null,
+    "profile": "sandbox-workspace",
+    "allow_argv": false,
+    "default_timeout_seconds": 120,
+    "max_timeout_seconds": 1800,
+    "max_output_bytes_per_stream": 1048576
+  },
+  "tools": {
+    "names": [
+      "bash"
+    ],
+    "count": 1,
+    "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+  },
+  "prompts": {
+    "system_prompt_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+    "preamble_tokens_estimated": 1404,
+    "completion_evidence_reminder_version": null,
+    "completion_evidence_reminder_sha256": null
+  },
+  "context": {
+    "trigger_ratio": 0.8,
+    "target_ratio": 0.55,
+    "reserve_tokens": 2048,
+    "recent_complete_rounds": 6,
+    "fresh_tool_rounds": 2,
+    "adaptive_round_retention": true,
+    "smart_tool_truncation": true,
+    "protect_fresh_tool_output": true,
+    "calibrated_context_budget": true,
+    "sticky_context_checkpoint": true
+  },
+  "limits": {
+    "max_model_calls": null,
+    "max_tool_calls": 2000,
+    "max_wall_seconds": 10800,
+    "max_input_tokens_total": 300000000,
+    "max_output_tokens_total": 3000000
+  },
+  "retry": {
+    "max_retries": 5,
+    "base_delay_seconds": 1.0,
+    "max_delay_seconds": 60.0
+  },
+  "harness_active": {
+    "enabled_flags": [
+      "benchmark_allow_denied_tool_continue",
+      "calibrated_context_budget",
+      "fresh_context_critic",
+      "parallel_read_tools",
+      "pipeline_metrics",
+      "protect_fresh_tool_output",
+      "smart_tool_truncation",
+      "sticky_context_checkpoint",
+      "stream_repetition_detection"
+    ],
+    "parameters": {
+      "fresh_context_critic_budget_mode": "shared",
+      "fresh_context_critic_handoff_policy": "blocking_only",
+      "fresh_context_critic_max_rounds": 1,
+      "fresh_context_critic_mode": "shadow",
+      "fresh_context_critic_stall_rounds": 3,
+      "max_length_continuations": 3,
+      "profile": "terminal-minimal",
+      "repair_controller": "feedback",
+      "repeated_failure_hard_threshold": 6,
+      "repeated_failure_soft_threshold": 3,
+      "stream_repetition_max_retries": 2
+    },
+    "adaptive_round_retention": true
+  },
+  "critic": {
+    "enabled": true,
+    "mode": "shadow",
+    "budget_mode": "shared",
+    "handoff_policy": "blocking_only",
+    "max_rounds": 1,
+    "stall_rounds": 3,
+    "limited_caps": null,
+    "fingerprints": {
+      "schema_version": "v1",
+      "prompt_sha256": "ed4a6d092f94ac6eb0ea9a8ad62f6b180d1855b6df27eedbb79d7c91029762fa",
+      "bash_description_sha256": "4d3b09b7ccf387004247438a521120001f4dd364fa40624b1253f74c3e1ae1c8",
+      "handoff_template_sha256": "d5e291c76242cd06802688d695ebd2a8fc7c26636a9bd1249cc0ccd45eb43792",
+      "advisory_handoff_template_sha256": "81a7b8d19848ca19d87a0b4064406169cc0d7cc3bbdfe4bf800a9c6f98fb43f7"
+    }
+  },
+  "isolation": {
+    "steering_attached": false,
+    "lsp_attached": false,
+    "web_search_enabled": false,
+    "task_plan_tool": false,
+    "post_edit_lsp_diagnostics": false,
+    "requirement_completion_gate": false,
+    "forbidden_tools_present": []
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "baseline_meta": {
+    "source_commit": "d1e1bf79ca21325495373bd65ec8a9963ee7ea6a",
+    "source_commit_short": "d1e1bf7",
+    "eval_source_dirty": false,
+    "environment_versions": {
+      "python": "3.12.6",
+      "pydantic": "2.14.1",
+      "openai": "2.54.0",
+      "httpx": "0.28.1",
+      "harbor": "0.25.0",
+      "pyyaml": "6.0.4"
+    },
+    "updated_at_utc": "2026-12-19T10:41:50Z",
+    "reason": "P2.1 hardening: freeze effective params/stream/execution, full real-entrypoint DeepSeek wire payloads, and exact compaction retention baselines"
+  },
+  "schema_version": 2,
+  "scenario": "swe_baseline",
+  "entrypoint": "swebench",
+  "source_config": "swebench:RunConfiguration.from_manifest(profile=baseline)",
+  "model": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "thinking": "enabled",
+    "reasoning_effort": "high",
+    "context_window_tokens": 200000,
+    "max_output_tokens": 16384,
+    "request_timeout_seconds": 240,
+    "supports_streaming": true,
+    "effective_stream": true,
+    "supports_tools": true
+  },
+  "policy": {
+    "preset": "benchmark"
+  },
+  "execution": {
+    "backend": "host",
+    "image": null,
+    "profile": "sandbox-workspace",
+    "allow_argv": false,
+    "default_timeout_seconds": 60,
+    "max_timeout_seconds": 300,
+    "max_output_bytes_per_stream": 1048576
+  },
+  "tools": {
+    "names": [
+      "list_files",
+      "read_file",
+      "create_file",
+      "edit_file",
+      "search_text",
+      "git_status",
+      "git_diff",
+      "git_log",
+      "git_show",
+      "run_visible_tests"
+    ],
+    "count": 10,
+    "schema_sha256": "b94e3cbface8514cb51d6fd82ae23e2b0e940c56b412acdf30dbe5e7da6cad7b"
+  },
+  "prompts": {
+    "system_prompt_sha256": "c0f30c7ee109484a666f1a706389c368149d384fbd6763feccf4967954d3d61d",
+    "preamble_tokens_estimated": 5103,
+    "completion_evidence_reminder_version": null,
+    "completion_evidence_reminder_sha256": null
+  },
+  "context": {
+    "trigger_ratio": 0.8,
+    "target_ratio": 0.55,
+    "reserve_tokens": 2048,
+    "recent_complete_rounds": 6,
+    "fresh_tool_rounds": 2,
+    "adaptive_round_retention": false,
+    "smart_tool_truncation": false,
+    "protect_fresh_tool_output": false,
+    "calibrated_context_budget": false,
+    "sticky_context_checkpoint": false
+  },
+  "limits": {
+    "max_model_calls": 30,
+    "max_tool_calls": 50,
+    "max_wall_seconds": 360,
+    "max_input_tokens_total": 320000,
+    "max_output_tokens_total": 16000
+  },
+  "retry": {
+    "max_retries": 2,
+    "base_delay_seconds": 0.5,
+    "max_delay_seconds": 30.0
+  },
+  "harness_active": {
+    "enabled_flags": [],
+    "parameters": {
+      "max_length_continuations": 0,
+      "profile": "custom",
+      "repair_controller": "off",
+      "repeated_failure_hard_threshold": 3,
+      "repeated_failure_soft_threshold": 3
+    },
+    "sandbox_commands": false,
+    "adaptive_round_retention": false,
+    "enforce_exploration_caps": true
+  },
+  "critic": {
+    "enabled": false,
+    "mode": "shadow",
+    "budget_mode": "limited",
+    "handoff_policy": "blocking_only",
+    "max_rounds": 1,
+    "stall_rounds": null,
+    "limited_caps": null,
+    "fingerprints": null
+  },
+  "isolation": {
+    "steering_attached": false,
+    "lsp_attached": false,
+    "web_search_enabled": false,
+    "task_plan_tool": false,
+    "post_edit_lsp_diagnostics": false,
+    "requirement_completion_gate": false,
+    "forbidden_tools_present": []
+  }
+}

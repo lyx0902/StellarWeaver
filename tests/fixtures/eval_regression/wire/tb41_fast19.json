@@ -1,0 +1,511 @@
+{
+  "baseline_meta": {
+    "source_commit": "d1e1bf79ca21325495373bd65ec8a9963ee7ea6a",
+    "source_commit_short": "d1e1bf7",
+    "eval_source_dirty": false,
+    "environment_versions": {
+      "python": "3.12.6",
+      "pydantic": "2.14.1",
+      "openai": "2.54.0",
+      "httpx": "0.28.1",
+      "harbor": "0.25.0",
+      "pyyaml": "6.0.4"
+    },
+    "updated_at_utc": "2026-12-19T10:41:50Z",
+    "reason": "P2.1 hardening: freeze effective params/stream/execution, full real-entrypoint DeepSeek wire payloads, and exact compaction retention baselines"
+  },
+  "schema_version": 1,
+  "scenario": "tb41_fast19",
+  "entrypoint": "StellarWeaverHarborAgent.run",
+  "request_count": 4,
+  "requests": [
+    {
+      "request_index": 1,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+          "content_len": 435,
+          "content": "You are StellarWeaver running inside an isolated persistent Linux task container.\nUse the `bash` tool to inspect the environment, edit files, install packages, start required\nbackground services, and verify your work thoroughly before finishing.\nFor long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).\nVerify every requirement with real container commands and report concise, factual results."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Print 42 and confirm output."
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash"
+        ],
+        "count": 1,
+        "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+      }
+    },
+    {
+      "request_index": 2,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+          "content_len": 435,
+          "content": "You are StellarWeaver running inside an isolated persistent Linux task container.\nUse the `bash` tool to inspect the environment, edit files, install packages, start required\nbackground services, and verify your work thoroughly before finishing.\nFor long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).\nVerify every requirement with real container commands and report concise, factual results."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Print 42 and confirm output."
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Checking workspace files first.",
+          "tool_calls": [
+            {
+              "id": "call_tb_1",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\":\"echo hello\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "call_tb_1",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "hello\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 6,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "call_tb_1"
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash"
+        ],
+        "count": 1,
+        "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+      }
+    },
+    {
+      "request_index": 3,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+          "content_len": 435,
+          "content": "You are StellarWeaver running inside an isolated persistent Linux task container.\nUse the `bash` tool to inspect the environment, edit files, install packages, start required\nbackground services, and verify your work thoroughly before finishing.\nFor long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).\nVerify every requirement with real container commands and report concise, factual results."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Print 42 and confirm output."
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Checking workspace files first.",
+          "tool_calls": [
+            {
+              "id": "call_tb_1",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\":\"echo hello\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "call_tb_1",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "hello\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 6,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "call_tb_1"
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Running verification command.",
+          "tool_calls": [
+            {
+              "id": "call_tb_2",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\":\"python3 -c 'print(42)'\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "call_tb_2",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "42\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 3,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "call_tb_2"
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash"
+        ],
+        "count": 1,
+        "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+      }
+    },
+    {
+      "request_index": 4,
+      "top_level_keys": [
+        "max_tokens",
+        "messages",
+        "model",
+        "reasoning_effort",
+        "stream",
+        "stream_options",
+        "thinking",
+        "tools"
+      ],
+      "max_tokens": 65536,
+      "messages": [
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "system",
+          "content_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+          "content_len": 435,
+          "content": "You are StellarWeaver running inside an isolated persistent Linux task container.\nUse the `bash` tool to inspect the environment, edit files, install packages, start required\nbackground services, and verify your work thoroughly before finishing.\nFor long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).\nVerify every requirement with real container commands and report concise, factual results."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Print 42 and confirm output."
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Checking workspace files first.",
+          "tool_calls": [
+            {
+              "id": "call_tb_1",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\":\"echo hello\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "call_tb_1",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "hello\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 6,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "call_tb_1"
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role",
+            "tool_calls"
+          ],
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Running verification command.",
+          "tool_calls": [
+            {
+              "id": "call_tb_2",
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\":\"python3 -c 'print(42)'\"}"
+              }
+            }
+          ]
+        },
+        {
+          "keys": [
+            "content",
+            "role",
+            "tool_call_id"
+          ],
+          "role": "tool",
+          "content": {
+            "call_id": "call_tb_2",
+            "operation_id": "<OP_ID>",
+            "tool_name": "bash",
+            "status": "ok",
+            "content": "exit_code=0; timed_out=False",
+            "data": {
+              "cwd": null,
+              "exit_code": 0,
+              "stdout": "42\n",
+              "stderr": "",
+              "timed_out": false,
+              "cancelled": false,
+              "stdout_truncated": false,
+              "stderr_truncated": false,
+              "stdout_total_bytes": 3,
+              "stderr_total_bytes": 0,
+              "artifacts": [],
+              "process_cleanup": "harbor_persistent_container"
+            },
+            "artifact_ids": [],
+            "duration_ms": "<DURATION_MS>",
+            "tool_message_format": "terminal-bash"
+          },
+          "tool_call_id": "call_tb_2"
+        },
+        {
+          "keys": [
+            "content",
+            "reasoning_content",
+            "role"
+          ],
+          "role": "assistant",
+          "content": "Initial answer ready.",
+          "reasoning_content": "All checks passed; finalizing."
+        },
+        {
+          "keys": [
+            "content",
+            "role"
+          ],
+          "role": "user",
+          "content": "Before submitting, compare the current deliverable with the original task\nrequirements. Check whether your tests cover the required behavior and any\nperformance, accuracy, boundary, or concurrency conditions stated in the task.\nIf a key requirement is untested or fails, use the remaining task budget to run\na representative check, fix the implementation, and retest. When you finish,\nstate any important requirement you could not verify."
+        }
+      ],
+      "model": "deepseek-flash",
+      "reasoning_effort": "max",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "thinking": {
+        "type": "enabled"
+      },
+      "tools": {
+        "names": [
+          "bash"
+        ],
+        "count": 1,
+        "schema_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b"
+      }
+    }
+  ]
+}

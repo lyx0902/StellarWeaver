@@ -77,8 +77,13 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 asyncio_mode = "auto"
-markers = ["live_model: explicitly requested real provider checks", "postgres: requires a migrated PostgreSQL test database"]
+markers = [
+  "live_model: explicitly requested real provider checks",
+  "postgres: requires a migrated PostgreSQL test database",
+  "eval_regression: offline cross-version evaluation behavior regression suite",
+]
 
 [tool.ruff]
 extend-exclude = ["CODING_AGENT_IMPLEMENTATION_SPEC.md", "docs/archive", ".validation", "docs/validation"]
