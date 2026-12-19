@@ -1,0 +1,18 @@
+{
+  "protocol_version": "always_report_v1",
+  "options": {
+    "require_candidate_change": true,
+    "source_isolation": "provenance",
+    "independent_verification": true
+  },
+  "tools": [
+    "bash"
+  ],
+  "tools_sha256": "234af39a7749ea0c12711d829f12462f4fb2e3abbe134ee93ef3606ba663812b",
+  "system_prompt_sha256": "8d01b25d40af5e5fd6aa57724f0403741704b2686fb7718b21d05ee850ce85e4",
+  "critic_prompt_sha256": "ff1c7a6b97cc643f4bb7baffbef8ba374db77ea1bf4c97c19435686f7f00f156",
+  "critic_finalize_prompt_sha256": "f23fa685d50b2065f6a35cbb98d56170c3e3feffbf0bd79c9503f00238e7455e",
+  "critic_submit_schema_sha256": "9f402c32807412a70d9e1ad4848ebc12ea27ad99c3d41190871337fe3edc2807",
+  "critic_handoff_template_sha256": "edbc49bd17790b975de769d54cacc4b4d9896d62664c86ddaf6a5d9ec4a1c3c6",
+  "critic_provenance_rules_sha256": "1df21d5e907e5be1d822a4bee36bbc301a30bd4724219276df29e1c24cd9697f"
+}
