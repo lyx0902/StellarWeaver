@@ -32,7 +32,7 @@ def _openai_completion(message: JSONDict, stop: str = "stop") -> httpx.Response:
             "id": "chat-gemini",
             "object": "chat.completion",
             "created": 0,
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "choices": [
                 {"index": 0, "finish_reason": stop, "message": {"role": "assistant", **message}}
             ],
@@ -56,7 +56,7 @@ async def test_gemini_google_search_round_trip(tmp_path: Path, case: str) -> Non
             native_requests.append((url, dict(request.headers), wire))
             assert url == (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                "gemini-4-hydrogen:generateContent"
+                "gemini-helium:generateContent"
             )
             assert request.headers["x-goog-api-key"] == "gemini-fixture-secret"
             assert wire["tools"] == [{"googleSearch": {}}]
@@ -90,7 +90,7 @@ async def test_gemini_google_search_round_trip(tmp_path: Path, case: str) -> Non
             return httpx.Response(
                 200,
                 json={
-                    "modelVersion": "gemini-4-hydrogen",
+                    "modelVersion": "gemini-helium",
                     "candidates": [
                         {
                             "content": {
@@ -161,7 +161,7 @@ async def test_gemini_google_search_round_trip(tmp_path: Path, case: str) -> Non
     root.mkdir()
     model_config = ModelConfig(
         provider="gemini",
-        model="gemini-4-hydrogen",
+        model="gemini-helium",
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         reasoning_effort="medium",
     )
@@ -383,7 +383,7 @@ async def test_web_search_security_and_benchmark_isolation(
     #    while enable_web_search=True registers both when Gemini + tavily_api_key are supplied.
     model_cfg = ModelConfig(
         provider="gemini",
-        model="gemini-4-hydrogen",
+        model="gemini-helium",
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     )
     app_cfg = AppConfig(model=model_cfg, policy=PolicyConfig(preset="read-only"))

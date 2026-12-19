@@ -50,7 +50,7 @@ class ModelConfig(StrictConfig):
         "GEMINI_API_KEY" if data.get("provider") == "gemini" else "STELLARWEAVER_API_KEY"
     ))
     thinking: Literal["enabled", "disabled"] = "enabled"
-    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh", "max"] = "high"
     context_window_tokens: int = Field(default=DEFAULT_CONTEXT_WINDOW_TOKENS, ge=2048)
     max_output_tokens: int = Field(default_factory=_default_output_tokens, ge=1)
     request_timeout_seconds: int = Field(default_factory=_default_request_timeout, ge=1, le=900)

@@ -336,7 +336,13 @@ class OpenAICompatibleChatProvider:
     def _is_gemini(self) -> bool:
         return self.config.provider == "gemini"
 
+    @property
+    def _gemini_supports_minimal(self) -> bool:
+        return self._is_gemini and self.config.model == "gemini-helium"
+
     def _gemini_effort(self) -> str:
+        if self.config.reasoning_effort == "minimal":
+            return "minimal" if self._gemini_supports_minimal else "low"
         if self.config.reasoning_effort in {"low", "medium", "high", "xhigh"}:
             return self.config.reasoning_effort
         return "xhigh" if self.config.reasoning_effort == "max" else "high"
@@ -349,7 +355,7 @@ class OpenAICompatibleChatProvider:
             return True
         return self.config.provider == "gemini" and self.config.model in {
             "gemini-4-neon",
-            "gemini-4-hydrogen",
+            "gemini-helium",
         }
 
     def _gemini_generate_content_url(self) -> str:
@@ -457,9 +463,11 @@ class OpenAICompatibleChatProvider:
 
     def _vendor_parameters(self, *, disable_thinking: bool = False) -> JSONDict | None:
         if self.config.provider == "gemini":
-            # Gemini 4 Neon/Hydrogen cannot disable thinking ("none" is rejected);
-            # use the lowest supported tier ("low") when a caller requests disable_thinking.
-            return {"reasoning_effort": "low" if disable_thinking else self._gemini_effort()}
+            # Gemini 4 / Helium cannot disable thinking ("none" is rejected);
+            # use the lowest supported tier ("minimal" on Helium, "low" on Neon)
+            # when a caller requests disable_thinking.
+            lowest = "minimal" if self._gemini_supports_minimal else "low"
+            return {"reasoning_effort": lowest if disable_thinking else self._gemini_effort()}
         if self.config.provider != "deepseek":
             return None
         if disable_thinking:

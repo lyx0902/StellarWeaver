@@ -57,7 +57,7 @@ def test_cli_switch_isolates_endpoint_model_and_key() -> None:
     gemini = AppConfig(
         model=ModelConfig(
             provider="gemini",
-            model="gemini-4-hydrogen",
+            model="gemini-helium",
             base_url="https://custom.example",
             api_key_env="PROXY_KEY",
         )

@@ -413,6 +413,12 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 - **指令、搜索与诊断**。完成检查识别紧邻中文动词的文件名、否定与免验语义，按测试、构建等类别分别追踪禁令的生效区间。三种搜索工具使用一致的外发检查，疑似项目路径逐次审批。LSP 诊断预算包含路径解析、服务发现和初始化选项，超时后有界等待清理。
 - **验证记录**。全量单测 682 通过、5 跳过。补充中文顿号及中英文紧连指令用例后，定向复测 79 通过。一次性 PostgreSQL 17 测试库的 5 个 Web 集成测试文件共 46 通过，Edge 下模型选择与搜索审批、实时计划与 Diff、实验看板共 6 通过。前端构建、Ruff 和 mypy 通过。新增回归见 [运行边界](../tests/unit/test_stability_boundaries.py) 和 [模型与诊断边界](../tests/unit/test_provider_boundaries.py)。
 
+## Web 模型目录更新：接入 Gemini Helium 与移除 Gemini 4 Hydrogen（2026-12-19）
+
+- **模型接入与五档思考边界**：[config.py](../src/stellarweaver/config.py) 的 `ModelConfig.reasoning_effort` 扩展 `"minimal"`（默认值保持 `"high"`，不新增配置字段，评测 `config_sha256` 零变化）；[web/models.py](../src/stellarweaver/web/models.py) 在在线目录中新增 **Gemini Helium**（`gemini-helium`，5 档思考 `minimal`/`low`/`medium`/`high`/`extra high`，默认 `high`，沿用 200k 默认窗口与 `GEMINI_API_KEY`）并移除 `gemini-4-hydrogen`；当 `SW_WEB_GEMINI_REASONING_EFFORT=minimal` 时，`gemini-helium` 生效 `minimal`，不支持该档位的 `gemini-4-neon` 自动回退至 `low`。
+- **协议与搜索适配**：[openai_compatible.py](../src/stellarweaver/providers/openai_compatible.py) 为 `gemini-helium` 开放 `minimal` 透传（非 Helium 模型直接构造 `minimal` 时安全降级为 `low`）、`disable_thinking=True` 降档至 `minimal`，并将 `google_search` 支持白名单更新为 `{"gemini-4-neon", "gemini-helium"}`（原生 `generateContent` 仍使用 `thinkingLevel="low"`）。
+- **验证记录**：全量离线单测 **683 通过、5 跳过**（含 [test_gemini_web_models.py](../tests/unit/test_gemini_web_models.py)、[test_web_search_gemini_and_tavily.py](../tests/unit/test_web_search_gemini_and_tavily.py)、[test_provider_boundaries.py](../tests/unit/test_provider_boundaries.py) 与 [test_eval_isolation_parity.py](../tests/unit/test_eval_isolation_parity.py)）；一次性 PostgreSQL 17 集成测试 [test_web_model_selection.py](../tests/integration/test_web_model_selection.py) **2 通过**（覆盖 `gemini-helium` + `minimal` 提交与追问继承、移除后 `gemini-4-hydrogen` 经 API 返回 422、历史入队旧任务经 Worker 以 `WORKER_CONFIGURATION_MISMATCH` 安全收尾）；Edge Playwright [model-selector.spec.ts](../frontend/tests/model-selector.spec.ts) **2 通过**（含 `minimal` 跨模型切回重置及旧 `gemini-4-hydrogen` 会话前端自动回退）；`ruff`、`mypy`（121 文件）与前端构建均通过。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。

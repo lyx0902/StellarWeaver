@@ -117,11 +117,11 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
     engine, tenant, api, workspace, root, state = multi_model_site
     monkeypatch.delenv("SW_WEB_CONTEXT_WINDOW_TOKENS", raising=False)
 
-    # 1) /workspaces exposes DeepSeek Flash, Gemini 4 Neon, Gemini 4 Hydrogen with thinking tiers.
+    # 1) /workspaces exposes DeepSeek Flash, Gemini 4 Neon, Gemini Helium with thinking tiers.
     ws_data = api.get("/api/v1/workspaces").json()
     assert ws_data["default_model"] == "deepseek-flash"
     by_id = {m["id"]: m for m in ws_data["models"]}
-    assert set(by_id) == {"deepseek-flash", "gemini-4-neon", "gemini-4-hydrogen"}
+    assert set(by_id) == {"deepseek-flash", "gemini-4-neon", "gemini-helium"}
     assert all(m["available"] is True for m in ws_data["models"])
     assert [o["id"] for o in by_id["gemini-4-neon"]["thinking_options"]] == [
         "low",
@@ -129,8 +129,28 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
         "high",
         "xhigh",
     ]
+    assert [o["id"] for o in by_id["gemini-helium"]["thinking_options"]] == [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+    ]
 
-    # 2) Reject invalid thinking level for Gemini 4 Neon & DeepSeek Flash.
+    # 2) Reject removed model & invalid thinking levels.
+    bad_retired = api.post(
+        "/api/v1/runs",
+        json={
+            "workspace_id": workspace,
+            "prompt": "test",
+            "mode": "read-only",
+            "provider": "gemini",
+            "model": "gemini-4-hydrogen",
+            "reasoning_effort": "high",
+            "request_id": str(uuid4()),
+        },
+    )
+    assert bad_retired.status_code == 422
     bad1 = api.post(
         "/api/v1/runs",
         json={
@@ -139,7 +159,7 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
             "mode": "read-only",
             "provider": "gemini",
             "model": "gemini-4-neon",
-            "reasoning_effort": "off",
+            "reasoning_effort": "minimal",
             "request_id": str(uuid4()),
         },
     )
@@ -152,7 +172,7 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
             "mode": "read-only",
             "provider": "deepseek",
             "model": "deepseek-flash",
-            "reasoning_effort": "xhigh",
+            "reasoning_effort": "minimal",
             "request_id": str(uuid4()),
         },
     )
@@ -169,7 +189,7 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
 
     monkeypatch.setattr(execution, "OpenAICompatibleChatProvider", _fake_provider_ctor)
 
-    # Submit Turn 1 with Gemini 4 Neon (xhigh)
+    # Submit Turn 1 with Gemini Helium (minimal)
     req_id = str(uuid4())
     r1 = api.post(
         "/api/v1/runs",
@@ -178,8 +198,8 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
             "prompt": "analyze app.py",
             "mode": "read-only",
             "provider": "gemini",
-            "model": "gemini-4-neon",
-            "reasoning_effort": "xhigh",
+            "model": "gemini-helium",
+            "reasoning_effort": "minimal",
             "request_id": req_id,
         },
     )
@@ -196,17 +216,17 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
             "prompt": "analyze app.py",
             "mode": "read-only",
             "provider": "gemini",
-            "model": "gemini-4-hydrogen",
-            "reasoning_effort": "xhigh",
+            "model": "gemini-4-neon",
+            "reasoning_effort": "high",
             "request_id": req_id,
         },
     )
     assert conflict.status_code == 409
 
-    # Enqueue a follow-up BEFORE worker executes Turn 1 -> must inherit gemini-4-neon + xhigh!
+    # Enqueue a follow-up BEFORE worker executes Turn 1 -> must inherit gemini-helium + minimal!
     fu = api.post(
         f"/api/v1/runs/{run1_id}/inputs",
-        json={"kind": "follow_up", "content": "follow up on gemini", "client_message_id": str(uuid4())},
+        json={"kind": "follow_up", "content": "follow up on helium", "client_message_id": str(uuid4())},
     )
     assert fu.status_code == 202, fu.text
 
@@ -237,20 +257,20 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
     snap1 = api.get(f"/api/v1/runs/{run1_id}").json()
     assert snap1["status"] == "completed"
     assert snap1["provider"] == "gemini"
-    assert snap1["model"] == "gemini-4-neon"
-    assert snap1["reasoning_effort"] == "xhigh"
+    assert snap1["model"] == "gemini-helium"
+    assert snap1["reasoning_effort"] == "minimal"
     assert observed[0][0].provider == "gemini"
-    assert observed[0][0].model == "gemini-4-neon"
+    assert observed[0][0].model == "gemini-helium"
     assert observed[0][0].base_url == GEMINI_OPENAI_BASE_URL
-    assert observed[0][0].reasoning_effort == "xhigh"
+    assert observed[0][0].reasoning_effort == "minimal"
     assert observed[0][0].context_window_tokens == 200_000
     assert observed[0][1] == "gm-secret-key"
 
-    # Follow-up child job should have inherited gemini / gemini-4-neon / xhigh
+    # Follow-up child job should have inherited gemini / gemini-helium / minimal
     job_fu = _run_next_job()
     assert job_fu["provider"] == "gemini"
-    assert job_fu["model"] == "gemini-4-neon"
-    assert job_fu["reasoning_effort"] == "xhigh"
+    assert job_fu["model"] == "gemini-helium"
+    assert job_fu["reasoning_effort"] == "minimal"
 
     # Now switch SAME thread to DeepSeek Flash with thinking='off' (disabled)!
     r3 = api.post(
@@ -293,3 +313,33 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
     assert settings_ev["payload"]["model"]["model"] == "deepseek-flash"
     assert settings_ev["payload"]["model"]["thinking"] == "disabled"
     assert settings_ev["payload"]["model"]["reasoning_effort"] is None
+
+    # Pre-existing queued job referencing removed model fails cleanly with WORKER_CONFIGURATION_MISMATCH
+    retired_ids, created = db.submit(
+        engine,
+        tenant,
+        workspace,
+        str(uuid4()),
+        "legacy hydrogen job",
+        "gemini",
+        "read-only",
+        enqueue=True,
+        isolated=True,
+        model="gemini-4-hydrogen",
+        reasoning_effort="high",
+    )
+    assert created is True
+    _run_next_job()
+    retired_snap = api.get(f"/api/v1/runs/{retired_ids['run_id']}").json()
+    assert retired_snap["status"] == "failed"
+    assert retired_snap["model"] == "gemini-4-hydrogen"
+    with db.scoped(engine, tenant) as conn:
+        retired_events = [
+            row["event"]
+            for row in conn.execute(
+                text("SELECT event FROM sw.events WHERE run_id=:run ORDER BY seq"),
+                {"run": retired_ids["run_id"]},
+            ).mappings()
+        ]
+    failed_ev = next(e for e in retired_events if e["type"] == "run.failed")
+    assert failed_ev["payload"]["error_code"] == "WORKER_CONFIGURATION_MISMATCH"

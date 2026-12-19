@@ -25,7 +25,7 @@ class ThinkingOption:
     id: str
     label: str
     thinking: Literal["enabled", "disabled"]
-    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"]
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,14 @@ GEMINI_4_THINKING_OPTIONS: tuple[ThinkingOption, ...] = (
     ThinkingOption("xhigh", "extra high", "enabled", "xhigh"),
 )
 
+GEMINI_HELIUM_THINKING_OPTIONS: tuple[ThinkingOption, ...] = (
+    ThinkingOption("minimal", "minimal", "enabled", "minimal"),
+    ThinkingOption("low", "low", "enabled", "low"),
+    ThinkingOption("medium", "medium", "enabled", "medium"),
+    ThinkingOption("high", "high", "enabled", "high"),
+    ThinkingOption("xhigh", "extra high", "enabled", "xhigh"),
+)
+
 ONLINE_MODEL_SPECS: tuple[WebModelSpec, ...] = (
     WebModelSpec(
         id="deepseek-flash",
@@ -76,13 +84,13 @@ ONLINE_MODEL_SPECS: tuple[WebModelSpec, ...] = (
         default_thinking="high",
     ),
     WebModelSpec(
-        id="gemini-4-hydrogen",
+        id="gemini-helium",
         provider="gemini",
-        model="gemini-4-hydrogen",
-        label="Gemini 4 Hydrogen",
+        model="gemini-helium",
+        label="Gemini Helium",
         base_url=GEMINI_OPENAI_BASE_URL,
         api_key_env="GEMINI_API_KEY",
-        thinking_options=GEMINI_4_THINKING_OPTIONS,
+        thinking_options=GEMINI_HELIUM_THINKING_OPTIONS,
         default_thinking="high",
     ),
 )
@@ -122,11 +130,22 @@ def default_thinking_for_spec(spec: WebModelSpec) -> str | None:
         return effort_env or spec.default_thinking
     if spec.provider == "gemini":
         effort_env = (os.environ.get("SW_WEB_GEMINI_REASONING_EFFORT") or "").strip() or None
-        if effort_env is not None and effort_env not in {"low", "medium", "high", "xhigh"}:
+        if effort_env is not None and effort_env not in {
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        }:
             raise ValueError(
-                "SW_WEB_GEMINI_REASONING_EFFORT must be low, medium, high or xhigh"
+                "SW_WEB_GEMINI_REASONING_EFFORT must be minimal, low, medium, high or xhigh"
             )
-        return effort_env or spec.default_thinking
+        if effort_env is not None:
+            valid_ids = {opt.id for opt in spec.thinking_options}
+            if effort_env in valid_ids:
+                return effort_env
+            return "low" if "low" in valid_ids else spec.default_thinking
+        return spec.default_thinking
     return spec.default_thinking
 
 

@@ -1,4 +1,4 @@
-"""Offline tests for Gemini 4 Neon/Hydrogen OpenAI-compatible protocol and Web model catalog."""
+"""Offline tests for Gemini 4 Neon / Gemini Helium OpenAI-compatible protocol and Web model catalog."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ def test_gemini_catalog_and_thinking_options_keep_200k_window(
     models, default_model = catalog_payload("deepseek", available_providers=avail)
     assert default_model == "deepseek-flash"
     by_id = {m["id"]: m for m in models}
-    assert set(by_id) == {"deepseek-flash", "gemini-4-neon", "gemini-4-hydrogen"}
+    assert set(by_id) == {"deepseek-flash", "gemini-4-neon", "gemini-helium"}
     assert [o["id"] for o in by_id["deepseek-flash"]["thinking_options"]] == [
         "off",
         "low",
@@ -127,15 +127,23 @@ def test_gemini_catalog_and_thinking_options_keep_200k_window(
         "high",
         "extra high",
     ]
-    assert [o["id"] for o in by_id["gemini-4-hydrogen"]["thinking_options"]] == [
+    assert [o["id"] for o in by_id["gemini-helium"]["thinking_options"]] == [
+        "minimal",
         "low",
         "medium",
         "high",
         "xhigh",
     ]
+    assert [o["label"] for o in by_id["gemini-helium"]["thinking_options"]] == [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "extra high",
+    ]
     assert all(m["available"] is True for m in models)
 
-    # Context window stays 200k by default for Gemini 4 Neon & Hydrogen
+    # Context window stays 200k by default for Gemini 4 Neon & Gemini Helium
     neon_cfg = build_web_model_config("gemini", model="gemini-4-neon", reasoning_effort="xhigh")
     assert neon_cfg.provider == "gemini"
     assert neon_cfg.model == "gemini-4-neon"
@@ -145,22 +153,52 @@ def test_gemini_catalog_and_thinking_options_keep_200k_window(
     assert neon_cfg.context_window_tokens == DEFAULT_CONTEXT_WINDOW_TOKENS
     assert neon_cfg.max_output_tokens == 16384
 
+    helium_cfg = build_web_model_config("gemini", model="gemini-helium", reasoning_effort="minimal")
+    assert helium_cfg.provider == "gemini"
+    assert helium_cfg.model == "gemini-helium"
+    assert helium_cfg.base_url == GEMINI_OPENAI_BASE_URL
+    assert helium_cfg.api_key_env == "GEMINI_API_KEY"
+    assert helium_cfg.thinking == "enabled"
+    assert helium_cfg.reasoning_effort == "minimal"
+    assert helium_cfg.context_window_tokens == DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert helium_cfg.max_output_tokens == 16384
+
+    # Env override to 'minimal' applies to Helium and degrades safely to 'low' on Neon
+    monkeypatch.setenv("SW_WEB_GEMINI_REASONING_EFFORT", "minimal")
+    env_models, _ = catalog_payload("deepseek", available_providers=avail)
+    env_by_id = {m["id"]: m for m in env_models}
+    assert env_by_id["gemini-helium"]["default_thinking"] == "minimal"
+    assert env_by_id["gemini-4-neon"]["default_thinking"] == "low"
+    assert build_web_model_config("gemini", model="gemini-4-neon").reasoning_effort == "low"
+    assert build_web_model_config("gemini", model="gemini-helium").reasoning_effort == "minimal"
+    monkeypatch.delenv("SW_WEB_GEMINI_REASONING_EFFORT", raising=False)
+
     ds_off = build_web_model_config("deepseek", model="deepseek-flash", reasoning_effort="off")
     assert ds_off.thinking == "disabled"
 
-    # Strict validation rejects mismatched provider/model, invalid thinking levels, and missing keys
+    # Strict validation rejects removed models, mismatched provider/model, invalid tiers, and missing keys
+    with pytest.raises(ValueError, match="Unsupported model"):
+        resolve_selection("deepseek", model="gemini-4-hydrogen")
     with pytest.raises(ValueError, match="not supported"):
         resolve_selection("deepseek", model="deepseek-flash", reasoning_effort="xhigh")
     with pytest.raises(ValueError, match="not supported"):
+        resolve_selection("deepseek", model="deepseek-flash", reasoning_effort="minimal")
+    with pytest.raises(ValueError, match="not supported"):
         resolve_selection("deepseek", model="gemini-4-neon", reasoning_effort="off")
     with pytest.raises(ValueError, match="not supported"):
-        resolve_selection("deepseek", model="gemini-4-hydrogen", reasoning_effort="max")
+        resolve_selection("deepseek", model="gemini-4-neon", reasoning_effort="minimal")
+    with pytest.raises(ValueError, match="not supported"):
+        resolve_selection("deepseek", model="gemini-helium", reasoning_effort="off")
+    with pytest.raises(ValueError, match="not supported"):
+        resolve_selection("deepseek", model="gemini-helium", reasoning_effort="max")
     with pytest.raises(ValueError, match="does not belong"):
         resolve_selection("deepseek", provider="deepseek", model="gemini-4-neon")
+    with pytest.raises(ValueError, match="does not belong"):
+        resolve_selection("deepseek", provider="deepseek", model="gemini-helium")
     with pytest.raises(ValueError, match="not configured"):
         resolve_selection(
             "deepseek",
-            model="gemini-4-neon",
+            model="gemini-helium",
             available_providers=frozenset({"deepseek"}),
         )
 
@@ -248,7 +286,7 @@ async def test_gemini_multi_turn_agent_loop_echoes_thought_signature_and_exclude
         [
             SimpleNamespace(
                 usage=None,
-                model="gemini-4-hydrogen",
+                model="gemini-helium",
                 system_fingerprint=None,
                 choices=[
                     SimpleNamespace(
@@ -279,7 +317,7 @@ async def test_gemini_multi_turn_agent_loop_echoes_thought_signature_and_exclude
         [
             SimpleNamespace(
                 usage=None,
-                model="gemini-4-hydrogen",
+                model="gemini-helium",
                 system_fingerprint=None,
                 choices=[
                     SimpleNamespace(
@@ -297,16 +335,16 @@ async def test_gemini_multi_turn_agent_loop_echoes_thought_signature_and_exclude
         ]
     )
     fake_client = _FakeOpenAIClient([stream_turn1, stream_turn2])
-    cfg = _gemini_config(model="gemini-4-hydrogen", effort="xhigh")
+    cfg = _gemini_config(model="gemini-helium", effort="minimal")
     provider = OpenAICompatibleChatProvider(cfg, "fake-gemini-key", client=fake_client)  # type: ignore[arg-type]
 
     assert provider.capabilities().web_search is True
     assert provider.capabilities().web_search_tool_name == "google_search"
     assert provider.capabilities().requires_reasoning_history is False
     assert provider.capabilities().request_settings == {
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-helium",
         "thinking": "enabled",
-        "reasoning_effort": "xhigh",
+        "reasoning_effort": "minimal",
     }
 
     with SessionStore(repo, data_dir=tmp_path / "state") as store:
@@ -318,10 +356,10 @@ async def test_gemini_multi_turn_agent_loop_echoes_thought_signature_and_exclude
         assert "x = 1" in outcome.final_text
         assert len(fake_client.completions.calls) == 2
 
-        # Turn 1 sends reasoning_effort='xhigh'
+        # Turn 1 sends reasoning_effort='minimal'
         req1 = fake_client.completions.calls[0]
-        assert req1["model"] == "gemini-4-hydrogen"
-        assert req1["extra_body"] == {"reasoning_effort": "xhigh"}
+        assert req1["model"] == "gemini-helium"
+        assert req1["extra_body"] == {"reasoning_effort": "minimal"}
 
         # Turn 2 echoes extra_content.google.thought_signature verbatim on the assistant tool_call
         req2 = fake_client.completions.calls[1]
@@ -340,13 +378,34 @@ async def test_gemini_multi_turn_agent_loop_echoes_thought_signature_and_exclude
         assert sig.encode() not in store.path.read_bytes()
 
 
-def test_gemini_disable_thinking_maps_to_low_and_deepseek_excludes_extra_content() -> None:
+def test_gemini_disable_thinking_and_minimal_boundaries_and_deepseek_excludes_extra_content() -> None:
     fake_client = _FakeOpenAIClient([])
-    g_provider = OpenAICompatibleChatProvider(
+    neon_provider = OpenAICompatibleChatProvider(
         _gemini_config("gemini-4-neon", "xhigh"), "k", client=fake_client  # type: ignore[arg-type]
     )
-    assert g_provider._vendor_parameters(disable_thinking=False) == {"reasoning_effort": "xhigh"}
-    assert g_provider._vendor_parameters(disable_thinking=True) == {"reasoning_effort": "low"}
+    assert neon_provider._vendor_parameters(disable_thinking=False) == {"reasoning_effort": "xhigh"}
+    assert neon_provider._vendor_parameters(disable_thinking=True) == {"reasoning_effort": "low"}
+
+    # Neon degrades 'minimal' to 'low' if constructed directly via ModelConfig
+    neon_min = OpenAICompatibleChatProvider(
+        _gemini_config("gemini-4-neon", "minimal"), "k", client=fake_client  # type: ignore[arg-type]
+    )
+    assert neon_min._vendor_parameters(disable_thinking=False) == {"reasoning_effort": "low"}
+    assert neon_min.capabilities().request_settings["reasoning_effort"] == "low"
+
+    # Helium supports 'minimal' directly and maps disable_thinking=True to 'minimal'
+    helium_provider = OpenAICompatibleChatProvider(
+        _gemini_config("gemini-helium", "xhigh"), "k", client=fake_client  # type: ignore[arg-type]
+    )
+    assert helium_provider._vendor_parameters(disable_thinking=False) == {"reasoning_effort": "xhigh"}
+    assert helium_provider._vendor_parameters(disable_thinking=True) == {"reasoning_effort": "minimal"}
+    assert helium_provider.capabilities().web_search is True
+
+    # Removed Hydrogen model is excluded from Gemini Google Search allowlist
+    retired_provider = OpenAICompatibleChatProvider(
+        _gemini_config("gemini-4-hydrogen", "high"), "k", client=fake_client  # type: ignore[arg-type]
+    )
+    assert retired_provider.capabilities().web_search is False
 
     # DeepSeek serialization never emits extra_content
     msg = Message(
