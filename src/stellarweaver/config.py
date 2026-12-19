@@ -174,12 +174,14 @@ class HarnessConfig(StrictConfig):
     include_linter: bool = True
     soft_test_failure_reminder: bool = False
     requirement_completion_gate: bool = False
+    terminal_verification_gate: bool = False
     completion_evidence_reminder: bool = False
     completion_evidence_reminder_version: CompletionEvidenceReminderVersion = "v1"
     fresh_context_critic: bool = False
     fresh_context_critic_mode: FreshContextCriticMode = "shadow"
     fresh_context_critic_budget_mode: FreshContextCriticBudgetMode = "limited"
     fresh_context_critic_handoff_policy: FreshContextCriticHandoffPolicy = "blocking_only"
+    fresh_context_critic_anti_anchoring: bool = False
     fresh_context_critic_max_rounds: int = Field(default=1, ge=1, le=2)
     fresh_context_critic_max_model_calls: int = Field(default=12, ge=2, le=40)
     fresh_context_critic_max_tool_calls: int = Field(default=18, ge=1, le=60)
@@ -187,6 +189,8 @@ class HarnessConfig(StrictConfig):
     fresh_context_critic_max_input_tokens_total: int = Field(default=2_000_000, ge=10_000)
     fresh_context_critic_max_output_tokens_total: int = Field(default=120_000, ge=4096)
     fresh_context_critic_stall_rounds: int = Field(default=3, ge=2, le=6)
+    wall_clock_convergence_reminder: bool = False
+    wall_clock_convergence_ratio: float = Field(default=0.80, gt=0.0, lt=1.0)
     max_length_continuations: int = Field(default=0, ge=0, le=10)
     repeated_failure_soft_threshold: int = Field(default=3, ge=1, le=20)
     repeated_failure_hard_threshold: int = Field(default=3, ge=1, le=20)

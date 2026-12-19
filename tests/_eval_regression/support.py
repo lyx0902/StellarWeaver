@@ -161,6 +161,7 @@ CONDITIONAL_HARNESS_PARAM_GROUPS: dict[str, tuple[str, ...]] = {
         "post_edit_lsp_timeout_seconds",
         "post_edit_lsp_max_diagnostics",
     ),
+    "wall_clock_convergence_reminder": ("wall_clock_convergence_ratio",),
 }
 KNOWN_NON_BOOL_HARNESS_PARAMS: frozenset[str] = ALWAYS_FROZEN_HARNESS_PARAMS | frozenset(
     param for group in CONDITIONAL_HARNESS_PARAM_GROUPS.values() for param in group

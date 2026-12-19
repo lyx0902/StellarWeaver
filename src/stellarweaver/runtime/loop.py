@@ -59,6 +59,7 @@ from stellarweaver.runtime.budget import Preflight, empty_preflight, finish_clea
 from stellarweaver.runtime.repair import RepairController
 from stellarweaver.runtime.requirement_gate import (
     evaluate_completion_gate,
+    evaluate_terminal_verification_gate,
     extract_public_requirements,
 )
 from stellarweaver.runtime.task_evidence import TaskEvidence
@@ -426,7 +427,9 @@ class Agent:
         self._stream_output_bytes = 0
         self._soft_reminder_sent = False
         self._requirement_gate_reminded = False
+        self._terminal_verification_gate_reminded = False
         self._completion_evidence_reminded = False
+        self._wall_clock_reminded = False
         self._critic_rounds = 0
         self._critic_handoff_injected = False
         self._critic_prior_findings: list[JSONDict] = []
@@ -1571,6 +1574,8 @@ class Agent:
             self._critic_handoff_injected
             or self._completion_evidence_reminded
             or self._requirement_gate_reminded
+            or self._terminal_verification_gate_reminded
+            or self._wall_clock_reminded
         ):
             goal = next((item.content for item in history if item.role == "user"), "")
         else:
@@ -1704,6 +1709,8 @@ class Agent:
                     self._completion_evidence_reminded
                     or self._critic_handoff_injected
                     or self._requirement_gate_reminded
+                    or self._terminal_verification_gate_reminded
+                    or self._wall_clock_reminded
                     or preview_message is not None
                 ),
             )
@@ -2280,6 +2287,96 @@ class Agent:
         )
         return True
 
+    async def _maybe_run_terminal_verification_gate(
+        self, schemas: tuple[JSONDict, ...], final_text: str
+    ) -> bool:
+        if (
+            not self.harness_config.terminal_verification_gate
+            or self.harness_config.profile != "terminal-minimal"
+            or self._terminal_verification_gate_reminded
+            or self._pending_calls
+            or self._time_exhausted()
+            or self._tools_exhausted()
+        ):
+            return False
+        report = evaluate_terminal_verification_gate(self.results, final_text=final_text)
+        await self._emit("terminal_verification_gate.evaluated", report.telemetry())
+        if report.passed:
+            return False
+
+        model_limit = self.limits.max_model_calls
+        if self.enforce_run_budget and (
+            (model_limit is not None and self._model_calls >= model_limit)
+            or self._input_tokens >= self.limits.max_input_tokens_total
+            or self._output_limit() <= 0
+        ):
+            return False
+
+        message = Message("user", report.reminder_message())
+        try:
+            request, projection = await self._prepare_context(schemas, preview_message=message)
+            self._checked_request(request, projection.estimated_tokens)
+        except (BudgetExceeded, ContextBudgetExceeded):
+            return False
+
+        self._terminal_verification_gate_reminded = True
+        self.store.append_message(message)
+        self.messages.append(message)
+        await self._emit(
+            "terminal_verification_gate.reminded",
+            {
+                **report.telemetry(),
+                "monotonic_ns": time.monotonic_ns(),
+            },
+        )
+        return True
+
+    async def _maybe_remind_wall_clock_budget(self, schemas: tuple[JSONDict, ...]) -> None:
+        """Append at most one tail `user` convergence notice when elapsed wall time crosses ratio."""
+        if (
+            not self.harness_config.wall_clock_convergence_reminder
+            or self._wall_clock_reminded
+            or not self.enforce_run_budget
+            or self._pending_calls
+            or self.limits.max_wall_seconds <= 0
+            or self._model_calls == 0
+            or self._time_exhausted()
+            or not self.messages
+            or self.messages[-1].role == "user"
+        ):
+            return
+        elapsed = time.monotonic() - self._start
+        ratio = self.harness_config.wall_clock_convergence_ratio
+        if elapsed < self.limits.max_wall_seconds * ratio:
+            return
+        remaining = max(0.0, self.limits.max_wall_seconds - elapsed)
+        pct = int(round(ratio * 100))
+        notice = Message(
+            "user",
+            f"[Time Budget Notice] You have used over {pct}% of the run wall-clock budget "
+            f"(~{int(remaining)}s remaining out of {self.limits.max_wall_seconds}s). "
+            "Stop open-ended exploration, finish implementing and verifying the required "
+            "deliverables on disk, and prepare a concise final response before timeout.",
+        )
+        try:
+            request, projection = await self._prepare_context(schemas, preview_message=notice)
+            self._checked_request(request, projection.estimated_tokens)
+        except (BudgetExceeded, ContextBudgetExceeded):
+            self._wall_clock_reminded = True
+            return
+        self._wall_clock_reminded = True
+        self.store.append_message(notice)
+        self.messages.append(notice)
+        await self._emit(
+            "convergence.wall_clock_reminder",
+            {
+                "elapsed_seconds": round(elapsed, 3),
+                "remaining_seconds": round(remaining, 3),
+                "max_wall_seconds": self.limits.max_wall_seconds,
+                "threshold_ratio": ratio,
+            },
+        )
+
     async def _maybe_remind_completion_evidence(self, schemas: tuple[JSONDict, ...]) -> bool:
         reminder_version, reminder_text = resolve_completion_evidence_reminder(self.harness_config)
         if (
@@ -2381,6 +2478,7 @@ class Agent:
             if self.steering is not None:
                 self._drain_steering()
             schemas = tuple(self.registry.schemas())
+            await self._maybe_remind_wall_clock_budget(schemas)
             request, projection = await self._prepare_context(schemas)
             if self.steering is not None and self._drain_steering():
                 continue
@@ -2541,6 +2639,8 @@ class Agent:
                 if self.steering is not None and self._drain_steering():
                     continue
                 if await self._maybe_run_requirement_completion_gate(schemas, reply.text):
+                    continue
+                if await self._maybe_run_terminal_verification_gate(schemas, reply.text):
                     continue
                 if await self._maybe_run_completion_critic(schemas):
                     continue

@@ -105,6 +105,7 @@ class PolicyEngine:
         allow_benchmark_staging: bool = False,
         allow_terminal_container: bool = False,
         allow_submit_critique: bool = False,
+        allow_terminal_plan: bool = False,
     ) -> None:
         if preset not in {"ask", "read-only", "workspace-edit", "auto", "benchmark"}:
             raise ValueError("Unknown policy preset")
@@ -122,6 +123,8 @@ class PolicyEngine:
             tools.add("bash")
             if allow_submit_critique:
                 tools.add("submit_critique")
+            if allow_terminal_plan:
+                tools.add("update_plan")
         self.benchmark_tools = frozenset(tools)
         self._grants: tuple[FrozenGrant, ...] = ()
         self._session: set[str] = set()
@@ -258,6 +261,7 @@ class PolicyEngine:
                 **({"benchmark_staging": True} if "stage_patch" in self.benchmark_tools else {}),
                 **({"terminal_container": True} if self.allow_terminal_container else {}),
                 **({"submit_critique": True} if "submit_critique" in self.benchmark_tools else {}),
+                **({"terminal_plan": True} if "update_plan" in self.benchmark_tools else {}),
             }
         )
 

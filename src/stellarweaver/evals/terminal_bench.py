@@ -61,6 +61,7 @@ from stellarweaver.runtime.loop import (
 from stellarweaver.session.journal import RunJournal
 from stellarweaver.session.store import SessionStore
 from stellarweaver.session.store import _readonly as _open_readonly_session_db
+from stellarweaver.tools.plan import register_plan_tool
 from stellarweaver.tools.registry import ToolRegistry
 from stellarweaver.tools.terminal import TerminalExecutor, register_terminal_tools
 
@@ -126,6 +127,12 @@ Use the `bash` tool to inspect the environment, edit files, install packages, st
 background services, and verify your work thoroughly before finishing.
 For long compilations, builds, or test suites, pass an appropriate `timeout_seconds` (up to 1800).
 Verify every requirement with real container commands and report concise, factual results."""
+
+TERMINAL_MINIMAL_PLAN_GUIDANCE = (
+    "\nFor multi-step tasks, use `update_plan` to maintain a concise checklist of requirements "
+    "and milestones (1-12 steps, at most one `in_progress`), updating it as steps complete so no "
+    "requirement is missed."
+)
 
 
 @dataclass
@@ -193,6 +200,7 @@ def build_terminal_agent(
         "benchmark",
         workspace=store.workspace,
         allow_terminal_container=True,
+        allow_terminal_plan=harness.task_plan_tool,
     )
     registry = ToolRegistry(
         store.workspace,
@@ -204,6 +212,17 @@ def build_terminal_agent(
         harness=harness,
     )
     register_terminal_tools(registry, executor)
+    if harness.task_plan_tool:
+        register_plan_tool(registry)
+    resolved_system_prompt = (
+        system_prompt
+        if system_prompt is not None
+        else (
+            TERMINAL_MINIMAL_SYSTEM_PROMPT + TERMINAL_MINIMAL_PLAN_GUIDANCE
+            if harness.task_plan_tool
+            else TERMINAL_MINIMAL_SYSTEM_PROMPT
+        )
+    )
     return Agent(
         model,
         registry,
@@ -219,9 +238,7 @@ def build_terminal_agent(
         max_retry_delay_seconds=config.retry.max_delay_seconds,
         max_output_tokens=config.model.max_output_tokens,
         completion_critic=completion_critic,
-        system_prompt=(
-            system_prompt if system_prompt is not None else TERMINAL_MINIMAL_SYSTEM_PROMPT
-        ),
+        system_prompt=resolved_system_prompt,
         project_context=False,
         capture_host_changes=False,
         enable_web_search=False,
@@ -250,6 +267,23 @@ def _parse_int_flag(value: int | str, name: str) -> int:
         except ValueError as exc:
             raise ValueError(f"Invalid integer value for {name}: {value!r}") from exc
     raise ValueError(f"Invalid integer value for {name}: {value!r}")
+
+
+def _parse_float_flag(value: float | int | str, name: str) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError(f"Invalid float value for {name}: {value!r}")
+        return parsed
+    if isinstance(value, str):
+        try:
+            parsed = float(value.strip())
+        except ValueError as exc:
+            raise ValueError(f"Invalid float value for {name}: {value!r}") from exc
+        if not math.isfinite(parsed):
+            raise ValueError(f"Invalid float value for {name}: {value!r}")
+        return parsed
+    raise ValueError(f"Invalid float value for {name}: {value!r}")
 
 
 def _parse_critic_mode(value: str) -> FreshContextCriticMode:
@@ -570,10 +604,15 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         stream: bool | str = True,
         completion_evidence_reminder: bool | str | None = None,
         completion_evidence_reminder_version: str | None = None,
+        task_plan_tool: bool | str | None = None,
+        terminal_verification_gate: bool | str | None = None,
+        wall_clock_convergence_reminder: bool | str | None = None,
+        wall_clock_convergence_ratio: float | int | str | None = None,
         fresh_context_critic: bool | str | None = None,
         fresh_context_critic_mode: str | None = None,
         fresh_context_critic_budget_mode: str | None = None,
         fresh_context_critic_handoff_policy: str | None = None,
+        fresh_context_critic_anti_anchoring: bool | str | None = None,
         fresh_context_critic_max_rounds: int | str | None = None,
         fresh_context_critic_max_model_calls: int | str | None = None,
         fresh_context_critic_max_tool_calls: int | str | None = None,
@@ -621,6 +660,20 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             harness_updates["completion_evidence_reminder_version"] = _parse_reminder_version(
                 completion_evidence_reminder_version
             )
+        if task_plan_tool is not None:
+            harness_updates["task_plan_tool"] = _parse_bool_flag(task_plan_tool)
+        if terminal_verification_gate is not None:
+            harness_updates["terminal_verification_gate"] = _parse_bool_flag(
+                terminal_verification_gate
+            )
+        if wall_clock_convergence_reminder is not None:
+            harness_updates["wall_clock_convergence_reminder"] = _parse_bool_flag(
+                wall_clock_convergence_reminder
+            )
+        if wall_clock_convergence_ratio is not None:
+            harness_updates["wall_clock_convergence_ratio"] = _parse_float_flag(
+                wall_clock_convergence_ratio, "wall_clock_convergence_ratio"
+            )
         if fresh_context_critic is not None:
             harness_updates["fresh_context_critic"] = _parse_bool_flag(fresh_context_critic)
         if fresh_context_critic_mode is not None:
@@ -634,6 +687,10 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         if fresh_context_critic_handoff_policy is not None:
             harness_updates["fresh_context_critic_handoff_policy"] = _parse_critic_handoff_policy(
                 fresh_context_critic_handoff_policy
+            )
+        if fresh_context_critic_anti_anchoring is not None:
+            harness_updates["fresh_context_critic_anti_anchoring"] = _parse_bool_flag(
+                fresh_context_critic_anti_anchoring
             )
         for field_name, raw_val in (
             ("fresh_context_critic_max_rounds", fresh_context_critic_max_rounds),
@@ -770,6 +827,13 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         )
         truncated_thinking = sum(1 for e in run_events if e.type == "model.truncated_thinking")
         soft_guidance_events = sum(1 for e in run_events if e.type == "repair.soft_guidance")
+        plan_updates = sum(1 for e in run_events if e.type == "plan.updated")
+        terminal_verification_gate_reminders = sum(
+            1 for e in run_events if e.type == "terminal_verification_gate.reminded"
+        )
+        wall_clock_convergence_reminders = sum(
+            1 for e in run_events if e.type == "convergence.wall_clock_reminder"
+        )
         repetition_retries = sum(
             1
             for e in failed_requests
@@ -1013,6 +1077,9 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             "length_continuations": length_continuations,
             "truncated_thinking": truncated_thinking,
             "soft_guidance_events": soft_guidance_events,
+            "plan_updates": plan_updates,
+            "terminal_verification_gate_reminders": terminal_verification_gate_reminders,
+            "wall_clock_convergence_reminders": wall_clock_convergence_reminders,
             "repetition_retries": repetition_retries,
             "unexpected_prefix_divergences": unexpected_prefix_divergences,
             "wall_seconds": round(time.monotonic() - started, 3),
@@ -1078,7 +1145,9 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     agent.harness_config
                 )
                 critic_fp = (
-                    fresh_context_critic_fingerprints()
+                    fresh_context_critic_fingerprints(
+                        anti_anchoring=agent.harness_config.fresh_context_critic_anti_anchoring,
+                    )
                     if agent.harness_config.fresh_context_critic
                     else None
                 )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -12,8 +13,12 @@ from stellarweaver.domain import JSONDict, ToolResult
 from stellarweaver.policy.risk import fingerprint
 from stellarweaver.runtime.task_evidence import TaskEvidence
 from stellarweaver.runtime.verification_receipts import (
+    _NON_VERIFY_PROGRAMS,
+    _SHELL_SEP_RE,
     CheckIdentity,
     VerificationCategory,
+    _bin_name,
+    _unwrap_tokens,
     parse_tool_receipt,
 )
 from stellarweaver.tools.workspace import ToolError, Workspace
@@ -1251,4 +1256,273 @@ def evaluate_completion_gate(
         requirements=tuple(statuses),
         gaps=tuple(gaps),
         coverage_incomplete=coverage_incomplete,
+    )
+
+
+_EXPLICIT_NAMED_TEST_CLAIM_RE = re.compile(
+    r"\b(?:pytest|py\.test|unittest|vitest|jest|mocha|cargo\s+test|go\s+test|ctest)"
+    r"\s+(?:all\s+)?(?:pass|passed|succeeded|passing)\b",
+    re.IGNORECASE,
+)
+_CUSTOM_VERIFY_HINT_RE = re.compile(
+    r"(?:\b(?:test|tests|verify|verification|check|validate|validation|assert|spec|smoke)\b|"
+    r"(?:^|[/_\-.])(?:test|verify|check|validate)[A-Za-z0-9_.\-]*\.(?:py|sh|js|ts|mjs|rb|pl)\b)",
+    re.IGNORECASE,
+)
+_NON_EXEC_VERIFY_CMDS = _NON_VERIFY_PROGRAMS | frozenset(
+    {
+        "cp",
+        "mv",
+        "rm",
+        "mkdir",
+        "rmdir",
+        "touch",
+        "chmod",
+        "chown",
+        "ln",
+        "tee",
+        "pip",
+        "pip3",
+        "apt",
+        "apt-get",
+        "dpkg",
+        "curl",
+        "wget",
+        "tar",
+        "unzip",
+        "zip",
+        "gzip",
+        "gunzip",
+        "export",
+        "unset",
+        "which",
+        "command",
+        "type",
+        "file",
+        "du",
+        "df",
+        "ps",
+        "kill",
+        "pkill",
+        "sleep",
+    }
+)
+_CUSTOM_BUILD_BINS = frozenset(
+    {
+        "gcc",
+        "g++",
+        "clang",
+        "clang++",
+        "cc",
+        "c++",
+        "cmake",
+        "ninja",
+        "make",
+        "meson",
+        "rustc",
+        "javac",
+        "gfortran",
+        "f90",
+        "ld",
+        "nasm",
+        "cython",
+        "maturin",
+    }
+)
+
+
+def _split_shell_segments(command: str) -> list[list[str]]:
+    segments: list[list[str]] = []
+    for raw_seg in _SHELL_SEP_RE.split(command.strip()):
+        seg = raw_seg.strip()
+        if not seg:
+            continue
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        unwrapped = _unwrap_tokens(tokens)
+        if unwrapped:
+            segments.append(unwrapped)
+    return segments
+
+
+def _is_custom_container_verify_cmd(command: str) -> bool:
+    """Return True if any shell segment executes a non-read command running custom checks."""
+    for seg in _split_shell_segments(command):
+        prog = _bin_name(seg[0])
+        if prog in _NON_EXEC_VERIFY_CMDS:
+            continue
+        if _CUSTOM_VERIFY_HINT_RE.search(" ".join(seg)):
+            return True
+    return False
+
+
+def _is_custom_container_build_cmd(command: str) -> bool:
+    """Return True if any shell segment executes a compiler/build binary directly."""
+    for seg in _split_shell_segments(command):
+        prog = _bin_name(seg[0])
+        if prog in _CUSTOM_BUILD_BINS:
+            return True
+        if prog in {"python", "python3"} and any("setup.py" in tok for tok in seg[1:]):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class TerminalVerificationGateReport:
+    """Container-safe deterministic verification gate for `terminal-minimal` bash receipts."""
+
+    passed: bool
+    unresolved_checks: tuple[str, ...]
+    passed_categories: tuple[VerificationCategory, ...]
+    gaps: tuple[CompletionGap, ...]
+
+    def telemetry(self) -> JSONDict:
+        return {
+            "passed": self.passed,
+            "unresolved_checks": list(self.unresolved_checks),
+            "passed_categories": list(self.passed_categories),
+            "gap_count": len(self.gaps),
+            "gap_codes": [g.code for g in self.gaps],
+        }
+
+    def reminder_message(self) -> str:
+        lines = [
+            "[Terminal Verification Gate] Before finalizing, deterministic checks on your "
+            "container command receipts flagged the following issue(s):",
+        ]
+        for gap in self.gaps:
+            lines.append(f"- {gap.code}: {gap.summary}")
+        lines.extend(
+            [
+                "",
+                "Action required:",
+                "1. Re-run any unresolved failing or timed-out verification command in the "
+                "container and fix genuine defects until it passes cleanly.",
+                "2. Ensure your final response only claims checks/tests passed when backed by "
+                "passing container command receipts.",
+                "3. If a narrower failing check was genuinely superseded by a broader passing "
+                "verification command on the final deliverable, briefly confirm the exact "
+                "passing command and result before finishing.",
+            ]
+        )
+        return "\n".join(lines)
+
+
+def evaluate_terminal_verification_gate(
+    results: Sequence[ToolResult],
+    *,
+    final_text: str,
+) -> TerminalVerificationGateReport:
+    """Deterministic `bash`-only completion gate with zero host-workspace dependencies.
+
+    Flags strictly two container-safe failure classes before invoking the critic or finishing:
+      1. `UNRESOLVED_CHECK_FAILURE`: a recognized `bash` verification command failed, timed out,
+         or was cancelled and was never resolved by a subsequent clean passing receipt for the
+         same `CheckIdentity` (zero-test or skipped reruns do NOT clear failures).
+      2. `UNSUPPORTED_PASS_CLAIM`: `final_text` claims tests/build/lint/typecheck/checks passed
+         while unresolved failures remain or no matching passing container receipt exists.
+    """
+    unresolved_identities: dict[CheckIdentity, str] = {}
+    passed_categories: set[VerificationCategory] = set()
+    has_any_ok_bash = False
+    last_custom_verify_idx = -1
+    last_unconfirmed_test_idx = -1
+    has_custom_build_pass = False
+
+    for idx, result in enumerate(results):
+        if result.tool_name != "bash":
+            continue
+        data = result.data if isinstance(result.data, dict) else {}
+        cmd = str(data.get("command") or "")
+        exit_code = data.get("exit_code")
+        clean_ok = (
+            result.status == "ok"
+            and not bool(data.get("timed_out", False))
+            and not bool(data.get("cancelled", False))
+            and (exit_code is None or (isinstance(exit_code, int) and exit_code == 0))
+        )
+        if clean_ok:
+            has_any_ok_bash = True
+        receipt = parse_tool_receipt(result, idx)
+        if not receipt.is_verification:
+            if clean_ok and cmd:
+                if _is_custom_container_verify_cmd(cmd):
+                    last_custom_verify_idx = idx
+                if _is_custom_container_build_cmd(cmd):
+                    has_custom_build_pass = True
+            continue
+        if receipt.observed in {"failed", "timed_out", "cancelled"}:
+            unresolved_identities[receipt.identity] = receipt.identity.label()
+        elif receipt.valid_pass:
+            resolved_keys = [
+                prior_id
+                for prior_id in unresolved_identities
+                if receipt.identity.can_resolve(prior_id)
+            ]
+            for prior_id in resolved_keys:
+                unresolved_identities.pop(prior_id, None)
+            passed_categories.update(receipt.categories)
+        elif "test" in receipt.categories and receipt.observed in {"unconfirmed", "skipped"}:
+            last_unconfirmed_test_idx = idx
+
+    has_effective_custom_verify = (
+        last_custom_verify_idx >= 0 and last_custom_verify_idx > last_unconfirmed_test_idx
+    )
+    unresolved_labels = tuple(unresolved_identities.values())
+    gaps: list[CompletionGap] = []
+    if unresolved_labels:
+        sample = ", ".join(unresolved_labels[:3])
+        gaps.append(
+            CompletionGap(
+                code="UNRESOLVED_CHECK_FAILURE",
+                summary=(
+                    f"Failing container verification check(s) remain unresolved: {sample}."
+                ),
+            )
+        )
+
+    claimed = _claimed_categories(final_text or "")
+    explicit_named_test = bool(_EXPLICIT_NAMED_TEST_CLAIM_RE.search(final_text or ""))
+    if explicit_named_test:
+        claimed.add("test")
+
+    unsupported: list[str] = []
+    for cat in sorted(claimed):
+        if unresolved_labels:
+            unsupported.append(cat)
+            continue
+        if cat == "test":
+            if explicit_named_test:
+                if "test" not in passed_categories:
+                    unsupported.append(cat)
+            elif "test" not in passed_categories and not has_effective_custom_verify:
+                unsupported.append(cat)
+        elif cat == "build":
+            if "build" not in passed_categories and not has_custom_build_pass:
+                unsupported.append(cat)
+        elif cat in {"lint", "typecheck"}:
+            if cat not in passed_categories:
+                unsupported.append(cat)
+        elif cat == "generic":
+            if not passed_categories and not has_any_ok_bash:
+                unsupported.append(cat)
+
+    if unsupported:
+        gaps.append(
+            CompletionGap(
+                code="UNSUPPORTED_PASS_CLAIM",
+                summary=(
+                    "The final response claims verification passed without supporting passing "
+                    f"container receipts ({', '.join(unsupported)})."
+                ),
+            )
+        )
+
+    return TerminalVerificationGateReport(
+        passed=not gaps,
+        unresolved_checks=unresolved_labels,
+        passed_categories=tuple(sorted(passed_categories)),
+        gaps=tuple(gaps),
     )

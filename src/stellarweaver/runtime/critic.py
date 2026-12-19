@@ -148,6 +148,33 @@ Follow this exact workflow:
 
 {CRITIC_VERDICT_RULES}"""
 
+CRITIC_ANTI_ANCHORING_RULES = """\
+Anti-anchoring and independent ground-truth rules:
+- Untrusted parent-authored artifacts: Treat any markdown notes, methodology summaries,
+  README additions, analysis reports, scratch files, or verification/test scripts created or
+  modified during the task (such as files under work/scratch directories or untracked/modified
+  scripts and docs) as UNTRUSTED candidate artifacts — NEVER as authoritative specification
+  or proof of correctness.
+- Independent derivation from raw inputs: Do NOT rely on parent-authored test suites, helper
+  scripts, or self-authored explanations to confirm formulas, business rules, schemas, or edge
+  cases. Always derive expected values directly from the verbatim public task statement and
+  immutable/raw input data using small, self-contained probes you write in `$SW_CRITIC_SCRATCH`.
+- Re-check assumptions before passing: If a deliverable's output agrees with a parent-authored
+  script or note, treat that agreement as zero evidence; independently verify boundary cases,
+  unit/sign conventions, sorting/ordering, and exception paths against the verbatim task spec."""
+
+
+def resolve_critic_system_prompt(*, anti_anchoring: bool = False) -> str:
+    if not anti_anchoring:
+        return CRITIC_SYSTEM_PROMPT
+    return f"{CRITIC_SYSTEM_PROMPT}\n\n{CRITIC_ANTI_ANCHORING_RULES}"
+
+
+def resolve_critic_verdict_rules(*, anti_anchoring: bool = False) -> str:
+    if not anti_anchoring:
+        return CRITIC_VERDICT_RULES
+    return f"{CRITIC_VERDICT_RULES}\n{CRITIC_ANTI_ANCHORING_RULES}"
+
 CRITIC_HANDOFF_TEMPLATE = """\
 [Fresh-Context Adversarial Critic Report — Round {round_index}]
 An independent reviewer with no prior session history inspected the current container
@@ -368,11 +395,11 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def fresh_context_critic_fingerprints() -> JSONDict:
+def fresh_context_critic_fingerprints(*, anti_anchoring: bool = False) -> JSONDict:
     """Return prompt & schema hashes for inclusion in Harbor manifest `config_sha256`."""
     return {
         "schema_version": CRITIC_SCHEMA_VERSION,
-        "prompt_sha256": _sha256_text(CRITIC_SYSTEM_PROMPT),
+        "prompt_sha256": _sha256_text(resolve_critic_system_prompt(anti_anchoring=anti_anchoring)),
         "bash_description_sha256": _sha256_text(CRITIC_BASH_DESCRIPTION),
         "handoff_template_sha256": _sha256_text(CRITIC_HANDOFF_TEMPLATE),
         "advisory_handoff_template_sha256": _sha256_text(CRITIC_ADVISORY_HANDOFF_TEMPLATE),
@@ -856,6 +883,7 @@ class FreshContextCriticAgent(Agent):
             reserved_output_tokens=repair_reserve.output_tokens,
         )
         p_harness = parent.harness_config
+        self.anti_anchoring = bool(p_harness.fresh_context_critic_anti_anchoring)
         super().__init__(
             parent.provider,
             registry,
@@ -876,10 +904,14 @@ class FreshContextCriticAgent(Agent):
                 parallel_read_tools=p_harness.parallel_read_tools,
                 stream_repetition_detection=p_harness.stream_repetition_detection,
                 stream_repetition_max_retries=p_harness.stream_repetition_max_retries,
+                task_plan_tool=False,
+                terminal_verification_gate=False,
+                wall_clock_convergence_reminder=False,
                 fresh_context_critic=False,
+                fresh_context_critic_anti_anchoring=False,
                 completion_evidence_reminder=False,
             ),
-            system_prompt=CRITIC_SYSTEM_PROMPT,
+            system_prompt=resolve_critic_system_prompt(anti_anchoring=self.anti_anchoring),
         )
         self._scope.context_rates = self._context_rates
 
@@ -1179,7 +1211,7 @@ class FreshContextCriticAgent(Agent):
             '"minimal_fix_direction":str,"evidence_call_ids":[str]}],"verified_requirements":[str],"unverified_risks":[str]}. '
             "Each blocking finding MUST cite an exact `[call_id=...]` and matching excerpt from that receipt; "
             "if receipts lack a cited design constraint or cannot confirm input applicability, record it in `unverified_risks`.\n\n"
-            f"{CRITIC_VERDICT_RULES}",
+            f"{resolve_critic_verdict_rules(anti_anchoring=self.anti_anchoring)}",
         )
         for count, width in ((24, 3000), (12, 1500), (6, 800), (3, 400)):
             head = max(1, count // 2)
