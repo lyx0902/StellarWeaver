@@ -343,3 +343,91 @@ test('experiment dashboard distinguishes missing, true zero, and partial Critic 
   await panel.getByRole('button', { name: /旧存档历史批次/ }).click()
   await expect(criticBox).toContainText('阻断 0 条（历史覆盖未知）')
 })
+
+test('experiment dashboard renders always_report policy label alongside legacy and missing records', async ({ page }) => {
+  const rows = [
+    { id: 'tb41-fast19-always-report', title: 'tb41-fast19-always-report', kind: 'terminal_bench', planned: 2, timestamp: '2026-12-19T12:00:00+00:00', timestamp_source: 'run' },
+    { id: 'tb-legacy-blocking', title: '旧阻断策略批次', kind: 'terminal_bench', planned: 1, timestamp: '2026-12-10T12:00:00+00:00', timestamp_source: 'run' },
+  ]
+  const reports: Record<string, unknown> = {
+    'tb41-fast19-always-report': {
+      manifest: { lock_sha256: 'a'.repeat(64) },
+      summary: {
+        tasks: 2, observed_receipts: 1, batch_complete: false, planned_denominator_verifiable: true, lock_status: 'valid', resolved_rate: 0.5,
+        passed: 1, failed: 0, timeout: 0, unscored: 1, missing_receipt: 1, unplanned: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: false, critic_handoff_trials: 1, critic_blocking_findings: 1,
+        critic_warning_findings: 1, critic_verified_warning_findings: 1,
+        critic_total_wall_seconds: 85, post_critic_parent_wall_seconds: 40,
+        critic_total_estimated_cost_usd: 0.042, total_reported_estimated_cost_usd: 0.21,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 1, total: 2 },
+          blocking_findings: { observed: 1, total: 2 },
+          warning_findings: { observed: 1, total: 2 },
+          verified_warning_findings: { observed: 1, total: 2 },
+          wall_seconds: { observed: 1, total: 2 },
+          post_parent_wall_seconds: { observed: 1, total: 2 },
+          estimated_cost_usd: { observed: 1, total: 2 },
+        },
+      },
+      trials: [
+        {
+          task_name: 'terminal-bench/fin-saccr-rwa', planned_index: 0, verdict: 'passed', receipt_status: 'present',
+          reward: 1, reward_valid: true, ctrf_passed: 24, ctrf_total: 24, duration_ms: 180000,
+          run_status: 'completed', critic_mode: 'active', critic_budget_mode: 'shared',
+          critic_handoff_policy: 'always_report', critic_run_state: 'completed', critic_verdicts: ['fail', 'pass'],
+          critic_blocking_findings: 1, critic_warning_findings: 1, critic_verified_warning_findings: 1,
+          critic_handoff_triggered: true, critic_wall_seconds: 85, critic_estimated_cost_usd: 0.042,
+          post_critic_parent_wall_seconds: 40,
+        },
+        {
+          task_name: 'terminal-bench/missing-trial', planned_index: 1, verdict: 'unscored', receipt_status: 'missing_receipt',
+          reward_valid: false, critic_verdicts: [],
+        },
+      ],
+    },
+    'tb-legacy-blocking': {
+      manifest: { lock_sha256: 'b'.repeat(64) },
+      summary: {
+        tasks: 1, observed_receipts: 1, batch_complete: true, planned_denominator_verifiable: true, lock_status: 'valid', resolved_rate: 1,
+        passed: 1, failed: 0, timeout: 0, unscored: 0, missing_receipt: 0, unplanned: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: 0, critic_blocking_findings: 0,
+        critic_warning_findings: 0, critic_verified_warning_findings: 0,
+        critic_total_wall_seconds: 30, post_critic_parent_wall_seconds: 0,
+        critic_total_estimated_cost_usd: 0.01, total_reported_estimated_cost_usd: 0.1,
+      },
+      trials: [
+        {
+          task_name: 'terminal-bench/vpp-loss-divergence', planned_index: 0, verdict: 'passed', receipt_status: 'present',
+          reward: 1, reward_valid: true, ctrf_passed: 5, ctrf_total: 5, duration_ms: 90000,
+          run_status: 'completed', critic_mode: 'active', critic_handoff_policy: 'blocking_only',
+          critic_run_state: 'completed', critic_verdicts: ['pass'], critic_handoff_triggered: false,
+        },
+      ],
+    },
+  }
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1/', '')
+    if (path === 'auth/config') return route.fulfill({ json: { bearer: true, oidc: false } })
+    if (!route.request().headers().authorization) return route.fulfill({ status: 401, json: {} })
+    if (path === 'workspaces') return route.fulfill({ json: { provider: 'fake', repair_enabled: false, context_window_tokens: 100000, workspaces: [], experiment_available: true } })
+    if (path === 'threads') return route.fulfill({ json: [] })
+    if (path === 'experiments') return route.fulfill({ json: { reports: rows, unavailable: [] } })
+    const id = path.replace('experiments/', '')
+    const entry = rows.find(r => r.id === id)
+    if (!entry) return route.fulfill({ status: 404, json: {} })
+    return route.fulfill({ json: { ...entry, sha256: 'c'.repeat(64), report: reports[id] } })
+  })
+  await page.goto('/')
+  await page.getByLabel('访问令牌').fill('fixture-token')
+  await page.getByRole('button', { name: '连接', exact: true }).click()
+  await page.getByRole('button', { name: '实验记录', exact: true }).click()
+  const panel = page.getByRole('region', { name: '实验记录', exact: true })
+  const criticBox = panel.getByRole('region', { name: 'Critic 遥测摘要' })
+  await expect(panel.getByLabel('实验列表')).toContainText('Terminal-Bench 4.1 · 全结果回传 Critic')
+  await expect(criticBox).toContainText('回传策略 全部有效审阅回传')
+  await expect(panel).toContainText('缺失试次')
+  await panel.getByRole('button', { name: /旧阻断策略批次/ }).click()
+  await expect(criticBox).toContainText('回传策略 仅阻断回传')
+})

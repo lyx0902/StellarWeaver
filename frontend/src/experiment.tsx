@@ -213,6 +213,7 @@ const titles: Record<string, string> = {
   'security-m2-baseline': '边界夹具 · 初始基线', 'security-m2-verified': '边界夹具 · 验收结果',
   'tb41-fast19': 'Terminal-Bench 4.1 · 19 题基线', 'tb41-nearmiss7-v2': 'Terminal-Bench 4.1 · 7+1 定点回归',
   'tb41-critic-shared-active': 'Terminal-Bench 4.1 · Critic 单题试验',
+  'tb41-fast19-always-report': 'Terminal-Bench 4.1 · 全结果回传 Critic',
 }
 const evaluations: Record<string, string> = {
   resolved: '通过', unresolved: '未通过', not_evaluated: '未评分', evaluation_error: '评分错误',
@@ -344,7 +345,7 @@ const displayCount = (value: number | null | undefined) => value == null ? '未�
 
 const formatUsd = (value: number | null | undefined) => value == null ? '—' : `$${value.toFixed(4)}`
 const criticPolicyLabels: Record<string, string> = {
-  blocking_only: '仅阻断回传', verified_warnings: '含已验证告警',
+  blocking_only: '仅阻断回传', verified_warnings: '含已验证告警', always_report: '全部有效审阅回传',
 }
 
 function formatTerminalDuration(durationMs: number): string {

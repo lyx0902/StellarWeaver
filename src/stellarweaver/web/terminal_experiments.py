@@ -131,8 +131,8 @@ class TerminalTrial(_Projection):
     compactions: Count | None = None
     unexpected_prefix_divergences: Count | None = None
     critic_mode: Literal["shadow", "active"] | None = None
-    critic_budget_mode: Literal["isolated", "shared"] | None = None
-    critic_handoff_policy: Literal["blocking_only", "verified_warnings"] | None = None
+    critic_budget_mode: Literal["isolated", "limited", "shared"] | None = None
+    critic_handoff_policy: Literal["blocking_only", "verified_warnings", "always_report"] | None = None
     critic_run_state: Key | None = None
     critic_verdicts: list[Literal["pass", "fail", "inconclusive"]] = Field(default_factory=list, max_length=10)
     critic_comparison_valid: bool | None = None
