@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -314,7 +315,7 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
     assert settings_ev["payload"]["model"]["thinking"] == "disabled"
     assert settings_ev["payload"]["model"]["reasoning_effort"] is None
 
-    # Pre-existing queued job referencing removed model fails cleanly with WORKER_CONFIGURATION_MISMATCH
+    # A retired job must fail without executing the provider or dispatching the follow-up.
     retired_ids, created = db.submit(
         engine,
         tenant,
@@ -329,7 +330,19 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
         reasoning_effort="high",
     )
     assert created is True
+    run_id = retired_ids["run_id"]
+    queued = api.post(
+        f"/api/v1/runs/{run_id}/inputs",
+        json={"kind": "follow_up", "content": "hold", "client_message_id": str(uuid4())},
+    )
+    assert queued.status_code == 202, queued.text
+    count = len(observed)
     _run_next_job()
+    assert len(observed) == count
+    with db.scoped(engine, tenant) as conn:
+        assert conn.execute(
+            text("SELECT state FROM sw.run_inputs WHERE run_id=:id"), {"id": run_id}
+        ).scalar_one() == "paused"
     retired_snap = api.get(f"/api/v1/runs/{retired_ids['run_id']}").json()
     assert retired_snap["status"] == "failed"
     assert retired_snap["model"] == "gemini-4-hydrogen"
@@ -342,4 +355,50 @@ def test_web_model_catalog_submission_worker_execution_and_followup_inheritance(
             ).mappings()
         ]
     failed_ev = next(e for e in retired_events if e["type"] == "run.failed")
-    assert failed_ev["payload"]["error_code"] == "WORKER_CONFIGURATION_MISMATCH"
+    assert failed_ev["payload"]["error_code"] == "MODEL_RETIRED"
+
+
+@pytest.mark.parametrize("entry", ["fork", "continue", "feedback"])
+def test_retired_source_requires_explicit_replacement(multi_model_site: Any, entry: str) -> None:
+    engine, tenant, api, workspace, _, _ = multi_model_site
+    ids, _ = db.submit(
+        engine, tenant, workspace, str(uuid4()), "source", "gemini", "auto",
+        enqueue=True, isolated=True, model="gemini-4-hydrogen", reasoning_effort="medium",
+    )
+    run = ids["run_id"]
+    hunk = "a" * 64
+    review = {"base": "fixture", "files": [
+        {"path": "app.py", "hunks": [{"id": hunk, "diff": "@@ -1 +1 @@"}]}
+    ]}
+    with db.scoped(engine, tenant) as conn:
+        conn.execute(text("""
+            UPDATE sw.runs SET status='completed',workspace_snapshot='{}'::jsonb,
+                report=CAST(:report AS jsonb) WHERE id=:id
+        """), {"id": run, "report": json.dumps({"review": review})})
+        conn.execute(text("UPDATE sw.run_jobs SET state='done' WHERE run_id=:id"), {"id": run})
+    url = "/api/v1/runs"
+    body: dict[str, Any] = {"request_id": str(uuid4())}
+    if entry == "feedback":
+        url += f"/{run}/review/feedback"
+        body.update(path="app.py", hunk=hunk, text="fix the selected hunk")
+    else:
+        body.update(workspace_id=workspace, prompt="try again")
+        if entry == "fork":
+            body.update(fork_from_run_id=run)
+        else:
+            body.update(session_id=ids["session_id"])
+    for invalid in ({}, {"provider": "deepseek"}, {"model": "gemini-4-hydrogen"},
+                    {"model": "gemini-4-neon", "reasoning_effort": "minimal"}):
+        response = api.post(url, json={**body, **invalid})
+        assert response.status_code == 422, response.text
+    body.update(provider="gemini", model="gemini-helium", reasoning_effort="minimal")
+    response = api.post(url, json=body)
+    assert response.status_code == 202, response.text
+    child = response.json()["run_id"]
+    assert api.post(url, json=body).json()["run_id"] == child
+    snap = api.get(f"/api/v1/runs/{child}").json()
+    assert (snap["model"], snap["reasoning_effort"]) == ("gemini-helium", "minimal")
+    assert (snap["session_id"] == ids["session_id"]) == (entry != "fork")
+    if entry == "feedback":
+        assert hunk in snap["prompt"] and "fix the selected hunk" in snap["prompt"]
+    assert api.get(f"/api/v1/runs/{run}").json()["model"] == "gemini-4-hydrogen"

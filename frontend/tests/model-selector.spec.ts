@@ -157,104 +157,207 @@ test('composer model selector and thinking-level selector adapt per model, submi
   await expect(approval.getByRole('button', { name: '批准一次' })).toBeVisible()
 })
 
-test('historical thread referencing a removed model falls back cleanly in composer while preserving receipt', async ({ page }) => {
-  const models = [
-    {
-      id: 'deepseek-flash',
-      provider: 'deepseek',
-      model: 'deepseek-flash',
-      label: 'DeepSeek Flash',
-      available: true,
-      thinking_options: [
-        { id: 'off', label: 'null' },
-        { id: 'low', label: 'low' },
-        { id: 'high', label: 'high' },
-        { id: 'max', label: 'max' },
-      ],
-      default_thinking: 'high',
-    },
-    {
-      id: 'gemini-helium',
-      provider: 'gemini',
-      model: 'gemini-helium',
-      label: 'Gemini Helium',
-      available: true,
-      thinking_options: [
-        { id: 'minimal', label: 'minimal' },
-        { id: 'low', label: 'low' },
-        { id: 'medium', label: 'medium' },
-        { id: 'high', label: 'high' },
-        { id: 'xhigh', label: 'extra high' },
-      ],
-      default_thinking: 'high',
-    },
-  ]
-  const legacyRun = {
-    run_id: 'legacy-run-1',
-    session_id: 'legacy-sess-1',
-    workspace_id: 'project',
-    prompt: 'old hydrogen run',
-    status: 'completed',
-    mode: 'read-only',
-    provider: 'gemini',
-    model: 'gemini-4-hydrogen',
-    reasoning_effort: 'high',
-    job_state: 'completed',
-    isolated: true,
-    can_continue: true,
-    created_at: '2026-12-17T10:00:00Z',
-    inputs: [],
-  }
-
-  await page.route('**/api/v1/**', async route => {
-    const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length)
-    if (path === 'auth/config') return route.fulfill({ json: { bearer: true, oidc: false, password: false } })
-    if (path === 'workspaces') {
-      return route.fulfill({
-        json: {
-          provider: 'deepseek',
-          default_model: 'deepseek-flash',
-          models,
-          repair_enabled: true,
-          isolated: true,
-          context_window_tokens: 200000,
-          workspaces: [{ id: 'project', kind: 'project', label: '项目', path: 'D:/Projects/Demo' }],
-        },
-      })
-    }
-    if (path === 'threads') {
-      return route.fulfill({
-        json: [
-          {
-            session_id: legacyRun.session_id,
-            workspace_id: 'project',
-            title: 'Old Hydrogen Thread',
-            latest_run_id: legacyRun.run_id,
-            status: 'completed',
-            mode: 'read-only',
-            updated_at: legacyRun.created_at,
-            archived: false,
-            is_review: false,
-            model: 'gemini-4-hydrogen',
-            reasoning_effort: 'high',
-          },
+for (const scenario of ['retired', 'unavailable', 'no models', 'old effort', 'mixed', 'unknown', 'feedback', 'single', 'changed during draft', 'valid fork']) {
+  test('historical model protection / ' + scenario, async ({ page }) => {
+    const submitted: Record<string, unknown>[] = []
+    const models = [
+      {
+        id: 'deepseek-flash',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        label: 'DeepSeek Flash',
+        available: true,
+        thinking_options: [
+          { id: 'off', label: 'null' },
+          { id: 'low', label: 'low' },
+          { id: 'high', label: 'high' },
+          { id: 'max', label: 'max' },
         ],
-      })
+        default_thinking: 'high',
+      },
+      {
+        id: 'gemini-helium',
+        provider: 'gemini',
+        model: 'gemini-helium',
+        label: 'Gemini Helium',
+        available: true,
+        thinking_options: [
+          { id: 'minimal', label: 'minimal' },
+          { id: 'low', label: 'low' },
+          { id: 'medium', label: 'medium' },
+          { id: 'high', label: 'high' },
+          { id: 'xhigh', label: 'extra high' },
+        ],
+        default_thinking: 'high',
+      },
+    ]
+    if (scenario === 'single') models.splice(1)
+    if (scenario === 'unavailable') models[1].available = false
+    if (scenario === 'no models') models.forEach(item => { item.available = false })
+    const legacyRun = {
+      run_id: 'legacy-run-1',
+      session_id: 'legacy-sess-1',
+      workspace_id: 'project',
+      prompt: 'old hydrogen run',
+      status: 'completed',
+      mode: 'read-only',
+      provider: 'gemini',
+      model: scenario === 'unknown' ? null : ['unavailable', 'old effort', 'valid fork'].includes(scenario)
+        ? 'gemini-helium' : 'gemini-4-hydrogen',
+      reasoning_effort: scenario === 'old effort' ? 'max' : 'high',
+      can_fork: true,
+      has_report: scenario === 'feedback',
+      job_state: 'completed',
+      isolated: true,
+      can_continue: true,
+      created_at: '2026-12-17T10:00:00Z',
+      inputs: [],
     }
-    if (path === 'runs') return route.fulfill({ json: [legacyRun] })
-    if (path === 'runs/legacy-run-1') return route.fulfill({ json: legacyRun })
-    if (path === 'runs/legacy-run-1/events') return route.fulfill({ contentType: 'text/event-stream', body: '' })
-    if (path.startsWith('skills')) return route.fulfill({ json: { skills: [], unavailable: [] } })
-    return route.abort()
+
+    await page.route('**/api/v1/**', async route => {
+      const path = new URL(route.request().url()).pathname.slice('/api/v1/'.length)
+      if (path === 'auth/config') return route.fulfill({ json: { bearer: true, oidc: false, password: false } })
+      if (path === 'workspaces') {
+        return route.fulfill({
+          json: {
+            provider: 'deepseek',
+            default_model: 'deepseek-flash',
+            models,
+            repair_enabled: true,
+            isolated: true,
+            context_window_tokens: 200000,
+            workspaces: [{ id: 'project', kind: 'project', label: '项目', path: 'D:/Projects/Demo' }],
+          },
+        })
+      }
+      if (path === 'threads') {
+        return route.fulfill({
+          json: [
+            {
+              session_id: legacyRun.session_id,
+              workspace_id: 'project',
+              title: 'Old Hydrogen Thread',
+              latest_run_id: legacyRun.run_id,
+              status: 'completed',
+              mode: 'read-only',
+              updated_at: legacyRun.created_at,
+              archived: false,
+              is_review: false,
+              model: 'gemini-4-hydrogen',
+              reasoning_effort: 'high',
+            },
+          ],
+        })
+      }
+      if (route.request().method() === 'POST') {
+        submitted.push(route.request().postDataJSON())
+        if (scenario === 'changed during draft') models[0].available = false
+        return route.fulfill({ status: 422, json: { detail: 'fixture safe rejection' } })
+      }
+      if (path === 'runs/legacy-run-1/report') return route.fulfill({ json: {
+        run_id: legacyRun.run_id, verification: 'stale', patches: [], checks: [],
+        review: { base: 'head', files: [{ path: 'app.py', header: '--- app.py',
+          hunks: [{ id: 'a'.repeat(64), diff: '@@ -1 +1 @@\n-old\n+new\n' }] }] },
+      } })
+      if (path === 'runs') return route.fulfill({ json: scenario === 'mixed'
+        ? [{ ...legacyRun, run_id: 'later', model: 'gemini-helium', reasoning_effort: 'minimal' }, legacyRun]
+        : [legacyRun] })
+      if (path === 'runs/legacy-run-1') return route.fulfill({ json: legacyRun })
+      if (path === 'runs/legacy-run-1/events') return route.fulfill({ contentType: 'text/event-stream', body: '' })
+      if (path.startsWith('skills')) return route.fulfill({ json: { skills: [], unavailable: [] } })
+      return route.abort()
+    })
+
+    await page.goto('/?run=legacy-run-1')
+    await page.getByLabel('访问令牌').fill('fixture-token')
+    await page.getByRole('button', { name: '连接', exact: true }).click()
+
+    const modelSelect = page.getByLabel('选择模型', { exact: true })
+    const thinkingSelect = page.getByLabel('思考档位', { exact: true })
+    const composer = page.locator('#prompt')
+    await composer.fill('preserve draft')
+    const send = page.locator('.composer-submit button.primary')
+    if (scenario === 'valid fork') {
+      await expect(modelSelect).toHaveValue('gemini-helium')
+      await modelSelect.selectOption('deepseek-flash')
+      await page.getByRole('button', { name: '从此轮分叉' }).click()
+      await expect(page.getByLabel('分叉选择模型')).toHaveValue('gemini-helium')
+      await expect(page.getByLabel('分叉思考档位')).toHaveValue('high')
+      return
+    }
+    if (scenario === 'mixed') {
+      await expect(modelSelect).toHaveValue('gemini-helium')
+      await expect(thinkingSelect).toHaveValue('minimal')
+    } else {
+      await expect(send).toBeDisabled()
+      await composer.press('Enter')
+      expect(submitted).toHaveLength(0)
+    }
+    if (scenario === 'retired') {
+      await expect(page.getByText(/gemini-4-hydrogen 已移除/)).toBeVisible()
+      await page.reload()
+      await expect(modelSelect).toHaveValue('')
+      await composer.fill('preserve draft')
+    }
+    if (scenario === 'old effort') {
+      await expect(thinkingSelect).toHaveValue('')
+      await thinkingSelect.selectOption('medium')
+      await expect(send).toBeEnabled()
+      return
+    }
+    if (scenario === 'no models') {
+      await expect(modelSelect).toBeDisabled()
+      await expect(page.getByText(/当前没有可用模型/)).toBeVisible()
+      return
+    }
+    if (scenario === 'feedback') {
+      await page.getByRole('button', { name: '运行详情', exact: true }).click()
+      await page.locator('.diff-file summary').click()
+      await page.getByRole('button', { name: '反馈此改动块' }).click()
+      await page.getByLabel('审阅意见').fill('keep feedback')
+      const button = page.getByRole('button', { name: '发送到原线程并修订' })
+      await expect(button).toBeDisabled()
+      await page.getByLabel('反馈选择模型').selectOption('gemini-helium')
+      await page.getByLabel('反馈思考档位').selectOption('minimal')
+      await button.click()
+      await expect.poll(() => submitted.length).toBe(1)
+      expect(submitted[0]).toMatchObject({ text: 'keep feedback', hunk: 'a'.repeat(64),
+        provider: 'gemini', model: 'gemini-helium', reasoning_effort: 'minimal' })
+      await expect(page.getByLabel('审阅意见')).toHaveValue('keep feedback')
+      return
+    }
+    if (scenario !== 'mixed') {
+      await expect(modelSelect).toHaveValue('')
+      await modelSelect.selectOption('deepseek-flash')
+      await expect(send).toBeEnabled()
+      await expect(composer).toHaveValue('preserve draft')
+      await send.click()
+      await expect.poll(() => submitted.length).toBe(1)
+      expect(submitted[0]).toMatchObject({ model: 'deepseek-flash', provider: 'deepseek',
+        session_id: legacyRun.session_id, prompt: 'preserve draft' })
+      if (scenario === 'changed during draft') {
+        await expect(modelSelect).toHaveValue('')
+        await expect(composer).toHaveValue('preserve draft')
+        await expect(send).toBeDisabled()
+        await modelSelect.selectOption('gemini-helium')
+        await expect(send).toBeEnabled()
+        expect(submitted).toHaveLength(1)
+      }
+      if (scenario !== 'retired') return
+    }
+    await expect(page.locator('.turn-model').filter({ hasText: 'gemini-4-hydrogen' })).toBeVisible()
+    await page.getByRole('button', { name: '从此轮分叉' }).click()
+    await page.getByLabel('新任务说明').fill('fork old turn')
+    const fork = page.getByRole('button', { name: '创建分支线程' })
+    await expect(fork).toBeDisabled()
+    await page.getByLabel('分叉选择模型').selectOption('gemini-helium')
+    await page.getByLabel('分叉思考档位').selectOption('low')
+    await fork.click()
+    await expect(page.getByRole('dialog').getByText(/fixture safe rejection/)).toBeVisible()
+    expect(submitted.at(-1)).toMatchObject({ fork_from_run_id: legacyRun.run_id,
+      provider: 'gemini', model: 'gemini-helium', reasoning_effort: 'low' })
+    await expect(page.getByLabel('新任务说明')).toHaveValue('fork old turn')
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(modelSelect).toHaveValue(scenario === 'mixed' ? 'gemini-helium' : 'deepseek-flash')
   })
-
-  await page.goto('/?run=legacy-run-1')
-  await page.getByLabel('访问令牌').fill('fixture-token')
-  await page.getByRole('button', { name: '连接', exact: true }).click()
-
-  const modelSelect = page.getByLabel('选择模型', { exact: true })
-  const thinkingSelect = page.getByLabel('思考档位', { exact: true })
-  await expect(modelSelect).toBeEnabled()
-  await expect(modelSelect).toHaveValue('deepseek-flash')
-  await expect(thinkingSelect).toHaveValue('high')
-})
+}

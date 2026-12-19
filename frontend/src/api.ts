@@ -202,6 +202,10 @@ export async function downloadRun(token: string, id: string, format: 'json' | 'h
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
 export async function api<T>(token: string, resource: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers)
   headers.set('X-StellarWeaver-Request', '1')
@@ -211,7 +215,7 @@ export async function api<T>(token: string, resource: string, options?: RequestI
   if (response.status === 204) return undefined as T
   const data = await response.json()
   if (!response.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : '请求失败：' + response.status)
+    throw new ApiError(response.status, typeof data.detail === 'string' ? data.detail : '请求失败：' + response.status)
   }
   return data as T
 }

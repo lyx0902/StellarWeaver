@@ -160,7 +160,13 @@ class EditInput(InputBody):
     version: Annotated[int, Field(ge=1)]
 
 
-class Submit(BaseModel):
+class ModelSelection(BaseModel):
+    provider: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    model: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    reasoning_effort: Annotated[str, Field(min_length=1, max_length=16)] | None = None
+
+
+class Submit(ModelSelection):
     model_config = ConfigDict(extra="forbid")
     workspace_id: UUID
     request_id: UUID
@@ -171,9 +177,6 @@ class Submit(BaseModel):
     acknowledge_interrupted: bool = False
     skills: Annotated[list[SkillRef], Field(max_length=3)] | None = None
     fork_from_run_id: UUID | None = None
-    provider: Annotated[str, Field(min_length=1, max_length=32)] | None = None
-    model: Annotated[str, Field(min_length=1, max_length=64)] | None = None
-    reasoning_effort: Annotated[str, Field(min_length=1, max_length=16)] | None = None
 
 
 HunkId = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -188,7 +191,7 @@ class ReviewSelection(PatchSelection):
     request_id: UUID
 
 
-class ReviewFeedback(BaseModel):
+class ReviewFeedback(ModelSelection):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     path: Annotated[str, Field(min_length=1, max_length=4096, strict=True)]
@@ -1003,7 +1006,10 @@ def create_app(
                     fork_from_run_id=str(body.fork_from_run_id) if body.fork_from_run_id else None,
                     model=run_model,
                     reasoning_effort=run_effort,
+                    implicit_model=body.model is None and undo is None,
                 )
+            except db.ExplicitModelRequired as exc:
+                raise HTTPException(422, "原模型与默认模型不一致，请明确选择本轮模型。") from exc
             except db.RequestConflict as exc:
                 raise HTTPException(409, "Request ID already used with different input") from exc
             except db.ExecutionModeConflict as exc:
@@ -1386,6 +1392,9 @@ def create_app(
             )
         except ToolError as exc:
             raise HTTPException(422, str(exc)) from exc
+        # Older clients omit the target. Never substitute a different default for a retired model.
+        if body.model is None and (body.provider is not None or body.reasoning_effort is not None):
+            raise HTTPException(422, "修改反馈模型或思考档位时请指定模型。")
         return await submit_run(
             Submit(
                 workspace_id=UUID(row["workspace_id"]),
@@ -1393,9 +1402,9 @@ def create_app(
                 session_id=UUID(row["session_id"]),
                 prompt=prompt,
                 mode=row["mode"],
-                provider=row.get("provider"),
-                model=row.get("model"),
-                reasoning_effort=row.get("reasoning_effort"),
+                provider=body.provider if body.model else row.get("provider"),
+                model=body.model or row.get("model"),
+                reasoning_effort=body.reasoning_effort if body.model else row.get("reasoning_effort"),
             ),
             p,
             expected_previous_run=str(run_id),

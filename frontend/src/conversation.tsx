@@ -1,3 +1,4 @@
+import { modelIdentity } from './model-selection'
 import { useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -279,6 +280,8 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
       <div className="agent-label">
         <span className="agent-mark" aria-hidden="true">✦</span><strong>StellarWeaver</strong>
         <span className={'status status-' + run.status}>{runLabel(run.status)}</span>
+        {run.model && !run.is_review && !run.is_undo &&
+          <span className="turn-model" title={modelIdentity(run)}>{modelIdentity(run)}</span>}
       </div>
       {plan && <PlanCard plan={plan} active={run.status === 'active'} />}
       {focused && boundaries.map((event, index) => {
@@ -305,6 +308,10 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         {({
           RUNNER_CLEANUP_UNCONFIRMED: '执行服务未确认验证结果及清理状态。',
           WEEKLY_MODEL_QUOTA: '已达到工作台本周模型额度。',
+          MODEL_RETIRED: '原模型已移除。请选择可用模型，再发起新一轮。',
+          MODEL_UNAVAILABLE: '执行服务无法使用这个模型，请检查配置或选择其他模型。',
+          MODEL_EFFORT_UNSUPPORTED: '原思考档位不受支持，请重新选择档位。',
+          MODEL_PROVIDER_MISMATCH: '原模型与厂商不匹配，请重新选择模型。',
           CONTEXT_WINDOW_EXCEEDED: '下一次模型请求超出上下文窗口。',
           UNDO_CONFLICT: '文件内容已变化，撤销未写入文件。',
           SKILL_VERSION_CHANGED: '所选技能的内容已更新，请重新选择版本。',

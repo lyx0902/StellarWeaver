@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type Mode, type OutputStream, type Run } from './api'
+import { ModelPicker, modelIdentity, useModelSelection, type ModelTarget } from './model-selection'
+import { api, type Workspaces, type Mode, type OutputStream, type Run } from './api'
 
-export function ForkDialog({ run, allowRepair, onClose, onFork }: {
-  run: Run; allowRepair: boolean; onClose: () => void; onFork: (prompt: string, mode: Mode) => Promise<void>
+export function ForkDialog({ run, listing, allowRepair, onClose, onFork }: {
+  run: Run; listing: Workspaces; allowRepair: boolean; onClose: () => void
+  onFork: (prompt: string, mode: Mode, target: ModelTarget) => Promise<void>
 }) {
+  const selection = useModelSelection(listing, run)
   const dialog = useRef<HTMLDialogElement>(null)
   const [prompt, setPrompt] = useState('')
   const [mode, setMode] = useState<Mode>('read-only')
@@ -14,11 +17,11 @@ export function ForkDialog({ run, allowRepair, onClose, onFork }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!prompt.trim() || busy) return
+    if (!prompt.trim() || busy || !selection.target) return
     setBusy(true)
     setError('')
     try {
-      await onFork(prompt.trim(), mode)
+      await onFork(prompt.trim(), mode, selection.target)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
       setBusy(false)
@@ -32,6 +35,11 @@ export function ForkDialog({ run, allowRepair, onClose, onFork }: {
     <h2>从此轮分叉</h2>
     <p>从轮次 <code>{run.run_id.slice(0, 8)}</code> 结束时的文件快照创建独立工作区，并开始新对话。</p>
     <form onSubmit={submit}>
+      <div className="fork-model">
+        <span>源轮次模型　{modelIdentity(run) || '未记录'}</span>
+        {selection.warning && <div className="model-notice" role="status">{selection.warning}</div>}
+        <div>新分支模型　<ModelPicker selection={selection} disabled={busy} prefix="分叉" /></div>
+      </div>
       <label htmlFor="fork-prompt">新任务说明</label>
       <textarea id="fork-prompt" value={prompt} maxLength={8000} rows={4} autoFocus required disabled={busy}
         onChange={event => setPrompt(event.target.value)} />
@@ -41,7 +49,7 @@ export function ForkDialog({ run, allowRepair, onClose, onFork }: {
       </select></label>}
       {error && <p role="alert">{error}</p>}
       <div className="actions"><button type="button" disabled={busy} onClick={onClose}>取消</button>
-        <button className="primary" disabled={busy || !prompt.trim()}>{busy ? '正在创建…' : '创建分支线程'}</button></div>
+        <button className="primary" disabled={busy || !prompt.trim() || !selection.target}>{busy ? '正在创建…' : '创建分支线程'}</button></div>
     </form>
   </dialog>
 }

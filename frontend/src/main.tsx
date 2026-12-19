@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, downloadRun, receive, type Approval, type ApprovalDecision, type AuthOptions, type Continuation, type Delivery, type Mode, type PatchPreflight, type ReviewFeedback, type Run, type RunEvent, type SkillSelection, type Thread, type UndoTarget, type Workspace, type Workspaces } from './api'
+import { api, ApiError, downloadRun, receive, type Approval, type ApprovalDecision, type AuthOptions, type Continuation, type Delivery, type Mode, type PatchPreflight, type ReviewFeedback, type Run, type RunEvent, type SkillSelection, type Thread, type UndoTarget, type Workspace, type Workspaces } from './api'
 import { InputQueue } from './input-queue'
 import type { RunInput } from './api'
 import { AdminPanel } from './admin'
@@ -12,6 +12,7 @@ import { ComposerSkills, SkillsPage } from './skills'
 import { CliRecordPreview } from './handoff'
 import { ArchiveOutput, ForkDialog } from './run-actions'
 import { ExperimentPage } from './experiment'
+import { ModelPicker, useModelSelection, type ModelTarget } from './model-selection'
 import './style.css'
 
 const tokenKey = 'stellarweaver.local-token'
@@ -45,8 +46,6 @@ function App() {
   const [skillDraft, setSkillDraft] = useState<{ key: string; items: SkillSelection[] } | null>(null)
   const [undoTarget, setUndoTarget] = useState<UndoTarget | null>(null)
   const [selectedMode, setMode] = useState<Mode | null>(null)
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
-  const [selectedThinking, setSelectedThinking] = useState<string | null>(null)
   const [runId, setRunId] = useState(readRunId)
   const [snapshot, setSnapshot] = useState<Run | null>(null)
   const [events, setEvents] = useState<RunEvent[]>([])
@@ -104,7 +103,8 @@ function App() {
     && !stopping && !run.is_undo && !activeThread?.archived
   const canQueue = accepting && Boolean(run?.job_state)
   const active = latestStatus === 'active'
-  const canSend = writable && loaded && Boolean(selectedWorkspace) && (!runId || (canContinue && historyTurns.length > 0))
+  const selection = useModelSelection(listing, newest ?? run)
+  const canSend = Boolean(selection.target) && writable && loaded && Boolean(selectedWorkspace) && (!runId || (canContinue && historyTurns.length > 0))
     && !activeThread?.archived && !needLatest && !active && (!recovery || acknowledged) && !submitting
   const currentReport = delivery?.run_id === runId ? delivery : null
   const liveDiff = extractLiveDiff(visibleEvents)
@@ -119,28 +119,8 @@ function App() {
     && (!runId || canContinue) && !active
   const canAskUndo = Boolean(runId && canContinue && latestIsKnown && run?.isolated && !active
     && !activeThread?.archived && !recovery && listing?.repair_enabled && panel === 'changes')
-  const modelCatalog = listing?.models ?? []
-  const runModelId = newest?.model ?? run?.model ?? null
-  const runEffortId = newest?.reasoning_effort ?? run?.reasoning_effort ?? null
-  const activeModel = (
-    (selectedModelId ? modelCatalog.find(item => item.id === selectedModelId && item.available) : undefined)
-    ?? (runModelId ? modelCatalog.find(item => item.id === runModelId) : undefined)
-    ?? (listing?.default_model ? modelCatalog.find(item => item.id === listing.default_model) : undefined)
-    ?? modelCatalog.find(item => item.available)
-    ?? modelCatalog[0]
-    ?? null
-  )
-  const activeThinking = activeModel && activeModel.thinking_options.length > 0
-    ? (
-      (selectedThinking && activeModel.thinking_options.some(opt => opt.id === selectedThinking) ? selectedThinking : null)
-      ?? (!selectedModelId && runModelId === activeModel.id && runEffortId && activeModel.thinking_options.some(opt => opt.id === runEffortId) ? runEffortId : null)
-      ?? activeModel.default_thinking
-      ?? activeModel.thinking_options[0].id
-    )
-    : null
   const canPickModel = writable && loaded && !active && !submitting && !activeThread?.archived
     && (!runId || canContinue)
-  const showModelPicker = modelCatalog.length > 1 || (activeModel?.thinking_options.length ?? 0) > 0
 
   useEffect(() => {
     setUndoTarget(null)
@@ -314,6 +294,9 @@ function App() {
       setView(readView())
       setShowNavigation(false)
       if (readRunId() === runId) return
+      selection.reset()
+      setForkTarget(null)
+      setTurns([])
       setRunId(readRunId())
       setSnapshot(null)
       setEvents([])
@@ -345,6 +328,8 @@ function App() {
     setView('conversation')
     if (id === runId) return
     if (!keepDraft) setDraft('')
+    setForkTarget(null)
+    setTurns([])
     setRunId(id)
     setSnapshot(null)
     setEvents([])
@@ -354,10 +339,7 @@ function App() {
     setAcknowledged(false)
     setContinuation('history')
     setMode(null)
-    if (id) {
-      setSelectedModelId(null)
-      setSelectedThinking(null)
-    }
+    selection.reset()
     setStopping(false)
     setReconnecting(false)
     nearBottom.current = true
@@ -459,17 +441,28 @@ function App() {
     }
   }
 
+  async function submitWithModel(resource: string, body: object) {
+    try {
+      return await api<Run>(token, resource, { method: 'POST', body: JSON.stringify(body) })
+    } catch (err) {
+      // A deployment can change the catalog while a draft is open. Never replay the request.
+      if (err instanceof ApiError && err.status === 422) {
+        const fresh = await api<Workspaces>(token, 'workspaces').catch(() => null)
+        if (fresh) setListing(current => current && current === listing ? {
+          ...current, provider: fresh.provider, models: fresh.models, default_model: fresh.default_model,
+        } : current)
+      }
+      throw err
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (accepting) return sendInput('steer')
-    if (!canSend || !draft.trim()) return
+    if (!canSend || !selection.target || !draft.trim()) return
     const payload = {
       workspace_id: selectedWorkspace, prompt: draft.trim(), mode: chatting ? 'read-only' : mode,
-      ...(activeModel ? {
-        provider: activeModel.provider,
-        model: activeModel.model,
-        ...(activeThinking ? { reasoning_effort: activeThinking } : {}),
-      } : {}),
+      ...selection.target,
       ...(pickedSkills.length || skillDraft?.key === skillKey ? {
         skills: pickedSkills.map(({ id, sha256 }) => ({ id, sha256 })),
       } : {}),
@@ -480,9 +473,7 @@ function App() {
     setSubmitting(true)
     setError('')
     try {
-      const created = await api<Run>(token, 'runs', {
-        method: 'POST', body: JSON.stringify({ ...payload, request_id: request.current.id }),
-      })
+      const created = await submitWithModel('runs', { ...payload, request_id: request.current.id })
       request.current = null
       setSkillDraft(null)
       setDraft('')
@@ -494,20 +485,14 @@ function App() {
     }
   }
 
-  async function forkRun(source: Run, prompt: string, mode: Mode) {
+  async function forkRun(source: Run, prompt: string, mode: Mode, target: ModelTarget) {
     const payload = {
       workspace_id: source.workspace_id, fork_from_run_id: source.run_id, prompt, mode,
-      ...(activeModel && activeModel.available ? {
-        provider: activeModel.provider,
-        model: activeModel.model,
-        ...(activeThinking ? { reasoning_effort: activeThinking } : {}),
-      } : {}),
+      ...target,
     }
     const input = JSON.stringify(payload)
     if (forkRequest.current?.input !== input) forkRequest.current = { input, id: crypto.randomUUID() }
-    const created = await api<Run>(token, 'runs', {
-      method: 'POST', body: JSON.stringify({ ...payload, request_id: forkRequest.current.id }),
-    })
+    const created = await submitWithModel('runs', { ...payload, request_id: forkRequest.current.id })
     forkRequest.current = null
     setForkTarget(null)
     setSkillDraft(null)
@@ -619,10 +604,12 @@ function App() {
   }
 
   async function submitFeedback(feedback: ReviewFeedback) {
-    const input = JSON.stringify([runId, feedback])
+    if (!selection.target) throw new Error(selection.warning)
+    const payload = { ...feedback, ...selection.target }
+    const input = JSON.stringify([runId, payload])
     if (reviewRequest.current?.input !== input) reviewRequest.current = { input, id: crypto.randomUUID() }
-    const created = await api<Run>(token, 'runs/' + runId + '/review/feedback', {
-      method: 'POST', body: JSON.stringify({ ...feedback, request_id: reviewRequest.current.id }),
+    const created = await submitWithModel('runs/' + runId + '/review/feedback', {
+      ...payload, request_id: reviewRequest.current.id,
     })
     reviewRequest.current = null
     openRun(created.run_id)
@@ -666,29 +653,9 @@ function App() {
     </form>
   </main>
 
-  function chooseModel(nextModelId: string) {
-    const next = modelCatalog.find(item => item.id === nextModelId)
-    if (!next || !next.available) return
-    setSelectedModelId(next.id)
-    if (next.thinking_options.length === 0) {
-      setSelectedThinking(null)
-    } else if (!activeThinking || !next.thinking_options.some(opt => opt.id === activeThinking)) {
-      setSelectedThinking(next.default_thinking ?? next.thinking_options[0].id)
-    } else {
-      setSelectedThinking(activeThinking)
-    }
-  }
-
   const workspaceName = currentProject?.label
   const accountName = listing.account?.name ?? '本机工作台'
   const disconnectLabel = browserSession ? '退出登录' : '断开'
-  const modelLabel = activeModel
-    ? activeModel.label
-    : listing.provider === 'deepseek'
-      ? 'DeepSeek · deepseek-flash'
-      : listing.provider === 'gemini'
-        ? 'Gemini 4 Neon'
-        : 'FakeModel · 离线'
   const title = run?.is_review || activeThread?.is_review ? '补丁验证'
     : activeThread?.title.split('\n')[0] ?? run?.thread_title ?? run?.prompt.split('\n')[0] ?? (chatting ? '普通对话' : '新任务')
   const inExperiments = view === 'experiments' && listing.experiment_available
@@ -860,36 +827,11 @@ function App() {
               </div>
             </div>
           </div>
+          {selection.warning && loaded && !active && !run?.is_review &&
+            <div className="model-notice" role="status">{selection.warning}</div>}
           <div className="composer-footnote">
             {currentProject?.path && <code className="composer-path" title={currentProject.path}>{currentProject.path}</code>}
-            {showModelPicker && activeModel ? (
-              <div className="composer-model-controls" role="group" aria-label="模型与思考档位">
-                <label className="inline-label composer-model">
-                  <span className="sr-only">选择模型</span>
-                  <select aria-label="选择模型" disabled={!canPickModel}
-                    value={activeModel.id} onChange={event => chooseModel(event.target.value)}>
-                    {modelCatalog.map(item => (
-                      <option key={item.id} value={item.id} disabled={!item.available}>
-                        {item.label}{item.available ? '' : '（未配置密钥）'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {activeModel.thinking_options.length > 0 && (
-                  <label className="inline-label composer-thinking">
-                    <span className="sr-only">思考档位</span>
-                    <select aria-label="思考档位" disabled={!canPickModel}
-                      value={activeThinking ?? ''} onChange={event => setSelectedThinking(event.target.value)}>
-                      {activeModel.thinking_options.map(opt => (
-                        <option key={opt.id} value={opt.id}>{opt.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </div>
-            ) : (
-              <span className="model-label" title={modelLabel}>{modelLabel}</span>
-            )}
+            <ModelPicker selection={selection} disabled={!canPickModel} />
           </div>
         </form>
       </div>
@@ -911,7 +853,8 @@ function App() {
       <Inspector key={runId} active={panel} onSelect={setPanel} onClose={() => setPanel(null)}
         delivery={currentReport} events={visibleEvents}
         canApply={run?.status === 'completed' && Boolean(listing.isolated && listing.repair_enabled)}
-        canFeedback={Boolean(canContinue && !activeThread?.archived && latestIsKnown && !active)}
+        feedbackModel={selection}
+        canFeedback={Boolean(historyTurns.length && canContinue && !activeThread?.archived && latestIsKnown && !active)}
         exportRun={run && run.status !== 'active' ? format => downloadRun(token, runId, format) : undefined}
         renderArchive={event => event.payload.operation_id && event.payload.archive_streams?.length
           ? <ArchiveOutput token={token} runId={runId} operationId={event.payload.operation_id} streams={event.payload.archive_streams} />
@@ -922,8 +865,8 @@ function App() {
     </>}
     {showAdmin && <AdminPanel token={token} onClose={() => setShowAdmin(false)} />}
     {showCliRecord && <CliRecordPreview onClose={() => setShowCliRecord(false)} />}
-    {forkTarget && <ForkDialog run={forkTarget} allowRepair={listing.repair_enabled}
-      onClose={() => setForkTarget(null)} onFork={(prompt, mode) => forkRun(forkTarget, prompt, mode)} />}
+    {forkTarget && <ForkDialog listing={listing} run={forkTarget} allowRepair={listing.repair_enabled}
+      onClose={() => setForkTarget(null)} onFork={(prompt, mode, target) => forkRun(forkTarget, prompt, mode, target)} />}
     {showPicker && <ProjectPicker onClose={() => setShowPicker(false)} onCreate={createProject} />}
     {renameTarget && <ProjectAliasDialog item={renameTarget} onClose={() => setRenameTarget(null)}
       onSave={alias => renameProject(renameTarget, alias)} />}

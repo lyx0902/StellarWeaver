@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from stellarweaver.cli import effective_config
-from stellarweaver.config import GEMINI_OPENAI_BASE_URL, AppConfig, ModelConfig
+from stellarweaver.config import GEMINI_OPENAI_BASE_URL, AppConfig, ModelConfig, load_config
 from stellarweaver.domain import AssistantReply, ToolCall
 from stellarweaver.policy import WEB_SEARCH_TOOLS, PolicyEngine
 from stellarweaver.policy.risk import assess
@@ -19,7 +19,36 @@ from stellarweaver.providers.streaming import ChatCompletionAccumulator
 from stellarweaver.tools import lsp_diagnostics as lsp
 from stellarweaver.tools.registry import ToolRegistry
 from stellarweaver.tools.web_search import register_search
-from stellarweaver.web.models import available_web_providers, catalog_payload, resolve_selection
+from stellarweaver.web.models import (
+    ModelSelectionError,
+    available_web_providers,
+    catalog_payload,
+    resolve_selection,
+)
+
+
+def test_minimal_boundary_in_cli_and_shared_configuration(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="DeepSeek does not support minimal"):
+        ModelConfig(provider="deepseek", reasoning_effort="minimal")
+    config_path = tmp_path / "settings.toml"
+    config_path.write_text('[model]\nprovider="deepseek"\nreasoning_effort="minimal"\n')
+    with pytest.raises(ValueError, match="DeepSeek does not support minimal"):
+        load_config(tmp_path, config_path)
+    helium = ModelConfig(provider="gemini", model="gemini-helium", reasoning_effort="minimal")
+    assert effective_config(AppConfig(model=helium), "deepseek", None, None).model.reasoning_effort == "high"
+
+
+@pytest.mark.parametrize(("model", "provider", "effort", "code"), [
+    ("gemini-4-hydrogen", "gemini", "medium", "MODEL_RETIRED"),
+    ("gemini-helium", "gemini", "high", "MODEL_UNAVAILABLE"),
+    ("deepseek-flash", "deepseek", "minimal", "MODEL_EFFORT_UNSUPPORTED"),
+    ("deepseek-flash", "gemini", "high", "MODEL_PROVIDER_MISMATCH"),
+])
+def test_model_selection_failure_codes(model, provider, effort, code) -> None:
+    with pytest.raises(ModelSelectionError) as error:
+        resolve_selection("deepseek", provider=provider, model=model, reasoning_effort=effort,
+                          available_providers={"deepseek"})
+    assert error.value.code == code
 
 
 def test_fake_never_promotes_an_online_model(monkeypatch) -> None:

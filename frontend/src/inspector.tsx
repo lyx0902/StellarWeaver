@@ -1,3 +1,4 @@
+import { ModelPicker, type useModelSelection } from './model-selection'
 import { useState, type ReactNode } from 'react'
 import type { Delivery, LiveDiff, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
 import { eventLabel, eventStatus } from './conversation'
@@ -112,12 +113,13 @@ function PreflightResult({ result, targetLabel, onDownload }: {
   </section>
 }
 
-export function Inspector({ active, onSelect, onClose, delivery, events, canApply, canFeedback, isReview,
+export function Inspector({ active, onSelect, onClose, delivery, events, canApply, canFeedback, feedbackModel, isReview,
   targetLabel, onReview, onFeedback, onPreflight, exportRun, renderArchive, undoTarget, onUndo }: {
   active: InspectorTab; onSelect: (tab: InspectorTab) => void; onClose: () => void
   delivery: Delivery | null; events: RunEvent[]; canApply: boolean; canFeedback: boolean
   isReview: boolean; targetLabel?: string
   onReview: (hunks: string[]) => Promise<void>
+  feedbackModel: ReturnType<typeof useModelSelection>
   onFeedback: (feedback: ReviewFeedback) => Promise<void>
   onPreflight: (hunks: string[]) => Promise<PatchPreflight>
   exportRun?: (format: 'json' | 'html') => Promise<void>
@@ -181,7 +183,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
     }
     return <form className="review-feedback" onSubmit={async event => {
       event.preventDefault()
-      if (!feedback.text.trim() || busy) return
+      if (!feedback.text.trim() || busy || !feedbackModel.target) return
       setBusy(true)
       setReviewError('')
       try { await onFeedback(feedback) }
@@ -190,7 +192,9 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
     }}>
       <label>审阅意见<textarea rows={3} maxLength={2000} value={feedback.text} disabled={busy}
         onChange={event => setFeedback({ ...feedback, text: event.target.value })} /></label>
-      <button type="submit" disabled={busy || !feedback.text.trim()}>发送到原线程并修订</button>
+      {feedbackModel.warning && <div className="model-notice" role="status">{feedbackModel.warning}</div>}
+      <div className="feedback-model">修订模型　<ModelPicker selection={feedbackModel} disabled={busy} prefix="反馈" /></div>
+      <button type="submit" disabled={busy || !feedback.text.trim() || !feedbackModel.target}>发送到原线程并修订</button>
       <button type="button" disabled={busy} onClick={() => setFeedback(null)}>取消</button>
     </form>
   }

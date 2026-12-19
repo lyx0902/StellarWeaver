@@ -387,6 +387,10 @@ def usage_today(engine: Engine, tenant: str, access: Access, *, at: str | None =
         }
 
 
+class ExplicitModelRequired(Exception):
+    """An implicit default would change the source model."""
+
+
 class RequestConflict(Exception):
     """An idempotency key was already used with different input."""
 
@@ -435,6 +439,7 @@ def submit(
     fork_from_run_id: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    implicit_model: bool = False,
     transaction: Connection | None = None,
 ) -> tuple[JSONDict, bool]:
     if fork_from_run_id is not None and (
@@ -574,9 +579,9 @@ def submit(
             raise RunUnavailable()
         if fork_from_run_id is not None:
             # Deletion cannot remove the snapshot while the child run is active.
-            source_session = conn.execute(
+            fork_source = conn.execute(
                 text("""
-                    SELECT s.id::text FROM sw.sessions s JOIN sw.runs r
+                    SELECT s.id::text,r.provider,r.model FROM sw.sessions s JOIN sw.runs r
                     ON (s.tenant_id,s.id)=(r.tenant_id,r.session_id)
                     WHERE r.id=:source AND s.workspace_id=:workspace AND s.isolated
                         AND s.deleted_at IS NULL AND r.status='completed'
@@ -585,10 +590,12 @@ def submit(
                     FOR UPDATE OF s
                 """),
                 {**params, "source": fork_from_run_id},
-            ).scalar_one_or_none()
-            if source_session is None:
+            ).mappings().one_or_none()
+            if fork_source is None:
                 raise ForkUnavailable()
-            params["fork"] = json.dumps({"session_id": source_session, "run_id": fork_from_run_id})
+            if implicit_model and (fork_source["provider"], fork_source["model"]) != (provider, model):
+                raise ExplicitModelRequired()
+            params["fork"] = json.dumps({"session_id": fork_source["id"], "run_id": fork_from_run_id})
         if review is not None:
             # Serialize verification submission with deletion of its source worktree.
             source = conn.execute(
@@ -630,7 +637,7 @@ def submit(
                 raise ThreadUnavailable()
             previous = (
                 conn.execute(
-                    text("""SELECT id,status,outcome,skills,review IS NOT NULL AS is_review
+                    text("""SELECT id,status,outcome,skills,provider,model,review IS NOT NULL AS is_review
                      FROM sw.runs WHERE session_id=:session ORDER BY created_at DESC,id DESC LIMIT 1"""),
                     params,
                 )
@@ -651,6 +658,9 @@ def submit(
                 or (previous["outcome"] or {}).get("unfinished_tools")
             ) and not acknowledge_interrupted:
                 raise InterruptedConfirmationRequired()
+            # Compare under the session lock, after authorization and request replay detection.
+            if implicit_model and (previous["provider"], previous["model"]) != (provider, model):
+                raise ExplicitModelRequired()
             if skills is None:
                 params["skills"] = json.dumps(previous["skills"])
         conn.execute(

@@ -18,7 +18,7 @@ from stellarweaver.web.execution import execute
 from stellarweaver.web.history import restore_workspace
 from stellarweaver.web.isolation import DockerRunner, Isolation, saved_worktree, task_worktree
 from stellarweaver.web.journal import PgJournal
-from stellarweaver.web.models import available_web_providers, resolve_selection
+from stellarweaver.web.models import ModelSelectionError, available_web_providers, resolve_selection
 from stellarweaver.web.remote_runner import RemoteRunner
 from stellarweaver.web.thread_cleanup import purge_deleted_thread
 
@@ -162,7 +162,7 @@ def _execute_claimed(
     job_effort = job.get("reasoning_effort")
     resolved_model: str | None = None
     resolved_effort: str | None = None
-    model_ok = True
+    model_error = None
     if job["review"] is None and job["undo"] is None:
         try:
             job_provider, resolved_model, resolved_effort = resolve_selection(
@@ -172,18 +172,21 @@ def _execute_claimed(
                 reasoning_effort=job_effort if isinstance(job_effort, str) else None,
                 available_providers=worker_providers,
             )
+        except ModelSelectionError as exc:
+            model_error = exc.code
         except ValueError:
-            model_ok = False
-        if job_provider != "fake" and not key_map.get(job_provider):
-            model_ok = False
+            model_error = "WORKER_CONFIGURATION_MISMATCH"
+        if not model_error and job_provider != "fake" and not key_map.get(job_provider):
+            model_error = "MODEL_UNAVAILABLE"
     else:
-        model_ok = job_provider in worker_providers
+        if job_provider not in worker_providers:
+            model_error = "WORKER_CONFIGURATION_MISMATCH"
     configured = (
         root is not None
         and root.is_dir()
         and root.resolve() == root
         and (not repair or (enable_repair and not chat))
-        and model_ok
+        and model_error is None
         and job["isolated"] == (isolation is not None and not chat)
     )
     if (
@@ -233,7 +236,7 @@ def _execute_claimed(
             {
                 "run_status": "failed",
                 "verification_status": "not_run",
-                "error_code": setup_error or "WORKER_CONFIGURATION_MISMATCH",
+                "error_code": setup_error or model_error or "WORKER_CONFIGURATION_MISMATCH",
             },
             "run.failed",
         )

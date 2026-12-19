@@ -59,6 +59,8 @@ class ModelConfig(StrictConfig):
 
     @model_validator(mode="after")
     def output_fits_context(self) -> "ModelConfig":
+        if self.provider == "deepseek" and self.reasoning_effort == "minimal":
+            raise ValueError("DeepSeek does not support minimal reasoning_effort")
         if self.provider == "gemini" and (
             self.model.lower().startswith("deepseek-")
             or urlsplit(self.base_url).hostname == "api.deepseek.com"

@@ -223,6 +223,14 @@ def catalog_payload(
     return items, default_model
 
 
+class ModelSelectionError(ValueError):
+    """Stable reason for rejected workbench selections, including persisted jobs."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def resolve_selection(
     default_provider: str,
     *,
@@ -236,22 +244,28 @@ def resolve_selection(
     if model is not None:
         spec = _SPECS_BY_ID.get(model)
         if spec is None:
-            raise ValueError(f"Unsupported model: {model}")
+            raise ModelSelectionError("MODEL_RETIRED", f"Unsupported model: {model}")
         if provider is not None and provider != spec.provider:
-            raise ValueError(f"Model {model} does not belong to provider {provider}")
+            raise ModelSelectionError(
+                "MODEL_PROVIDER_MISMATCH", f"Model {model} does not belong to provider {provider}"
+            )
     else:
         chosen_provider = provider or default_provider
         default_id = _DEFAULT_MODEL_BY_PROVIDER.get(chosen_provider)
         if default_id is None:
-            raise ValueError(f"Unsupported provider: {chosen_provider}")
+            raise ModelSelectionError("MODEL_UNAVAILABLE", f"Unsupported provider: {chosen_provider}")
         spec = _SPECS_BY_ID[default_id]
 
     if available_providers is not None and spec.provider not in available_providers:
-        raise ValueError(f"Model {spec.label} is not configured on this workbench")
+        raise ModelSelectionError(
+            "MODEL_UNAVAILABLE", f"Model {spec.label} is not configured on this workbench"
+        )
 
     if not spec.thinking_options:
         if reasoning_effort is not None:
-            raise ValueError(f"Model {spec.label} does not accept thinking levels")
+            raise ModelSelectionError(
+                "MODEL_EFFORT_UNSUPPORTED", f"Model {spec.label} does not accept thinking levels"
+            )
         return spec.provider, spec.model, None
 
     if reasoning_effort is None:
@@ -259,7 +273,8 @@ def resolve_selection(
     else:
         valid_ids = {opt.id for opt in spec.thinking_options}
         if reasoning_effort not in valid_ids:
-            raise ValueError(
+            raise ModelSelectionError(
+                "MODEL_EFFORT_UNSUPPORTED",
                 f"Thinking level {reasoning_effort!r} is not supported for {spec.label}"
             )
         chosen_effort = reasoning_effort

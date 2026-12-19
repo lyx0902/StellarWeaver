@@ -419,6 +419,14 @@ CLI 和 Web 的恢复证据区分未进入执行、现态符合前置条件、�
 - **协议与搜索适配**：[openai_compatible.py](../src/stellarweaver/providers/openai_compatible.py) 为 `gemini-helium` 开放 `minimal` 透传（非 Helium 模型直接构造 `minimal` 时安全降级为 `low`）、`disable_thinking=True` 降档至 `minimal`，并将 `google_search` 支持白名单更新为 `{"gemini-4-neon", "gemini-helium"}`（原生 `generateContent` 仍使用 `thinkingLevel="low"`）。
 - **验证记录**：全量离线单测 **683 通过、5 跳过**（含 [test_gemini_web_models.py](../tests/unit/test_gemini_web_models.py)、[test_web_search_gemini_and_tavily.py](../tests/unit/test_web_search_gemini_and_tavily.py)、[test_provider_boundaries.py](../tests/unit/test_provider_boundaries.py) 与 [test_eval_isolation_parity.py](../tests/unit/test_eval_isolation_parity.py)）；一次性 PostgreSQL 17 集成测试 [test_web_model_selection.py](../tests/integration/test_web_model_selection.py) **2 通过**（覆盖 `gemini-helium` + `minimal` 提交与追问继承、移除后 `gemini-4-hydrogen` 经 API 返回 422、历史入队旧任务经 Worker 以 `WORKER_CONFIGURATION_MISMATCH` 安全收尾）；Edge Playwright [model-selector.spec.ts](../frontend/tests/model-selector.spec.ts) **2 通过**（含 `minimal` 跨模型切回重置及旧 `gemini-4-hydrogen` 会话前端自动回退）；`ruff`、`mypy`（121 文件）与前端构建均通过。
 
+## Web 模型退役与替换（2026-12-19）
+
+本节取代上一节记录的 Hydrogen 自动回退和旧任务通用配置错误行为。已完成轮次保留模型 ID、思考档位和原有收据。续接读取最新轮次，分叉从独立的源轮次选择开始，逐块反馈沿用输入框的选择。模型已移除、未配置或历史模型未知时要求用户手动选择，原档位不兼容时需要重新选档。提交返回 422 后尝试刷新目录，保留草稿且不重发。
+
+- API 在会话事务内核对省略模型参数的请求，默认选择会改变原模型时拒绝。旧版反馈请求未指定替换模型时沿用源轮次。已入队任务按原因报告 `MODEL_RETIRED`、`MODEL_UNAVAILABLE`、`MODEL_EFFORT_UNSUPPORTED` 或 `MODEL_PROVIDER_MISMATCH`，不自动重试其他模型，等待该轮的追问暂停。撤销和独立复验不经过退役模型选择。
+- 共享配置拒绝 DeepSeek 的 `minimal`，保留 Helium 五档。未更改评测入口、配置、预算及 Critic。全量离线单测 688 通过、5 跳过，Ruff 和 mypy 通过。没有执行在线模型请求或正式基准测试。
+- 一次性 PostgreSQL 17 运行模型选择、工作台升级、运行中输入、数据库和稳定性五组测试，共 47 通过。Edge 在本地构建产物和模拟 API 上验证模型选择、桌面与窄屏布局、工作台升级、实时计划与 Diff、撤销与历史展示，共 20 通过。生产构建通过，主 JS 包仍有体积提示。见 [配置边界](../tests/unit/test_provider_boundaries.py)、[数据库与模型](../tests/integration/test_web_model_selection.py)、[浏览器模型测试](../frontend/tests/model-selector.spec.ts)。
+
 ## 后续验证
 
 - **Fresh-Context Critic 实验对照与 Phase 2 演进（按需）**：Phase 1 底座已完成并收口，`verified_warnings` 有据告警回传开关已离线就绪；下一步可按需在同一提交上跑冻结候选同条件 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵）实测修复率、误修率与增量开销；如需突破同模型共享盲区，仍转向 **Phase 2 架构升级**（异构更强裁判模型 + 硬只读交付物快照隔离）。
