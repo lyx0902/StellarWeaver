@@ -348,7 +348,7 @@ Web 消息按 `position` 排序，作用域是同一租户、线程和运行。�
 
 当前 Compose 项目沿用既有 `stellarweaver-compose_postgres_data` 和 `stellarweaver-compose_workbench_state` 两个卷。数据库卷在容器内挂载到 `/var/lib/postgresql/data`。worker 在 `/state` 保存 worktree 和制品，API 只读挂载同一状态卷回查输出。其他部署的卷名以 `SW_WORKBENCH_POSTGRES_VOLUME` 和 `SW_WORKBENCH_STATE_VOLUME` 为准。
 
-备份前排空写入任务并停止 API 与 worker，保留数据库服务。用 `pg_dump -Fc` 导出数据库，同一批备份保存工作区状态卷和部署配置。恢复演练使用独立目标数据库和独立状态卷，先检查 `pg_restore --exit-on-error`、迁移版本和历史计数，再核对登录、租户边界和历史线程续接。已完成的阶段验收见[Harness 验收记录](HARNESS_ACCEPTANCE.md#当前实现进度核对)。
+备份前排空写入任务并停止 API 与 worker，保留数据库服务。用 `pg_dump -Fc` 导出数据库，同一批备份保存工作区状态卷和部署配置。恢复演练使用独立目标数据库和独立状态卷，先检查 `pg_restore --exit-on-error`、迁移版本和历史计数，再核对登录、租户边界和历史线程续接。已完成的阶段验收见[Harness 验收记录](ACCEPTANCE.md#当前实现进度核对)。
 
 生产恢复状态卷时，应保留容器内 `/state` 挂载路径与原目录层级：隔离 worktree 的 `.git` 与 `base.git/worktrees/*/gitdir` 存在双向绝对路径引用。Docker 卷名或宿主机存储位置可以变更，只要容器仍按 `/state` 与原布局挂载即可；若变更容器内挂载路径，需单独核验并更新 worktree 指针。
 

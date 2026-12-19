@@ -12,7 +12,7 @@ uv run --offline python -m stellarweaver.demo
 
 默认 provider 为可脚本化的 FakeModel。使用真实模型时，将仓库根目录的 [.env.example](../.env.example) 复制为 `.env`，设置 `STELLARWEAVER_API_KEY`。用 [配置模板](../stellarweaver.example.toml) 生成配置后，通过 `--config <路径>` 显式选择。`run`、`chat` 与 `resume` 默认忽略目标工作区的 `stellarweaver.toml` 配置项并提示被忽略的字段。确认该工作区可信时，也可以传 `--trust-workspace` 接受其配置及相应的扩展信任范围。进程环境优先于 dotenv。`--env-file` 可显式选择凭据文件。普通 CLI 启动时优先查找启动目录的 `.env`，再按配置回退到工作区。
 
-`doctor` 显示配置来源和工作区保护范围。CLI 会话保留配置来源、摘要及能力快照，便于核对启动和恢复时的实际边界。编辑工具保护 `stellarweaver.toml`，实际加载的配置、策略、凭据和扩展配置在工作区内还会做精确路径保护。 [权限矩阵与验收](HARNESS_ACCEPTANCE.md)
+`doctor` 显示配置来源和工作区保护范围。CLI 会话保留配置来源、摘要及能力快照，便于核对启动和恢复时的实际边界。编辑工具保护 `stellarweaver.toml`，实际加载的配置、策略、凭据和扩展配置在工作区内还会做精确路径保护。 [权限矩阵与验收](archive/07_ACCEPTANCE.md#p01-权限边界与-p02-恢复验收2026-12-06)
 
 ```powershell
 uv run stellarweaver doctor --check-model --provider deepseek --env-file .env
@@ -48,7 +48,7 @@ uv run stellarweaver resume SESSION_ID --provider deepseek --env-file .env --pro
 
 `read-only` 供源码阅读。`ask` 按策略请求确认。`workspace-edit` 允许受控文件编辑，命令仍走相应授权规则。需要交互批准的操作在无 TTY 时停止。本地 stdio MCP 的发现、调用及关闭流程由[集成测试](../tests/integration/test_mcp_extensions.py)覆盖。配置字段见[示例配置](../stellarweaver.example.toml)，加载与协议边界见[架构](ARCHITECTURE.md#模型上下文与扩展)。
 
-在 Git 工作区可使用 `[execution]` 的 `backend = "docker"` 和固定本地镜像启用断网沙箱。设置 `allow_argv = true` 才会向模型公开沙箱里的通用命令工具，命令仍需授权。`[harness]` 可单独开启开发工具、Python 代码导航和修复反馈。工作台与评测的开关及验证口径见 [M5–M8 验收](HARNESS_ACCEPTANCE.md#m5-m8-沙箱与修复工具2026-11-21)。
+在 Git 工作区可使用 `[execution]` 的 `backend = "docker"` 和固定本地镜像启用断网沙箱。设置 `allow_argv = true` 才会向模型公开沙箱里的通用命令工具，命令仍需授权。`[harness]` 可单独开启开发工具、Python 代码导航和修复反馈。工作台与评测的开关及验证口径见 [M5–M8 验收](archive/07_ACCEPTANCE.md#m5-m8-沙箱与修复工具2026-11-21)。
 
 需要用工作台验证 StellarWeaver 自身时，可从仓库根目录构建专用镜像。镜像包含锁定的项目依赖、pytest、pytest-asyncio 和 Ruff。执行时从任务快照读取源码，pytest 只显式加载镜像中安装的异步插件，容器保持断网。
 
@@ -88,6 +88,14 @@ Enter 提交，Shift+Enter 换行。任务运行期间，发送按钮会变成�
 - 「已加入本轮」表示消息已持久化并加入上下文。「已随模型请求发送」对应主模型请求开始事件，不能证明模型遵循了要求。可在运行日志、收据和导出记录里核对。
 - 失败、中断、额度不足、验证失败或无法确认操作结果时，追问会暂停。检查工作区后，可用「取回草稿」手动重新提交。未消费的补充不会自动投递到其他轮次。
 - 只读项目仍按原模式执行。消息不能修改模型、工作区或授权。补丁复验、撤销、只读观察者、CLI 和评测 Agent 不提供此入口。历史分叉继续只恢复选定轮次的文件快照，新线程不会接收旧队列。
+
+### 实时改动与取消
+
+在运行中的项目任务里点击「改动」查看最近一次采样。绿色和红色数字分别是已统计的新增、删除行数。空文件计为零，二进制或非 UTF-8 内容、超出读取上限、非普通文件、读取失败和已消失的文件显示各自的状态。无法可靠计数时只合计其余文件，全部无法计数时显示「行数未知」。
+
+「差异已截断」表示预览受限，已完整计数的行数仍然有效。「行数统计不完整」表示合计未覆盖所有文件。Git 扫描整体失败时，页面会标注上次可用的结果，下一次成功采样后刷新。实时预览只在相关工具完成后更新。最终交付范围以任务结束后的报告为准。
+
+如果任务在验证完成、结果落库前被取消，历史检查仍可查看。取消会解除验证凭据与快照的绑定，已通过的验证标为过期，等待本轮的追问暂停。
 
 ### 历史模型与切换
 
@@ -139,7 +147,7 @@ $publishedReport = 'D:/path/to/experiment-root/reports/tb41-run.json'
 uv run --locked --offline --extra web python -m stellarweaver.web.terminal_experiments $job $publishedReport
 ```
 
-[工作台验收](HARNESS_ACCEPTANCE.md#web-工作台五项改进2026-12-02)
+[工作台验收](archive/07_ACCEPTANCE.md#web-工作台五项改进2026-12-02)
 
 ## 本机 Compose
 
@@ -251,4 +259,4 @@ OIDC 客户端需支持授权码、PKCE S256、`client_secret_basic` 和 RS256 I
 | `admin` | 查看获授权项目的线程、审计和用量，管理该项目的审批及取消，继续自己拥有的线程。 |
 | `viewer` | 读取获授权项目的运行、报告和补丁。 |
 
-成员默认最多 3 个活跃运行、每个成员同时领取一个任务、每分钟最多创建 20 个新运行。`active_limit`、`weekly_tokens` 可按成员设置。`SW_G5_EXECUTOR_SLOTS` 控制执行容量。管理面板展示 UTC 周配额和项目审计，历史明细仍按 UTC 日聚合。变更成员配置时先排空任务，再重启 API 与 worker。团队 OIDC 验证范围见[实施与验收记录](HARNESS_ACCEPTANCE.md#当前实现进度核对)。
+成员默认最多 3 个活跃运行、每个成员同时领取一个任务、每分钟最多创建 20 个新运行。`active_limit`、`weekly_tokens` 可按成员设置。`SW_G5_EXECUTOR_SLOTS` 控制执行容量。管理面板展示 UTC 周配额和项目审计，历史明细仍按 UTC 日聚合。变更成员配置时先排空任务，再重启 API 与 worker。团队 OIDC 验证范围见[实施与验收记录](ACCEPTANCE.md#当前实现进度核对)。

@@ -1,31 +1,62 @@
-# 后续路线图
+# StellarWeaver 演进路线图
 
-当前交互与执行主链路已完成 CLI M0–M5、工作台 G0–G11、Harness M0–M10、**N 阶段（Batch 1–3）与上下文三项优化**，以及 **Harness Phase 1–3a、Web Compose 开关同步、TB 4.1 19 题首轮基线（`5/19 = 26.3%`）、Batch 1 工程降耗回归（`3/8`，缓存 `98.90%`、`0` 前缀偏移、`-64.9%` 未缓存输入）及 Fresh-Context Adversarial Critic Phase 1（`f13b194` / `0206fc2` / `dcbd9e6`）与 `shadow` 诊断实测**。 [当前实现与验收](HARNESS_ACCEPTANCE.md#当前实现进度核对) · [历史开发进度](archive/PROGRESS.md)
+> **当前基线（截至 2026-12-19）**：CLI M0–M5、Web 工作台 G0–G16（含多模型切换 DeepSeek Flash / Gemini 4 Neon / Gemini Helium、退役模型保护、双引擎网页搜索、运行中补充与排队追问、LSP 写后诊断、交卷需求复核、实时计划与 1.5s 有界实时 Diff）、安全与联合恢复 P0.1–P0.2、Terminal-Bench 4.1 Harbor 适配与 Critic Phase 1、SWE-bench Lite `dev` 23 题收官，以及跨版本评测行为一致性离线回归体系（`@pytest.mark.eval_regression` 47 项 / 11 份三层基线 / 前次全量单测 736 项通过）均已完成。完整已落地记录见 [07_SUMMARY.md](archive/07_SUMMARY.md)，新周期验收记录见 [ACCEPTANCE.md](ACCEPTANCE.md)。
 
-## 推进计划阶段清单
+本文只维护**尚未完成且在当前推进序列中的事项**，采用 `A / B / C` 三条清晰主线编号（不再复用历史文档中的重叠 `P0/P1/P2` 编号）。明确跳过或暂不列入当前路线图的事项收于文末。
 
-| 阶段 / 优先级 | 任务内容 | 状态与验收口径 |
-| --- | --- | --- |
-| **已归档** | SWE-bench Lite `dev` 23 题全量收官 | **已收官存档**：完成 6 仓库分批 `full` 实跑与官方评分，23/23 产出合法补丁（原始 **9/23 = 39.1%**，剔除 8 题上游镜像腐化后 **9/15 = 60.0%**，均摊 ¥0.20/题）。因官方镜像依赖腐化与私有白盒测试过拟合，**不再推进 `test` 300 题或进一步消融**；完整归因与历史记录已归档至 [SWEBenchLiteEval.md](SWEBenchLiteEval.md)。 |
-| **已完成** | Phase 1–3a、TB 4.1 冒烟与 A/B、19 题首轮基线及 Batch 1 工程降耗回归 | **已完成**：完成 5 题冒烟 **2/5**、4-trial `completion_evidence_reminder` A/B（`vf2` 修至 `60/60`）与 `fast-agent` 19 题公开子集首轮单次 `pass@1` 基线 **`5/19 (26.3%)`**（`19/19` 零异常、谷期估计 `¥34.92`）。随后落地 Batch 1 离线修复（`terminal-minimal` 单事务工具去重投影、一次性 `model_note`、`PrefixCacheAuditor` 摘要化与 `v1/v2` 指纹），经 **7 近失 + 1 哨兵** 实测验证 **`3/8`**（近失 `2/7` 翻盘、哨兵 `15/15` 零回归、前缀偏移 `397 → 0`、工具消息均重 `-57.4%`、压缩 `5 → 2`、未缓存输入 **`-64.9%`**、缓存 **`98.90%`**、总费 **`-11.7%`**；两轮跨提交累计 **`7/19`** 独立解出、23 题并集 **`9/23`**，明确非单次 `pass@1`），并冻结提醒文案调优（停止无收益 `v1` 补跑）。详见 [TerminalBench4.1Eval.md](TerminalBench4.1Eval.md) 与 [TB4.1Subset23.md](TB4.1Subset23.md)。 |
-| **下一步 · P0（路线 A）** | 按需在 `5bb1a4d` 谷期刷新 **TB 4.1 `fast-agent` 19 题**主基线 | 38 个预拉镜像与 `delete: false` 本地环境已就绪。按需在夜间谷期用 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 重跑 19 题获取更新后总分（受益于 `-64.9%` 未缓存输入，预计谷期总费压至 **~¥28–¥32**），仍与 4 题专项及 7+1 回归分开独立汇报。 |
-| **进行中 · P1** | Fresh-Context Adversarial Critic 判据校准与 `active` 翻盘验证 | **Phase 1 + `shared` 共享预算已合入（`dcbd9e6`）**：完成容器包级探针预检与 `limited`/`shared + shadow` 诊断（`valid=True`、`0` 脏写；`session-window-debug` 独立复现了未发射 session 被回收和全局水位偏离设计约束两个反例，归档候选 `events.py:72`，逐项因果及修复效果待验证，当轮被降级为 `warning`）。下一步统一主动审校与超时总结判级及提示词级独立来源约束并拦截 `pass + blocking`，先用 `shared + shadow` 验证稳定给出带收据 `fail`（配 `mvcc` 防误报对照），再测 `shared + active` 交接与补修；长程降本可选再测 `telecom` / `photonic` 压缩阈值。 |
-| **可选 · P2** | Terminal-Bench 4.1 63 题无 GPU 全量复核（按需） | 待 19 题新基线稳态后按预算决定是否扩展至 63 题无 GPU 全量跑榜。 |
+---
 
-评测体系配置参数与命令行参考见 [EVALUATION.md](EVALUATION.md)，23 题档案与同模型标杆见 [TB4.1Subset23.md](TB4.1Subset23.md)。
+## 主线 A｜评测基准与 Agent 研究
 
-## 评测完成后的延迟实现项（Post-Eval Backlog）
+| 编号 | 优先级 | 任务内容 | 当前起点与验收门槛 |
+| --- | --- | --- | --- |
+| **A1** | **P0** | **TB 4.1 `fast19` 新单次基线刷新与独立留出集冻结** | 38 个本地镜像与 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 已就绪，当前历史单次 `pass@1` 为 `5/19`（跨迭代累计 `8/19` 不替代单次分母）。<br>**目标**：① 固定当前主线提交、关闭 Critic、在谷期跑完完整 19 题得到可复现的新单次 `x/19`；② 在未参与项目调参/回归的题库中预先冻结 **8–12 题独立留出集**（记录选题规则、分层依据、随机种子与清单摘要），供后续单变量改进做防过拟合验证。 |
+| **A2** | **P1** | **Harbor 历史制品重评分小试** | Harbor `0.25.0` 已支持原生重评分，SWE-bench 侧已有 `evaluate --rescore`。<br>**目标**：从既有 TB 4.1 归档选取 **1 过 + 1 未过**、制品完整的 2 个试次，先用原 verifier 同版复评核对稳定性，再在遇到兼容新版 verifier 时定位变化原因；严格验证候选摘要一致且新增模型请求为 `0`。 |
+| **A3** | **P1** | **Fresh-Context Critic Phase 2（回传对照、硬只读隔离与异构裁判）** | Phase 1 底座与 `verified_warnings` 开关已离线就绪；已知共享 `/app` 下父遗留文档易致确认偏误，同模型易将缺陷降级为 `warning`。<br>**分阶段推进**：<br>· **2A**：同提交冻结候选 A/B（`session-window-debug`、`fin-saccr-rwa`、零告警哨兵与误修哨兵），实测 `verified_warnings` 与 `blocking` 混合回传的检出率、复核率、修复率、误修率、回退率与增量费用；<br>· **2B**：候选交付物按允许清单挂载至**硬只读视图**，验证消除锚定效应；<br>· **2C**：引入已接入的 **Gemini 4 Neon / Helium** 作为异构强裁判对比同模型 DeepSeek；<br>· **2D**：通过 `shadow` 后开展**等总预算 `active` vs 无 Critic** 官方得分对照，仅在出现可复现净增且回退可控时扩量。 |
+| **A4** | **P1** | **基于证据重要性的混合上下文管理** | 现有上下文管线已含实报校准、粘性检查点、最新 2 轮保护与 Web `read_archived_output`。<br>**目标**：建立结构化 `TaskState` 与显式证据优先级（永久目标/约束 → 失败测试/反例 → 当前补丁/有效检查 → 可归档普通输出）；先实现确定性归档召回（`recall_evidence` / `search_task_history`），再在 32k/64k 紧窗口下三组对照（基线压缩 vs 确定性召回 vs 召回 + 模型重排），确保选择器异常或超窗时确定性回退。 |
+| **A5** | **P2** | **基于运行轨迹的受控 Harness 优化** | 依托现有运行收据、评测归档与离线回归门禁。<br>**目标**：建立标准失败分类账本（提前交卷、无效循环、上下文证据缺失、工具失败、权限不一致、中断、基础设施/verifier 异常），按「同题成败对照 → 可证伪单因素假设 → 可关停小变更 → 离线门禁 + 开发/留出双验证 → 人工合入」闭环运作。 |
+| **A6** | **可选** | **Terminal-Bench 4.1 63 题无 GPU 全量复核** | 待 A1 的 19 题新基线稳态且预算批准后再按需执行。 |
 
-以下高价值架构灵感来自外部同类 Agent 实操对比（如 `RuoCun`），为避免评测期破坏稳定性或引入基准污染，**统一延后至 19 题基准实测完成后推进**：
+相关基准手册与 23 题档案：[EVALUATION.md](EVALUATION.md) · [TB4.1_SUBSET.md](TB4.1_SUBSET.md) · [TB4.1_EVAL.md](TB4.1_EVAL.md)。
 
-- **Web `ArchiveRead` 已接入**。当前实现覆盖运行内已留存的命令标准输出和标准错误。更通用的上下文归档及其他入口仍可单独评估。 [工作台验收](HARNESS_ACCEPTANCE.md#web-工作台五项改进2026-12-02)
-- **`fork_agent`（继承父前缀的缓存共享子代理）**：重构 `ExplorationAgent` 及未来独立 `Reviewer` 子代理，采用深拷贝父消息前缀（修复未闭合 `tool_calls`、兼容 `reasoning_content`）并在尾部追加子任务提示的方案，使子代理首轮即可命中 ~99% Prefix Cache，破解冷启动 0% 缓存成本瓶颈。
-- **托管后台 Shell 轮询与带证据校验的项目经验记忆（仅日常 Web/CLI 工作台）**：为长耗时构建/本地服务增加带终态收据的异步轮询工具，并探索显式开关下的受控经验记忆（每条绑定适用条件、测试证据与源文件指纹校验；**严格禁止在基准评测模式开启**）。
+---
 
-## 架构与工作台后续演进
+## 主线 B｜Web 工作台与 CLI 产品能力
 
-- **线程历史轮次分叉（`N6-a`）已接入**。在有快照收据的已完成项目轮次上可以创建独立线程，以历史文件快照为起点开始新对话。
-- **前端流式与状态架构优化**：在 SSE 接收层合并高频 `assistant.delta` 减少重渲染，将根组件状态拆分为独立 Hook，并支持大补丁 Diff 折叠与探索子 Agent 过程的折叠展示。
-- **应用验证与交付闭环**：演练 IDE 应用补丁后回传验证证据、PostgreSQL 与状态卷的联合备份恢复，以及在隔离环境管理开发服务与页面验证证据。
-- **扩展与生产部署**：评估 Web 运行时 MCP 接入的信任与生命周期边界，验收实际组织 OIDC 身份源、HTTPS 与跨平台部署。
-- **Web 原生 Critic 暂缓**。 [工作台验收](HARNESS_ACCEPTANCE.md#web-工作台五项改进2026-12-02)
+> **隔离原则**：下列日常开发体验能力默认仅服务于 Web 工作台与交互式 CLI，严禁开启或泄漏至任何基准评测入口（由 `@pytest.mark.eval_regression` 离线门禁强制校验）。
+
+| 编号 | 优先级 | 任务内容 | 实施重点与验收边界 |
+| --- | --- | --- | --- |
+| **B1** | **P1** | **受控项目/用户记忆与跨会话全文检索** | 在 Web PostgreSQL（强制租户 RLS）与 CLI SQLite 中保存可审核的项目约定、架构决策与用户偏好；仅在会话启动时注入**冻结快照**以保护 Prefix Cache，并在变更源文件指纹后标记需复核；配套 `search_session_history` 全文检索（不引入向量数据库）。评测入口强制禁用。 |
+| **B2** | **P1** | **托管后台进程工具与 Web 后台面板** | 新增 `start_process`、`read_process_output`、`wait_process`、`stop_process`、`list_processes`，面向长耗时构建、测试监视器与本地服务，保持进程组 / Windows Job Object 强清理与终态收据；Web 侧配套后台任务状态面板与停止控制。 |
+| **B3** | **P1** | **Web 单任务软预算提醒与收敛引导** | 当前 Web 仅受单次 200k 窗口与周额度约束，导致 `SW_WEB_BUDGET_GUIDANCE` 在收据中标为「当前不适用」。新增可选单运行软预算（Token / 费用 / 时长）提醒，在不强杀任务的前提下帮助长程工作台任务及时收敛。 |
+| **B4** | **P1** | **会话树、多模型方案对比与前端性能优化** | 将 G13 历史分叉升级为可视会话分支树与分支摘要，支持同任务跨模型对比（如 DeepSeek Flash vs Gemini 4 Neon / Helium）；同步收口前端 SSE `assistant.delta` 合并渲染、根状态拆分为独立 Hook、拆分超 500 kB 主 JS 包及大补丁/探索过程折叠。 |
+| **B5** | **P1** | **共享 Runtime 生命周期 Hook 扩展** | 在现有 `PreToolUse`/`PermissionRequest`/`PostToolUse` 之上分阶段扩展：① 先以只读观察收据接入 `SessionStart`、`TaskStart`、`PreCompact`/`PostCompact`、`TaskCompleted`、`TaskFailed`；② 试点服务端 `PreResume` 恢复前授权与配置核对；③ 最后在具备安全预览的动作上按需试点受限 `ask`/`deny`，保障异常前置回调零副作用且可按配置独立停用。 |
+
+---
+
+## 主线 C｜P2 独立安全与架构专项（瓶颈驱动按需立项）
+
+以下专项改动面或运维复杂度较高，遵循「先出现可量化瓶颈、再小范围试点」原则立项：
+
+- **C1｜LSP 独立受限隔离环境**：将 Python / TypeScript 语言服务器迁出 Worker 进程至独立受限隔离容器，配置容器级内存与 PID 配额、禁用不受信任的项目级配置/插件加载，并补齐 Windows 子进程树回收审计。
+- **C2｜`fork_agent` 父前缀共享子代理与活容器克隆**：优先验证探索子 Agent 在已闭合工具事务边界复刻父消息前缀（首轮命中 ~99% Prefix Cache、解决冷启动成本）；活容器克隆（类 `TimeTravelContainer`）仅在实测证明服务启动耗时构成主要瓶颈时切入。
+- **C3｜生产级评测行为指纹契约 `effective_behavior_sha256`**：将测试层已验证的「有效行为快照」沉淀为独立版本化的生产评测契约（并列维护 `config_sha256`、`effective_behavior_sha256`、`tools_sha256`、`system_prompt_sha256`、`source_sha256`），保证兼容历史 Manifest 与冻结配置校验。
+- **C4｜外部安全套件准入评估**：核对 `CodeIPI` 与 `RepoGuardBench` 的许可、数据固定版本、隔离与官方判定语义，评估是否纳入独立外部安全评测（见 [SECURITY.md](SECURITY.md#外部套件可行性)）。
+
+---
+
+## 暂缓与不列入当前路线图的事项
+
+以下方向已基于实测数据明确放弃/收官，或在当前阶段投入产出比不足而**不列入近期开发计划**（后续若需求或瓶颈变化可重新评估）：
+
+- **已按实测证据明确跳过 / 收官**：
+  - `terminal-minimal` Phase 3b 四工具扩展与轻量容器 PTY（5 题 610 次 `bash` 零编辑摩擦、实报缓存 97.58%，维持单 `bash`）。
+  - SWE-bench Lite `test` 300 题全量与进一步消融（受限于上游官方镜像腐化与白盒测试过拟合，已在 `dev` 23 题收官归档，见 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)）。
+  - Web 原生 Critic（暂缓，实验看板继续只读展示评测侧 Critic 报告）。
+- **暂缓推进的产品与扩展设想**：
+  - `SkillWeave` 技能图谱瘦身与 DAG 工作流编排移植（普通对话全局 Skills 目录隔离已先行落地，项目模式轻量目录瘦身按需再议）。
+  - 从成功任务自动提炼 Skills 草稿与 Curator 生命周期维护。
+  - Web 运行时 MCP 接入、IDE 应用补丁后验证回传、持久工作台开发容器、跨组织生产级 OIDC/HTTPS 正式上线验收。
+- **当前明确不投入的方向**：
+  - 大规模多 Agent 自主协作群（Swarm）、全自动自我修改 Harness、全入口默认开启 Critic、一次性重构为重型外部插件平台，以及早期引入独立向量数据库或知识图谱。

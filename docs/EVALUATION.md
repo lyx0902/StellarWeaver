@@ -3,13 +3,14 @@
 本文档是 StellarWeaver 双评测体系的工程技术参考，系统说明核心回归复现入口、**Terminal-Bench 4.1（Harbor 原生评测器）** 的执行链路与全部冻结参数，以及 **SWE-bench Lite（批量评测器与契约校验）** 的流水线设计。
 
 > **相关文档**：
-> - Terminal-Bench 4.1 实测冒烟与 A/B 报告：[TerminalBench4Eval.md](TerminalBench4.1Eval.md) · 23 题基准档案与同模型标杆：[TB4.1Subset23.md](TB4.1Subset23.md)
-> - SWE-bench Lite `dev` 23 题报告与历史归档：[SWEBenchLiteEval.md](SWEBenchLiteEval.md) · 历史 20 题内部评测：[00_Sample_Run.md](archive/00_Sample_Run.md)
-> - Harness 各阶段功能与回归验收：[HARNESS_ACCEPTANCE.md](HARNESS_ACCEPTANCE.md)
+> - Terminal-Bench 4.1 实测冒烟与 A/B 报告：[TB4.1_EVAL.md](TB4.1_EVAL.md) · 23 题基准档案与同模型标杆：[TB4.1_SUBSET.md](TB4.1_SUBSET.md)
+> - SWE-bench Lite `dev` 23 题报告与历史归档：[SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)
+> - Harness 新周期验收：[ACCEPTANCE.md](ACCEPTANCE.md) · 截至 2026-12-19 改进总账：[07_SUMMARY.md](archive/07_SUMMARY.md) · 后续路线图：[ROADMAP.md](ROADMAP.md)
 
 ## 目录
 
 - [复现入口](#复现入口)
+- [跨版本评测行为一致性离线回归](#跨版本评测行为一致性离线回归)
 - [Terminal-Bench 4.1 与 Harbor 评测体系](#terminal-bench-41-与-harbor-评测体系)
 - [SWE-bench Lite 批量评测体系（已归档参考）](#swe-bench-lite-批量评测体系已归档参考)
   - [统一评测协议](#统一评测协议)
@@ -37,6 +38,34 @@ Push-Location frontend; npm exec -- tsc --noEmit; Pop-Location
 ```
 
 > 本地工具安全边界与固定安全夹具复现命令见 [SECURITY.md](SECURITY.md#本地工具边界评测)。注意在受限容器/沙箱内跑 `pytest` 时，需确保工作区外临时目录与 Git 路径可读；本机 Windows 环境默认 `D:\Git\cmd` 不在受限沙箱 PATH 时，可前置加入 PATH 后运行。
+
+---
+
+## 跨版本评测行为一致性离线回归
+
+为防止日常 Web 工作台升级、新模型接入或共享 Runtime 改动在不知情的情况下改变评测 Agent 行为（如早期 `9c97d2a` 因新增 `provider_extra=None` 空字段导致 DeepSeek 预算估算漂移 `+1,488` 并提前触发压缩），仓库在纯测试层维护一套零 API 费用、零生产代码侵入的跨版本行为一致性回归体系（[tests/fixtures/eval_regression/](../tests/fixtures/eval_regression/README.md)）：
+
+- **三层 11 份离线冻结基线**：
+  - **5 份有效配置基线**（`tb41_fast19`、`tb41_shared_shadow`、`tb41_shared_active`、`swe_baseline`、`swe_full`）：读取仓库真实 `deploy/harbor-tb41-*.yaml`（校验单 Agent 与类名 `StellarWeaverHarborAgent`）及 `swebench.RunConfiguration.from_manifest()`，强锁模型参数、`request_timeout_seconds`、`effective_stream`、`ExecutionConfig`、工具名称/顺序与 Schema SHA-256、System Prompt / 完成提醒 / Critic 模板 SHA-256、全部已启用开关与有效数值参数（含 `fresh_context_critic_stall_rounds`、`stream_repetition_max_retries`、SWE 探索预算与 Critic 分模式阈值），仅忽略未启用的 Web 默认 `False` 布尔开关。
+  - **5 份完整外发 HTTP 请求包基线**（`wire/*.json`）：经真实 `StellarWeaverHarborAgent.run()` 与真实 `swebench.solve_task()`（含真实冻结 `policy.json` 授权 `run_visible_tests`）离线捕获并归一化后跨版本冻结，覆盖全部顶层字段、System Prompt、动态 `task_evidence`/`budget_guidance`、`reasoning_content`、工具调用与返回、完成提醒与 Critic 回传正文。
+  - **1 份上下文压缩结果基线**（`context_compaction.json`）：冻结 `cd1ca7c` 20 组 Bash 临界压缩结果（`355,533 -> 234,673`、保留工具 ID `7..19`、`projection_sha256`）及 `tb41_fast19` / `swe_baseline` / `swe_full` 真实 System Prompt + 工具 Schema 下 `ContextManager.build()` 跨阈值压缩结果。
+- **两份核心离线回归套件**：
+  1. [test_eval_behavior_baselines.py](../tests/unit/test_eval_behavior_baselines.py)：5 套配置基线与字段分类完备性检查、Harbor YAML 解析器对照、默认关闭 Web 开关兼容与 LiteLLM 环境变量恢复、5 套真实入口 DeepSeek `stream=True` 外发请求包基线比对（含 `trial-report.json` 实际落盘一致性、工具调用嵌套字段完整保留及 SWE `baseline`/`full` 真实授权执行 `run_visible_tests` 校验），以及经真实 `StellarWeaverHarborAgent.run()` 贯通的 Critic 端到端矩阵（结构化 `verified_receipts`、未匹配收据剥离、16 条多发现 3600 字符截断边界与逐条块级收据绑定、`critic.skipped` 精确原因 `insufficient_model_calls`、工作区变更阻断、默认 `blocking_only` 隔离与共享预算用量对账）。
+  2. [test_eval_context_and_traces.py](../tests/unit/test_eval_context_and_traces.py)：上下文压缩结果基线与真实三端 `ContextManager.build()` 临界矩阵、`terminal-bash` 去重投影与头尾截断、校准系数、`sticky_context_checkpoint` 复用、Critic 回传后压缩；经真实入口贯通的多轮轨迹（Bash 失败/超时、重复失败精确终止态 `failed` / `6 identical tool failures`、`length` 续写 + 503 重试 + v2 估算/实报/零字节断连分桶用量对账、SWE 无授权 `denied` 拒停 vs 恢复）；以及 13 项进程内真实故障注入与脚本防空跑验证（覆盖 `Harbor.run` 损坏、流式关闭、`stall_rounds` 漂移、改写 Provider 外发 System 消息、下调压缩目标比例多丢 1 轮历史、剥离 SWE 授权、复现 `9c97d2a` `+1,488` 漂移、污染工具 Schema / 泄漏 `update_plan`、泄漏厂商键、剥离 Critic 回传收据与 `shadow` 意外唤醒父代理、抑制 `trial-report.json` 落盘、篡改 16 条发现单条摘录、注入 `tool_calls[].function` 嵌套字段与缺省 `arguments` 差异、以及 `refresh_baselines.py` 空检查拦截与共享核心目录溯源）。
+
+常用离线命令（常规 `pytest` 严格只读，绝不自动覆盖基线）：
+
+```powershell
+# 运行全部 P2.1 离线评测行为回归（~8 秒，零 API 费用）
+$env:PATH = "D:\Git\cmd;" + $env:PATH
+.\.venv\Scripts\python.exe -m pytest -m eval_regression -q
+
+# 仅干跑比对 5 套基线差异（不写文件，存在漂移返回退出码 1）
+.\.venv\Scripts\python.exe tests/fixtures/eval_regression/refresh_baselines.py
+
+# 仅在有意且经审核的评测变更后，手工显式刷新基线并附变更原因
+.\.venv\Scripts\python.exe tests/fixtures/eval_regression/refresh_baselines.py --update-baselines --reason "<变更原因>"
+```
 
 ---
 
@@ -146,7 +175,7 @@ uv run --locked --offline python -m stellarweaver.evals.terminal_bench summarize
 
 ## SWE-bench Lite 批量评测体系（已归档参考）
 
-> **状态说明**：SWE-bench Lite 已完成全量 `dev` 23 题验证并正式收官归档（见 [SWEBenchLiteEval.md](SWEBenchLiteEval.md)），后续不再推进 `test` 300 题或消融实验。以下保留其批量评测器与契约校验架构说明，作为工程资产与离线复算参考。
+> **状态说明**：SWE-bench Lite 已完成全量 `dev` 23 题验证并正式收官归档（见 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)），后续不再推进 `test` 300 题或消融实验。以下保留其批量评测器与契约校验架构说明，作为工程资产与离线复算参考。
 
 ### 统一评测协议
 
@@ -232,4 +261,4 @@ uv run --locked python scripts/swebench_eval_helper.py prune-images `
   --recipes $swRecipes --report .validation/workbench-experiment/reports/dev-full-marshmallow.json
 ```
 
-> 单题复现闸门脚本 `stellarweaver.evals.swebench_pilot` 保留用于历史 `marshmallow-1359` 复现对照；23 题 `dev` 实测汇总、3 题冒烟及 Phase 2 历史基线均已完整归档至 [SWEBenchLiteEval.md](SWEBenchLiteEval.md#附录历史试跑与阶段基线归档迁移自-evaluationmd)。
+> 单题复现闸门脚本 `stellarweaver.evals.swebench_pilot` 保留用于历史 `marshmallow-1359` 复现对照；23 题 `dev` 实测汇总、3 题冒烟及 Phase 2 历史基线均已完整归档至 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md#附录历史试跑与阶段基线归档迁移自-evaluationmd)。

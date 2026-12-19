@@ -1,10 +1,10 @@
 # Terminal-Bench 4.1 评测记录（冒烟、A/B 对照、19 题首轮与 7+1 回归归档）
 
-> **阶段状态**：已完成 ① 5 题跨领域 CPU 冒烟（2026-11-25）；② 遥测溯源、验证语义与严格 `TrialLock` 修复（2026-11-26）；③ `completion_evidence_reminder` 4-trial 开关对照实验（2026-11-26）；④ `fast-agent` 19 题公开标准子集首轮完整基线（2026-11-27–28，`5 / 19 = 26.3%`，`19 / 19` 零异常完成）；⑤ Batch 1 离线修复与 **7 近失题 + 1 哨兵 `v2` 联合回归实测**（2026-11-28，`3 / 8`，前缀偏移 `397 → 0`、缓存 **`98.90%`**、未缓存输入 **`-64.9%`**）；⑥ **Fresh-Context Adversarial Critic Phase 1 与共享父预算三段式截止收尾**（`f13b194` / `0206fc2` / `dcbd9e6`，2026-11-28–29，完成零费用真实容器探针预检与两轮 `shadow` 实跑诊断）。23 题双栏分布详见 [TB4.1Subset23.md](TB4.1Subset23.md)。
+> **阶段状态**：已完成 ① 5 题跨领域 CPU 冒烟（2026-11-25）；② 遥测溯源、验证语义与严格 `TrialLock` 修复（2026-11-26）；③ `completion_evidence_reminder` 4-trial 开关对照实验（2026-11-26）；④ `fast-agent` 19 题公开标准子集首轮完整基线（2026-11-27–28，`5 / 19 = 26.3%`，`19 / 19` 零异常完成）；⑤ Batch 1 离线修复与 **7 近失题 + 1 哨兵 `v2` 联合回归实测**（2026-11-28，`3 / 8`，前缀偏移 `397 → 0`、缓存 **`98.90%`**、未缓存输入 **`-64.9%`**）；⑥ **Fresh-Context Adversarial Critic Phase 1 与共享父预算三段式截止收尾**（`f13b194` / `0206fc2` / `dcbd9e6`，2026-11-28–29，完成零费用真实容器探针预检与两轮 `shadow` 实跑诊断）。23 题双栏分布详见 [TB4.1_SUBSET.md](TB4.1_SUBSET.md)。
 > **基准标识**：Harbor `0.25.0` · `terminal-bench/terminal-bench@4.1.0`（官方完整榜单共 66 题；5 题冒烟配置见 [harbor-tb41-smoke5.yaml](../deploy/harbor-tb41-smoke5.yaml)；19 题子集配置见 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml)；7 近失 + 1 哨兵配置见 [harbor-tb41-nearmiss7-v2.yaml](../deploy/harbor-tb41-nearmiss7-v2.yaml)；Critic `shadow` 诊断配置见 [harbor-tb41-critic-shadow-diag.yaml](../deploy/harbor-tb41-critic-shadow-diag.yaml) 与 [harbor-tb41-critic-shared-shadow.yaml](../deploy/harbor-tb41-critic-shared-shadow.yaml)）。
 > **运行窗口**：2026-11-25 18:10–21:02 / 2026-11-26 18:41–21:04（5 题冒烟与 4-trial A/B，单并发，本机 Docker ~7.5 GiB）；2026-11-27 23:05–2026-11-28 08:58（19 题子集，单并发，WSL2 Docker VM `9.71 GiB` / `9.48 GB` 容器上限，38 镜像本地预拉取）；2026-11-28 11:33–15:03（7+1 `v2` 联合回归）；2026-11-28 22:08–2026-11-29 00:20（Critic `limited + shadow` 2 题与 `shared + shadow` 单题诊断，单并发）。
 
-相关技术参考：[评测体系与运行器技术指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [TB 4.1 23 题基准档案与同模型标杆](TB4.1Subset23.md)
+相关技术参考：[评测体系与运行器技术指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [TB 4.1 23 题基准档案与同模型标杆](TB4.1_SUBSET.md)
 
 ---
 
@@ -79,7 +79,7 @@
 ### 2.4 冒烟验证与后续迭代决策
 
 #### 2.4.1 正式决策：跳过 Phase 3b（保持单 `bash` MVP）
-5 道跨领域任务合计执行 **610 次 `bash`**，3 道未通过题目的瓶颈全部在于极限加速比、数值 PDE 精度与并发语义细节，**0 例因 `sed`/heredoc 改大文件转义翻车或编辑摩擦导致失败**；同时单 `bash` 工具极简 Preamble 将实报 Prefix Cache 稳定在 **97.58%**。按 [StellarWeaver_Harness_Roadmap.md](StellarWeaver_Harness_Roadmap.md) 的实证闸门，**暂不实施 Phase 3b**（容器版 `read_file`/`edit_file`/`write_file`），继续沿用 Phase 3a 单 `bash` 方案。
+5 道跨领域任务合计执行 **610 次 `bash`**，3 道未通过题目的瓶颈全部在于极限加速比、数值 PDE 精度与并发语义细节，**0 例因 `sed`/heredoc 改大文件转义翻车或编辑摩擦导致失败**；同时单 `bash` 工具极简 Preamble 将实报 Prefix Cache 稳定在 **97.58%**。按 [07_DETAILS.md](archive/07_DETAILS.md#模块六评测体系tb-41-演进与-fresh-context-critic) 的实证闸门，**暂不实施 Phase 3b**（容器版 `read_file`/`edit_file`/`write_file`），继续沿用 Phase 3a 单 `bash` 方案。
 
 #### 2.4.2 冒烟暴露并已修复的缺陷：零字节断连虚扣输出预算
 * **现象**：`payments-pipeline-fix` 出现 6 次 `Model connection failed; no response was committed`（流式 `chunk_count=0`，未收到任何响应字节），但原 `Agent._request_model()` 对失败请求按 `request.max_output_tokens`（`65,536`）满额扣减输出预算，导致 6 次空断连虚扣 **`366,128` output tokens**（吃掉 61% 的 600K 输出额度，提前触发 `budget_exceeded: max_output_tokens_total`）。

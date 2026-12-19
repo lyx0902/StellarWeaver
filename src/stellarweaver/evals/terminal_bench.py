@@ -2473,7 +2473,7 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
 
 
 def render_markdown_summary(reports: Sequence[JSONDict], *, agg: JSONDict | None = None) -> str:
-    """Render a compact Markdown summary table compatible with docs/TerminalBench4.1Eval.md."""
+    """Render a compact Markdown summary table compatible with docs/TB4.1_EVAL.md."""
     summary = agg if agg is not None else aggregate_trial_reports(reports)
     cached_val = summary["total_reported_cached_input_tokens"]
     if (

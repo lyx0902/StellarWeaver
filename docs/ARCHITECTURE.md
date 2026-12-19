@@ -1,6 +1,6 @@
 # StellarWeaver 整体架构
 
-StellarWeaver 由交互入口、任务装配、共享 Harness、执行环境和持久化组成。CLI 直接在终端进程运行 Agent。Web 的 FastAPI 受理任务并持久入队，worker 领取后装配同一套运行时。独立评测可用相同的 Agent 和工具产生候选，独立评分器再读取冻结的补丁和评分资料。本文以当前仓库实现为准。 [实施进度与验收](HARNESS_ACCEPTANCE.md#当前实现进度核对)
+StellarWeaver 由交互入口、任务装配、共享 Harness、执行环境和持久化组成。CLI 直接在终端进程运行 Agent。Web 的 FastAPI 受理任务并持久入队，worker 领取后装配同一套运行时。独立评测可用相同的 Agent 和工具产生候选，独立评分器再读取冻结的补丁和评分资料。本文以当前仓库实现为准。 [实施进度与验收](ACCEPTANCE.md#当前实现进度核对)
 
 ```mermaid
 flowchart TB
@@ -170,7 +170,7 @@ flowchart TB
 1. **调度与持久容器。** Harbor 根据任务清单（如 [harbor-tb41-smoke5.yaml](../deploy/harbor-tb41-smoke5.yaml)）拉起对应任务的持久 Linux Docker 容器，并在整题生命周期内保持容器状态（支持安装依赖、编译构建与后台守护进程保活），随后将 `instruction`、`environment` 与 `context` 交给 `StellarWeaverHarborAgent`。
 2. **极简装配与长程主循环。** 适配器加载 `long_horizon_deepseek_flash(harness_profile="terminal-minimal")` 预设（`512k` 上下文窗口、`64k` 单次输出、`3,000,000` 累计输出上限、`300,000,000` 累计输入上限、`2000` 次工具调用、`10800s`（3 小时）墙钟与 `max_retries=5`），并支持由 Harbor `agents[].kwargs` 透传可选的 `completion_evidence_reminder` 开关，经 `build_terminal_agent` 构造 `Agent`。此路径刻意关闭宿主机文件/Git 工具、`RepoMap`、`InstructionLoader`、`ChangesManager` 与 `run_linter`，仅保留单个容器 `bash` 工具以压缩 Preamble 并维持高 Prefix Cache 命中率（5 题实测 `97.58%`）；同时完整保留 `sticky_context_checkpoint`、`calibrated_context_budget`、`repair_controller="feedback"`、`length` 安全续写、`reasoning_content` 滑动窗口复读检测、报错去噪归一化（`normalize_error_text` + `RepairController` 识别 `bash` `command`）及只读旁路 `PrefixCacheAuditor`（[cache_audit.py](../src/stellarweaver/context/cache_audit.py)）。开启 `completion_evidence_reminder` 后，仅在模型首次无工具调用准备交卷且剩余预算足够时追加 1 条固定公开题面复核提示（通过 `protect_initial_user` 防止后续压缩摘要掉原题面），交卷时严格区分 `verification_status=not_run` 与客观外部验证。
 3. **单 `bash` 委托与短路径归档。** 每次 `bash` 调用由 `TerminalExecutor` 委托给 Harbor 的 `BaseEnvironment.exec()` 在持久容器内执行，自动注入非交互环境变量（`DEBIAN_FRONTEND=noninteractive`、`GIT_TERMINAL_PROMPT=0`、`PIP_NO_INPUT=1`、`CI=true`）并支持单命令最长 `1800s` 超时；会话明细写入短路径 `logs_dir/sw/`（规避 Windows `MAX_PATH` 限制），即使触发外层 `asyncio.CancelledError` 也会基于 `completion_evidence.reminded` 事件 `seq` 落盘 `post_reminder_*` 开销及逐字段用量后再向上传播。
-4. **独立官方 Verifier 与严格锁分母合并。** Agent 结束后，Harbor 在同一容器终态上运行官方独立 Verifier 生成 `verifier/ctrf.json` 与 `result.json`（含 `reward`）；`trial-report.json` 按 `input_estimated`/`output_estimated` 严格分离供应商实报与估算用量、`cache_hit_ratio` 仅基于确认实报计算，并由 `collect_harbor_job_reports()` 严格以作业根 `lock.json` 的 `TrialLock` 等价语义合并官方裁决、`ctrf.json` 诊断数与 Harness 遥测。 [Harbor 原生适配器](../src/stellarweaver/evals/terminal_bench.py) · [容器终端工具](../src/stellarweaver/tools/terminal.py) · [Harbor 评测体系详解](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [Terminal-Bench 4.1 冒烟与 A/B 报告](TerminalBench4.1Eval.md) · [23 题基准档案](TB4.1Subset23.md)
+4. **独立官方 Verifier 与严格锁分母合并。** Agent 结束后，Harbor 在同一容器终态上运行官方独立 Verifier 生成 `verifier/ctrf.json` 与 `result.json`（含 `reward`）；`trial-report.json` 按 `input_estimated`/`output_estimated` 严格分离供应商实报与估算用量、`cache_hit_ratio` 仅基于确认实报计算，并由 `collect_harbor_job_reports()` 严格以作业根 `lock.json` 的 `TrialLock` 等价语义合并官方裁决、`ctrf.json` 诊断数与 Harness 遥测。 [Harbor 原生适配器](../src/stellarweaver/evals/terminal_bench.py) · [容器终端工具](../src/stellarweaver/tools/terminal.py) · [Harbor 评测体系详解](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [Terminal-Bench 4.1 冒烟与 A/B 报告](TB4.1_EVAL.md) · [23 题基准档案](TB4.1_SUBSET.md)
 
 ## 模块职责
 
@@ -403,7 +403,7 @@ Web 验证命令收到的是工作区的一次文件快照。`snapshot_paths` �
 
 本机入口以基础 PostgreSQL、工作台服务、隔离执行和本机目录覆盖四份 Compose 配置组合启动。会话与用量随 PostgreSQL 数据卷保留，项目线程的文件和运行制品随工作台状态卷保留。 [工作台服务](../deploy/compose.workbench.yaml) · [执行服务](../deploy/compose.g5.yaml) · [本机挂载](../deploy/compose.g5-local.yaml)
 
-结果保留镜像标识、快照哈希、命令退出码、输出和清理状态。取消由执行器撤销当前验证，连接中断或无法确认清理时，报告保留未确认结果。执行器启动时按本部署的容器标签回收残留验证容器。项目验证镜像可锁定 pytest、pytest-asyncio 和 Ruff，pytest 启动时显式加载异步插件。 [项目验证镜像](HARNESS_ACCEPTANCE.md#m6-项目验证镜像补验)
+结果保留镜像标识、快照哈希、命令退出码、输出和清理状态。取消由执行器撤销当前验证，连接中断或无法确认清理时，报告保留未确认结果。执行器启动时按本部署的容器标签回收残留验证容器。项目验证镜像可锁定 pytest、pytest-asyncio 和 Ruff，pytest 启动时显式加载异步插件。 [项目验证镜像](archive/07_ACCEPTANCE.md#m6-项目验证镜像补验)
 
 CLI 可以通过 `[execution]` 选用 Docker，Docker 执行不可用时返回错误。CLI 默认的 `host` 路径仍由同一命令工具进入。Windows 用 Job Object 管理受控的子进程树，POSIX 用独立进程组与信号执行清理。各执行路径通过统一结果字段向 Agent 和 Journal 报告退出及清理状态。 [工作区和容器](../src/stellarweaver/web/isolation.py) · [执行器客户端](../src/stellarweaver/web/remote_runner.py) · [执行服务](../src/stellarweaver/web/broker.py) · [宿主命令](../src/stellarweaver/tools/commands.py)
 
@@ -482,7 +482,7 @@ CLI `resume` 打开原 SQLite 会话并协调未闭合操作。Web worker 重启
 2. **生成候选和独立评分。** Agent 复用模型与工具循环。候选补丁保存后，独立评分环境加载官方测试字段和候选，分别记录补丁应用与评分状态。评分身份与补丁、评分器及镜像绑定，旧收据可用于核对与复算。 [官方评分包装](../src/stellarweaver/evals/swebench_official.py) · [评分来源](../src/stellarweaver/evals/provenance.py)
 3. **离线汇总与配对。** `swebench_contract` 从已有制品生成 Manifest、Attempt、Score 和 Evidence，按计划题数保留所有终态。对照先检查冻结配置、模型、执行环境和评分条件，再配对双方同时有独立判定的题号，记录其余题目的排除原因。 [统一评测契约](../src/stellarweaver/evals/swebench_contract.py) · [验证与复现](EVALUATION.md#swe-bench-lite-批量评测与单题试跑)
 
-本地安全与修复夹具沿用 ToolRegistry、FakeModel 与 SQLite Journal，使用文件哈希、最终内容和模拟接收器进行独立判定，输出单独的夹具报告。SWE-bench Lite 与固定夹具各自拥有运行入口和报告格式。 [安全边界夹具](SECURITY.md#本地工具边界评测) · [M2–M4 夹具验收](HARNESS_ACCEPTANCE.md#m2-m4-固定夹具与授权2026-11-21)
+本地安全与修复夹具沿用 ToolRegistry、FakeModel 与 SQLite Journal，使用文件哈希、最终内容和模拟接收器进行独立判定，输出单独的夹具报告。SWE-bench Lite 与固定夹具各自拥有运行入口和报告格式。 [安全边界夹具](SECURITY.md#本地工具边界评测) · [M2–M4 夹具验收](archive/07_ACCEPTANCE.md#m2-m4-固定夹具与授权2026-11-21)
 
 ### Harbor / Terminal-Bench 4.1 原生适配链路（`terminal-minimal`）
 
