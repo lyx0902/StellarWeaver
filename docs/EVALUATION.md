@@ -52,6 +52,7 @@ Push-Location frontend; npm exec -- tsc --noEmit; Pop-Location
 - **两份核心离线回归套件**：
   1. [test_eval_behavior_baselines.py](../tests/unit/test_eval_behavior_baselines.py)：5 套配置基线与字段分类完备性检查、Harbor YAML 解析器对照、默认关闭 Web 开关兼容与 LiteLLM 环境变量恢复、5 套真实入口 DeepSeek `stream=True` 外发请求包基线比对（含 `trial-report.json` 实际落盘一致性、工具调用嵌套字段完整保留及 SWE `baseline`/`full` 真实授权执行 `run_visible_tests` 校验），以及经真实 `StellarWeaverHarborAgent.run()` 贯通的 Critic 端到端矩阵（结构化 `verified_receipts`、未匹配收据剥离、16 条多发现 3600 字符截断边界与逐条块级收据绑定、`critic.skipped` 精确原因 `insufficient_model_calls`、工作区变更阻断、默认 `blocking_only` 隔离与共享预算用量对账）。
   2. [test_eval_context_and_traces.py](../tests/unit/test_eval_context_and_traces.py)：上下文压缩结果基线与真实三端 `ContextManager.build()` 临界矩阵、`terminal-bash` 去重投影与头尾截断、校准系数、`sticky_context_checkpoint` 复用、Critic 回传后压缩；经真实入口贯通的多轮轨迹（Bash 失败/超时、重复失败精确终止态 `failed` / `6 identical tool failures`、`length` 续写 + 503 重试 + v2 估算/实报/零字节断连分桶用量对账、SWE 无授权 `denied` 拒停 vs 恢复）；以及 13 项进程内真实故障注入与脚本防空跑验证（覆盖 `Harbor.run` 损坏、流式关闭、`stall_rounds` 漂移、改写 Provider 外发 System 消息、下调压缩目标比例多丢 1 轮历史、剥离 SWE 授权、复现 `9c97d2a` `+1,488` 漂移、污染工具 Schema / 泄漏 `update_plan`、泄漏厂商键、剥离 Critic 回传收据与 `shadow` 意外唤醒父代理、抑制 `trial-report.json` 落盘、篡改 16 条发现单条摘录、注入 `tool_calls[].function` 嵌套字段与缺省 `arguments` 差异、以及 `refresh_baselines.py` 空检查拦截与共享核心目录溯源）。
+  3. [全结果回传核心测试](../tests/unit/test_tb41_critic_always_report.py)和[报告与故障注入测试](../tests/unit/test_tb41_critic_always_report_ops.py)共 65 项，沿用 `eval_regression` 标记。覆盖 C01–C20、发现 ID 规范化与证据绑定、候选范围变化、二审、报告完整性及 20 项故障注入。[三份实验样本](../tests/fixtures/eval_regression/always_report/)单独维护，保留原有 11 份冻结基线。
 
 常用离线命令（常规 `pytest` 严格只读，绝不自动覆盖基线）：
 
@@ -90,20 +91,27 @@ flowchart LR
 
 关键模块职责：
 - **Harbor 原生适配器（[terminal_bench.py](../src/stellarweaver/evals/terminal_bench.py)）**：`StellarWeaverHarborAgent` 原生继承 `harbor.agents.base.BaseAgent`，声明 `AgentCapabilities(reasoning_effort=True)`，负责解析凭证（`extra_env` → `.env` → `DEEPSEEK_API_KEY`）、冻结清单指纹（`config_sha256`、`tools_sha256`、`code_sha`，无 `git` 时回退读取 `.git/HEAD`）、装配运行时并在结束时回填 Harbor `AgentContext`。
-- **容器专用单 `bash` 运行时（[terminal.py](../src/stellarweaver/tools/terminal.py) + `build_terminal_agent()`）**：仅注册 1 个 `bash` 工具，将命令委托给 Harbor `BaseEnvironment.exec()`。使用 `PolicyEngine("benchmark", allow_terminal_container=True)`，关闭宿主机专用 `ChangesManager` / `RepoMap` / `InstructionLoader` / `run_linter` / `delegate_exploration`，保持极简 Preamble 与 **97%+** Prefix Cache 命中率。
+- **容器工具**（[terminal.py](../src/stellarweaver/tools/terminal.py) 与 `build_terminal_agent()`）默认仅开放 `bash`，命令委托给 Harbor `BaseEnvironment.exec()`。Fullpower 额外为主 Agent 注册 `update_plan`，Critic 仅使用 `bash` 和 `submit_critique`。
 - **短路径归档与超时取消传播**：会话与 SQLite 统一落在 `<trial>/agent/sw/`（缩短路径避免 Windows `MAX_PATH`）；即使触发 Harbor 外层超时 `asyncio.CancelledError`，仍先完整落盘 `trial-report.json` 与 `AgentContext` 再重新 `raise`，确保 Harbor 正确记录 `AgentTimeoutError` 且不错失真实已消耗用量。
 
 ### 2. Harbor YAML 配置与运行时环境变量详解
 
-以标准 19 题配置 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 与 5 题冒烟配置 [harbor-tb41-smoke5.yaml](../deploy/harbor-tb41-smoke5.yaml) 为例，各字段含义如下：
+标准 19 题配置为 [fast19](../deploy/harbor-tb41-fast19.yaml)，另有 [5 题冒烟配置](../deploy/harbor-tb41-smoke5.yaml)。以下两份独立实验配置均选用 19 题，各自输出到单独的目录。
+
+| 配置 | 主 Agent | Critic | jobs_dir |
+|---|---|---|---|
+| [Fullpower](../deploy/harbor-tb41-fullpower.yaml) | 启用 `task_plan_tool`、`terminal_verification_gate` 和 `wall_clock_convergence_reminder`，剩余时间提醒阈值由 `wall_clock_convergence_ratio=0.80` 指定，按已用时间占比计算 | `verified_warnings`，启用 `fresh_context_critic_anti_anchoring`，最多两轮 | `.validation/tb41-fullpower` |
+| [Always Report](../deploy/harbor-tb41-fast19-always-report.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder` | `always_report`，启用来源标注、独立验证和按交付物变化复审 | `.validation/tb41-fast19-always-report` |
+
+两份配置改变的变量不同，不能用两组分数之差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)。
 
 | 配置字段 / 环境变量 | 典型值 | 工程作用与注意事项 |
 | :--- | :--- | :--- |
 | `jobs_dir` | `.validation/tb41-fast19` | Harbor 作业输出根目录（已 `.gitignore`），内含作业根 `lock.json`、作业级 `result.json` 与逐题 `<trial>/` 子目录。 |
 | `n_attempts` | `1`（`pass@1`） | 每道题运行次数；正式榜单通常 `5`，低成本快速迭代与 A/B 推荐使用 `1`。 |
-| `n_concurrent_trials` | `1` 或 `2` | 并发 trial 数。本机 Docker 内存约 **7.5 GiB**，多容器/重编译题建议 `1`，纯 CPU 轻量跑可酌情调至 `2`。 |
+| `n_concurrent_trials` | `1` 或 `2` | 两份新配置均为 `1`，开跑前用实际清单执行 Docker 容量预检。 |
 | `environment.type` | `docker` | 使用 Harbor 本地 Docker 环境驱动任务镜像。 |
-| `environment.delete` | `true`（多题） / `false`（复跑） | 每题结束后是否自动清理容器与镜像。跑 19 题/63 题务必设为 `true` 防止 7.5 GiB Docker 磁盘与内存打满；仅小批 2–5 题频繁复跑调试时设 `false`。 |
+| `environment.delete` | `true` / `false` | 两份新配置均为 `false`。扩跑前核对 Harbor 环境清理设置和本机磁盘余量。 |
 | `datasets[].name` / `version` | `terminal-bench/terminal-bench` · `"4.1.0"` | 指定拉取 Harbor Hub 上冻结的 Terminal-Bench 4.1.0 官方任务定义与官方 Verifier。 |
 | `datasets[].task_names` | `terminal-bench/<slug>` 列表 | 显式枚举待测题号，严禁中途随意增删以保证同分母对齐。 |
 | `agents[].name` | `stellarweaver.evals.terminal_bench:StellarWeaverHarborAgent` | Harbor 动态加载的 Agent 类入口。 |
@@ -113,6 +121,9 @@ flowchart LR
 | `agents[].kwargs.fresh_context_critic` | `true` / `false`（默认 `false`） | **独立新鲜上下文对抗审校开关**。开启后派生零历史 `FreshContextCriticAgent` 对候选交付执行反例核验，并执行前后跨根目录审计与 `/tmp/.sw_critic_*` 清理。 |
 | `agents[].kwargs.fresh_context_critic_mode` | `shadow`（默认） \| `active` | `shadow` 只旁路记录裁决不回传父 Agent；`active` 在工作区 `unchanged` 且 `cleanup_ok=True` 时将带收据的 `fail` 报告交回父 Agent 补修（异常状态强制拦截）。 |
 | `agents[].kwargs.fresh_context_critic_budget_mode` | `limited`（默认） \| `shared` | `limited` 启用 Critic 5 项独立上限（`12 / 18 / 300s / 2M / 120K`）；`shared` 取消独立硬上限、统一受父预算池约束并分三段截止（探索 / 总结 / 清理审计），`shared + active` 动态预留父级补修额度。 |
+| `agents[].kwargs.fresh_context_critic_handoff_policy` | `blocking_only`（默认） \| `verified_warnings` \| `always_report` | 独立控制有效审阅报告的回传路由：`blocking_only` 仅回传有效 `fail`；`verified_warnings` 额外回传逐条验过单收据的 `warning`；`always_report`（实验配置见 [harbor-tb41-fast19-always-report.yaml](../deploy/harbor-tb41-fast19-always-report.yaml)，仅离线验收完毕、待授权实测）将所有通过安全与审计校验的 `pass`/`fail`/`inconclusive` 报告统一回传父 Agent 自行决断。 |
+| `agents[].kwargs.fresh_context_critic_max_rounds` | `1` 或 `2` | 轮次上限。两份实验配置都设为 2，`always_report` 在两轮模式要求候选变化。 |
+| `fresh_context_critic_require_candidate_change` / `fresh_context_critic_source_isolation` / `fresh_context_critic_independent_verification` | `true` / `provenance` / `true` | 仅用于 `agents[].kwargs` 中的 `always_report`。控制候选变化检查、T0 来源标注与独立验证提示。禁止同时启用旧防锚定开关。 |
 | `agents[].kwargs.stream` | `true`（默认 `true`） | 控制是否启用流式传输与流式断连精细计账。 |
 | `agents[].kwargs.env_file` | 可选 `.env` 路径 | 指定凭证文件；不传时依次回退 `extra_env`、`cwd/.env` 与 `DEEPSEEK_API_KEY`。 |
 | `PYTHONUTF8=1` | 必备环境变量 | 避免 Windows 中文编码导致 Harbor / Verifier 读写日志或补丁时抛 `UnicodeDecodeError`。 |
@@ -153,7 +164,10 @@ flowchart LR
    - **只读前缀分歧审计（[cache_audit.py](../src/stellarweaver/context/cache_audit.py)）**：`PrefixCacheAuditor` 在每次主循环请求发出前旁路对比 `model`、`tools` 与消息前缀（计划压缩轮不误报）；一旦发现非预期改写即记录 `cache.prefix_diverged` 事件（含首处分歧段、字符偏移与前后样本）并汇总为 `unexpected_prefix_divergences`（纯只读观测，零改写请求）。
    - **报错去噪归一化与 `bash` 主体区分（[loop.py](../src/stellarweaver/runtime/loop.py)、[repair.py](../src/stellarweaver/runtime/repair.py)）**：`normalize_error_text()` 仅在内部重复失败签名判定时剥离十六进制地址（`0x...`）、时间戳、临时路径、PID 与小数耗时，避免同错因噪声漏触发 `3/6` 软引导/熔断；`RepairController` 同步识别 `data["command"]` 区分不同 `bash` 命令。
 5. **`verification_status` 语义**：命令去重键 `[tool_name, argv ?? command, cwd]` 修复 `bash` 键碰撞问题；`terminal-minimal` 模式下普通 `bash` 不再把任意 `exit_code=0` 判为已验证（无显式 `CompletionProof` 时如实记为 `not_run`）。
-6. **Critic 批次对照有效性校验（`critic_batch_comparison_valid`）**：Critic 组另输出独立的批次对照判定，不改动官方 `passed` / `resolved_rate` 与计划分母；仅当作业根 `lock.json` 有效（单题目录直接汇总强制为 `False`）、全批每道计划题均有 `agent/trial-report.json` 与有效官方 `result.json`（`reward_valid=True`，有效 `reward=0.0` 仍按失败计入）、冻结清单与实跑 `critic_enabled` / `critic_mode` / `critic_budget_mode` 完全一致，且全批均干净完成审校（`unchanged` + `cleanup_ok=True`，无 `skipped`/`cancelled`/`not_run`/`mutated`/`unverified`）时才返回 `True`。
+6. **Critic 报告核对**。批次使用作业根 `lock.json` 确认计划分母、实跑配置和有效官方评分。单题目录不能证明批次可比。批次另检查审计、清理和报告协议，失败或缺失的试次仍计入原分母。查看 `critic_batch_comparison_valid` 时同时核对下列信息。
+   - 逐轮查 `agent/critic/r{k}.json` 和 `index.json`，对照 `agent/trial-report.json` 和合并结果中的 `critic_protocol_valid`、`critic_report_artifacts_valid` 与 `critic_candidate_verifiable`（这些校验结果在合并试次时生成）。手工核对 `manifest.json` 存在，且会话和配置身份与试次报告一致。
+   - `critic_delivery_rounds` 区分建议回传、实际注入、父请求及响应。用 `critic_round_ledgers` 对账，汇总查看 `critic_always_report_metrics`。R2 跳过时，准入时间可能已包含在父复核窗口内，不能再次相加。
+   - `critic_final_candidate_reviewed` 只描述已跟踪范围。任务成功以官方评分为准。详见[验收记录](ACCEPTANCE.md#新周期实施与验收记录2026-12-20-起)。
 7. **计价口径（`_estimate_deepseek_cost_usd`）**：按 DeepSeek API 公开标准价折算美元（命中 `$0.006/1M`、未命中 `$0.30/1M`、输出 `$1.20/1M`）；工作日 `18:00–次日 09:00`、`12:00–14:00` 与周末/法定节假日谷期实际账单享受 **50% 折扣**。
 
 ### 5. Docker 内存预检、安全启动与离线汇总命令
