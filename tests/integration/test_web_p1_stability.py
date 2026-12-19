@@ -22,7 +22,7 @@ pytest.importorskip("sqlalchemy")
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
-from stellarweaver.domain import AssistantReply, ToolCall, ToolResult  # noqa: E402
+from stellarweaver.domain import AssistantReply, Message, ToolCall, ToolResult  # noqa: E402
 from stellarweaver.providers.fake import FakeModel  # noqa: E402
 from stellarweaver.session.store import SessionError  # noqa: E402
 from stellarweaver.web import db, execution, inputs  # noqa: E402
@@ -441,6 +441,7 @@ def test_p124_web_isolated_worktree_follow_up_decisions_matrix(
         ).mappings().one()
         assert row3["report"]["verification"] == "passed"
         assert row3["report"]["proof"]["covered_checks"] == 1
+        assert row3["report"]["proof"]["snapshot_sha256"]
         assert row3["report"]["verification_summary"]["has_unresolved_failure"] is True
         assert row3["report"]["verification_summary"]["safe_to_continue"] is False
     _assert_paused(j3)
@@ -543,6 +544,16 @@ def test_p124_web_isolated_worktree_follow_up_decisions_matrix(
     assert api_j5["status"] == "cancelled"
     assert rep5["verification"] == rep5["proof"]["state"] == rep5["verification_summary"]["state"] == api_j5["outcome"]["verification_status"] == "stale"
     assert rep5["verification_summary"]["safe_to_continue"] is False
+    assert rep5["proof"]["snapshot_sha256"] is None
+    assert rep5["proof"]["covered_checks"] == 0
+    assert rep5["proof"]["reason"] == "run_cancelled"
+    assert rep5["checks"][0]["state"] == "passed"
+    assert api_j5["has_workspace_snapshot"] is False
+    assert api_j5["can_fork"] is False
+    assert rep5["run_status"] == api_j5["outcome"]["run_status"] == "cancelled"
+    terminal = j5.load_events()[-1]
+    assert terminal.type == "run.cancelled"
+    assert terminal.payload["verification_status"] == "stale"
     with j5.execution_scope() as conn:
         term_types = [
             r["event_type"]
@@ -623,3 +634,75 @@ def test_p124_web_isolated_worktree_follow_up_decisions_matrix(
     assert rep7["proof"]["snapshot_sha256"] is None
     assert rep7["verification_summary"]["safe_to_continue"] is False
     _assert_paused(j7)
+
+
+@pytest.mark.parametrize(("check", "late", "expected"), [
+    ("failed", True, "failed"),
+    ("not_run", True, "not_run"),
+    ("unfinished", True, "unconfirmed"),
+    ("passed", False, "stale"),
+])
+def test_cancel_unbinds_proof_and_preserves_checks(
+    isolated_site: Any, check: str, late: bool, expected: str,
+) -> None:
+    _, _, api, *_ = isolated_site
+    journal, _ = _create_isolated_journal(isolated_site)
+    delivery = journal.delivery
+    assert delivery is not None
+    if check != "not_run":
+        delivery.started({"operation_id": "t1", "tool": "run_command", "argv": ["pytest"]})
+    if check in {"failed", "passed"}:
+        failed = check == "failed"
+        delivery.result(ToolResult(
+            "t1", "t1", "run_command", "error" if failed else "ok", check,
+            {"argv": ["pytest"], "exit_code": int(failed), "stdout": f"1 {check}\n",
+             "process_management": {"cleanup_confirmed": True}},
+        ))
+    inputs.submit(journal, str(uuid4()), "follow_up", "hold after cancellation")
+    if late:
+        with journal.execution_scope() as conn:
+            conn.execute(text("UPDATE sw.runs SET cancel_requested=true WHERE id=:id"),
+                         {"id": journal.run_id})
+    status = "completed" if late else "cancelled"
+    event = journal.finish_run({"run_status": status}, f"run.{status}")
+    assert event.type == "run.cancelled"
+    assert event.payload["verification_status"] == expected
+    report = api.get(f"/api/v1/runs/{journal.run_id}/report").json()
+    assert report["verification"] == report["proof"]["state"] == expected
+    assert report["proof"]["snapshot_sha256"] is None
+    assert report["proof"]["covered_checks"] == 0
+    assert not report["verification_summary"]["safe_to_continue"]
+    assert len(report["checks"]) == int(check != "not_run")
+    with journal.execution_scope() as conn:
+        row = conn.execute(text("SELECT status,report,workspace_snapshot FROM sw.runs WHERE id=:id"),
+                           {"id": journal.run_id}).mappings().one()
+        assert row["status"] == "cancelled" and row["workspace_snapshot"] is None
+        assert row["report"]["proof"] == report["proof"]
+        assert inputs.listing(conn, journal.run_id, owner=True)[0]["state"] == "paused"
+
+
+def test_diff_recovery_to_zero_is_published_without_edits(
+    isolated_site: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stellarweaver.web import delivery
+
+    journal, _ = _create_isolated_journal(isolated_site)
+    def sample(call: str) -> None:
+        assistant = journal.record_assistant(
+            Message("assistant", tool_calls=(ToolCall(call, "run_tests", "{}"),))
+        )
+        operation = journal.operation_id_for(assistant, call)
+        journal.record_result(assistant, ToolResult(call, operation, "run_tests", "error", "fixture"))
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise OSError("temporary Git failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(delivery, "git_bounded", unavailable)
+        sample("first")
+    sample("second")
+    sample("unchanged")
+    snapshots = [ev.payload for ev in journal.load_events() if ev.type == "diff.updated"]
+    assert [item["diff_status"] for item in snapshots] == ["unavailable", "complete"]
+    assert snapshots[-1]["total_files"] == snapshots[-1]["edits"] == 0
+    journal.finish_run({"run_status": "completed"}, "run.completed")

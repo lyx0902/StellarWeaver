@@ -375,4 +375,11 @@ a { color: var(--accent); }
 .plan-in_progress .plan-mark { color: var(--accent); }
 .plan-pending .plan-mark { color: var(--muted); }
 .live-diff-badge { border: 1px solid #c6d0e2; background: #eef4ff; color: #24468c; font-weight: 600; }
-.live-diff-panel .diff-stats { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.live-diff-panel .report-head { flex-wrap: wrap; gap: 6px; }
+.live-stats, .diff-stats { font-size: 12px; font-variant-numeric: tabular-nums; }
+.diff-stats { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+.diff-added { color: #14704c; }
+.diff-removed { color: #b03242; }
+.file-read-state { padding: 2px 6px; border-radius: 5px; background: #e8edf5; color: #475873; font-size: 12px; font-weight: 500; }
+.diff-caution, .file-read-state:is([data-read-status="unreadable"], [data-read-status="missing"], [data-read-status="incomplete"]) { color: #81490a; background: #fff3dc; }
+.diff-caution { padding: 8px 10px; border-radius: 6px; font-size: 12px; }

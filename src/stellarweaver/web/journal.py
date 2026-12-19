@@ -434,6 +434,7 @@ class PgJournal:
                     if (
                         live["total_files"] > 0
                         or self.delivery.edits > 0
+                        or self.delivery.live_revision > 0  # Publish recovery to an empty worktree.
                         or live.get("diff_status") != "complete"
                     ):
                         with self.execution_scope() as conn:
@@ -633,7 +634,7 @@ class PgJournal:
         ).scalar_one_or_none()
         if cancelled is None:
             raise SessionError("Run is no longer active")
-        if cancelled and event_type != "run.interrupted":
+        if event_type == "run.cancelled" or (cancelled and event_type != "run.interrupted"):
             event_type = "run.cancelled"
             outcome = {**outcome, "run_status": "cancelled"}
             workspace_snapshot = None
@@ -645,7 +646,8 @@ class PgJournal:
                     verification=(
                         "stale" if report.get("verification") == "passed" else str(report.get("verification"))
                     ),
-                    reason="run_cancelled" if report.get("verification") == "passed" else None,
+                    reason="run_cancelled" if report.get("verification") in {"passed", "stale"} else None,
+                    clear_snapshot_binding=True,
                     force_unsafe=True,
                 )
         if (

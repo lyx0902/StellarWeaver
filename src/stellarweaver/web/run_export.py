@@ -79,7 +79,7 @@ def _event(event: JSONDict) -> JSONDict:
                 "stats_partial",
             ),
             "files": [
-                _pick(item, "path", "status", "additions", "deletions", "truncated")
+                _pick(item, "path", "status", "read_status", "additions", "deletions", "truncated")
                 for item in raw_files
                 if isinstance(item, dict)
             ],

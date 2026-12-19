@@ -10,6 +10,7 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from stellarweaver.domain import JSONDict, ToolResult
 from stellarweaver.runtime.verification_receipts import (
@@ -85,39 +86,59 @@ def _count_diff_lines(patch: str) -> tuple[int, int]:
     added = removed = 0
     in_hunk = False
     for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
         if line.startswith("@@ "):
             in_hunk = True
             continue
         if not in_hunk:
             continue
-        if line.startswith("+") and not line.startswith("+++"):
+        if line.startswith("+"):
             added += 1
-        elif line.startswith("-") and not line.startswith("---"):
+        elif line.startswith("-"):
             removed += 1
     return added, removed
 
 
-def _untracked_diff(root: Path, relative: str, *, max_bytes: int = 256 * 1024) -> tuple[str, int]:
+@dataclass(frozen=True)
+class _LiveFile:
+    path: str
+    status: str
+    read_status: Literal[
+        "ok", "empty", "binary", "too_large", "non_regular", "unreadable", "missing", "incomplete"
+    ]
+    diff: str = ""
+    additions: int | None = None
+    deletions: int | None = None
+
+
+def _untracked_diff(root: Path, relative: str, *, max_bytes: int = 256 * 1024) -> _LiveFile:
     path = root / relative
     try:
         info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
-            return f"--- /dev/null\n+++ b/{relative}\n[file too large or non-regular]\n", 0
+        if not stat.S_ISREG(info.st_mode):
+            return _LiveFile(relative, "added", "non_regular")
+        if info.st_size > max_bytes:
+            return _LiveFile(relative, "added", "too_large")
         with path.open("rb") as stream:
             raw = stream.read(max_bytes + 1)
+    except FileNotFoundError:
+        return _LiveFile(relative, "added", "missing")
     except OSError:
-        return "", 0
+        return _LiveFile(relative, "added", "unreadable")
     if len(raw) > max_bytes:
-        return f"--- /dev/null\n+++ b/{relative}\n[file too large or non-regular]\n", 0
+        return _LiveFile(relative, "added", "too_large")
+    if not raw:
+        return _LiveFile(relative, "added", "empty", "", 0, 0)
     if b"\x00" in raw:
-        return f"--- /dev/null\n+++ b/{relative}\n[binary file]\n", 0
+        return _LiveFile(relative, "added", "binary")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        return f"--- /dev/null\n+++ b/{relative}\n[binary file]\n", 0
+        return _LiveFile(relative, "added", "binary")
     lines = text.splitlines(keepends=True)
     diff = "".join(difflib.unified_diff([], lines, fromfile="/dev/null", tofile=f"b/{relative}"))
-    return diff, len(lines)
+    return _LiveFile(relative, "added", "ok", diff, len(lines), 0)
 
 
 def content_snapshot(root: Path, state_dir: Path) -> dict[str, str] | None:
@@ -535,7 +556,7 @@ class Delivery:
     def _build_live_diff_payload(self, *, budget_seconds: float) -> JSONDict:
         deadline = time.monotonic() + max(0.05, float(budget_seconds))
         base: str | None = None
-        raw_entries: list[tuple[str, str, str, int, int]] = []
+        raw_entries: list[_LiveFile] = []
         truncated = False
         stats_partial = False
         timed_out = False
@@ -630,7 +651,9 @@ class Delivery:
                             break
                         rel = raw_path.decode("utf-8", errors="replace")
                         try:
-                            workspace.resolve(rel)
+                            # A file can disappear after ls-files. Keep path protection and
+                            # classify missing/non-regular files without opening them.
+                            workspace.resolve(rel, must_exist=False, allow_directory=True)
                         except ToolError:
                             continue
                         untracked_candidates.append(rel)
@@ -653,18 +676,16 @@ class Delivery:
                     rem = deadline - time.monotonic()
                     if rem > 0.02 and not timed_out:
                         tracked_paths = [rel for rel, _ in selected_tracked]
-                        batch_raw, batch_trunc = git_bounded(
-                            self.workspace,
-                            "-c",
-                            "core.quotepath=false",
-                            "diff",
-                            *_DIFF_OPTIONS,
-                            "HEAD",
-                            "--",
-                            *tracked_paths,
-                            timeout=rem,
-                            max_bytes=MAX_LIVE_GIT_BYTES,
-                        )
+                        diff_args = ("-c", "core.quotepath=false", "diff", *_DIFF_OPTIONS, "HEAD", "--")
+                        try:
+                            batch_raw, batch_trunc = git_bounded(
+                                self.workspace, *diff_args, *tracked_paths,
+                                timeout=rem, max_bytes=MAX_LIVE_GIT_BYTES,
+                            )
+                        except (ToolError, OSError):
+                            # One unreadable tracked file can abort Git's entire batch.
+                            # Retry the selected paths individually within the same deadline.
+                            batch_raw, batch_trunc = b"", False
                         if batch_trunc:
                             truncated = True
                             stats_partial = True
@@ -673,6 +694,8 @@ class Delivery:
                         split_map = _split_batch_diff(
                             batch_raw.decode("utf-8", errors="replace"), tracked_paths
                         )
+                        # Only the last section of a capped batch may end mid-hunk.
+                        last_section = next(reversed(split_map), None)
                         for rel, kind in selected_tracked:
                             if time.monotonic() >= deadline:
                                 timed_out = True
@@ -680,22 +703,20 @@ class Delivery:
                                 stats_partial = True
                                 break
                             patch_text = split_map.get(rel)
+                            incomplete = batch_trunc and (patch_text is None or rel == last_section)
                             if patch_text is None and not batch_trunc:
                                 rem_single = deadline - time.monotonic()
                                 if rem_single > 0.02:
-                                    single_raw, single_trunc = git_bounded(
-                                        self.workspace,
-                                        "-c",
-                                        "core.quotepath=false",
-                                        "diff",
-                                        *_DIFF_OPTIONS,
-                                        "HEAD",
-                                        "--",
-                                        rel,
-                                        timeout=rem_single,
-                                        max_bytes=MAX_LIVE_FILE_BYTES + 4096,
-                                    )
+                                    try:
+                                        single_raw, single_trunc = git_bounded(
+                                            self.workspace, *diff_args, rel,
+                                            timeout=rem_single, max_bytes=MAX_LIVE_FILE_BYTES + 4096,
+                                        )
+                                    except (ToolError, OSError):
+                                        raw_entries.append(_LiveFile(rel, kind, "unreadable"))
+                                        continue
                                     if single_trunc:
+                                        incomplete = True
                                         truncated = True
                                         stats_partial = True
                                     patch_text = single_raw.decode("utf-8", errors="replace")
@@ -703,11 +724,17 @@ class Delivery:
                                     timed_out = True
                                     truncated = True
                                     stats_partial = True
-                                    patch_text = "[diff omitted due to time budget]"
-                            elif patch_text is None:
-                                patch_text = "[diff omitted due to size limit]"
-                            added, removed = _count_diff_lines(patch_text)
-                            raw_entries.append((rel, kind, patch_text, added, removed))
+                                    incomplete = True
+                            if incomplete:
+                                raw_entries.append(_LiveFile(rel, kind, "incomplete", patch_text or ""))
+                            elif not patch_text:
+                                # A concurrent revert can invalidate the original name-status entry.
+                                raw_entries.append(_LiveFile(rel, kind, "unreadable"))
+                            elif "\nBinary files " in patch_text:
+                                raw_entries.append(_LiveFile(rel, kind, "binary"))
+                            else:
+                                added, removed = _count_diff_lines(patch_text)
+                                raw_entries.append(_LiveFile(rel, kind, "ok", patch_text, added, removed))
                     else:
                         timed_out = True
                         truncated = True
@@ -719,8 +746,7 @@ class Delivery:
                         truncated = True
                         stats_partial = True
                         break
-                    patch_text, added = _untracked_diff(self.workspace, rel)
-                    raw_entries.append((rel, "added", patch_text, added, 0))
+                    raw_entries.append(_untracked_diff(self.workspace, rel))
             except (ToolError, OSError):
                 raw_entries = []
                 total_files = 0
@@ -728,29 +754,37 @@ class Delivery:
                 stats_partial = True
                 git_failed = True
         else:
-            by_path: dict[str, tuple[str, str, int, int]] = {}
+            by_path: dict[str, _LiveFile] = {}
             for entry in self.patches:
                 rel = str(entry.get("path") or "")
                 if not rel:
                     continue
                 patch_text = str(entry.get("diff") or "")
-                added, removed = _count_diff_lines(patch_text)
                 kind = "added" if entry.get("before_sha256") is None else "modified"
-                by_path[rel] = (kind, patch_text, added, removed)
+                if len(patch_text) > MAX_PATCH and patch_text.endswith("\n[truncated]"):
+                    by_path[rel] = _LiveFile(rel, kind, "incomplete", patch_text)
+                else:
+                    by_path[rel] = _LiveFile(rel, kind, "ok", patch_text, *_count_diff_lines(patch_text))
             total_files = len(by_path)
             if total_files > MAX_LIVE_FILES:
                 truncated = True
                 stats_partial = True
                 diff_reason = "file_limit"
-            for rel, (kind, patch_text, added, removed) in list(by_path.items())[:MAX_LIVE_FILES]:
-                raw_entries.append((rel, kind, patch_text, added, removed))
+            raw_entries.extend(list(by_path.values())[:MAX_LIVE_FILES])
 
-        total_additions = sum(item[3] for item in raw_entries)
-        total_deletions = sum(item[4] for item in raw_entries)
+        # Preview clipping happens after counting. Unknown counts are never displayed as zero.
+        total_additions = sum(item.additions for item in raw_entries if item.additions is not None)
+        total_deletions = sum(item.deletions for item in raw_entries if item.deletions is not None)
         files_out: list[JSONDict] = []
         used_bytes = 0
-        for rel, kind, patch_text, added, removed in raw_entries[:MAX_LIVE_FILES]:
-            clipped, file_truncated = clip_utf8_bytes(patch_text, MAX_LIVE_FILE_BYTES)
+        for item in raw_entries[:MAX_LIVE_FILES]:
+            if item.read_status == "incomplete":
+                truncated = True
+                diff_reason = diff_reason or "size_limit"
+            if item.additions is None:
+                stats_partial = True
+                diff_reason = diff_reason or "file_unavailable"
+            clipped, file_truncated = clip_utf8_bytes(item.diff, MAX_LIVE_FILE_BYTES)
             if file_truncated:
                 truncated = True
                 diff_reason = diff_reason or "size_limit"
@@ -772,19 +806,20 @@ class Delivery:
             used_bytes += len(clipped.encode("utf-8"))
             files_out.append(
                 {
-                    "path": rel,
-                    "status": kind,
-                    "additions": added,
-                    "deletions": removed,
+                    "path": item.path,
+                    "status": item.status,
+                    "read_status": item.read_status,
+                    "additions": item.additions,
+                    "deletions": item.deletions,
                     "diff": clipped,
-                    "truncated": file_truncated,
+                    "truncated": file_truncated or item.read_status == "incomplete",
                 }
             )
 
         if git_failed:
             diff_status = "unavailable"
             diff_reason = "git_failed"
-        elif timed_out and not files_out and total_files == 0:
+        elif timed_out and not files_out:
             diff_status = "unavailable"
             diff_reason = "time_budget_exceeded"
         elif timed_out:

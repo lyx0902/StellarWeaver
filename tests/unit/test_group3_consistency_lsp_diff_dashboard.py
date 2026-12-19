@@ -388,10 +388,140 @@ def test_p122_untracked_large_file_is_bounded_and_dedup_only_commits_after_publi
     prepared = delivery.prepare_live_diff_if_changed()
     assert prepared is not None
     snap, fp = prepared
-    assert snap["diff_status"] == "complete"
-    assert "[file too large or non-regular]" in snap["files"][0]["diff"]
+    assert snap["diff_status"] == "partial"
+    assert snap["stats_partial"] and snap["files"][0]["read_status"] == "too_large"
+    assert snap["files"][0]["additions"] is None and snap["files"][0]["diff"] == ""
     # Before commit_live_diff_fingerprint, preparing again still returns the payload (retry-safe).
     assert delivery.prepare_live_diff_if_changed() is not None
     delivery.commit_live_diff_fingerprint(fp)
     assert delivery.prepare_live_diff_if_changed() is None
 
+
+def test_live_diff_distinguishes_empty_missing_denied_binary_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stellarweaver.web.app import public_event
+    from stellarweaver.web.run_export import _event
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "empty").write_bytes(b"")
+    (repo / "ok").write_bytes(b"a\nb\n")
+    (repo / "private").write_bytes(b"one\n")
+    (repo / "gone").write_bytes(b"two\n")
+    (repo / "bin").write_bytes(b"\0hidden")
+    (repo / "encoding").write_bytes(b"\xff")
+    (repo / ".env").write_bytes(b"secret")
+    d = Delivery(repo, tmp_path / "state", isolated=True)
+    real_open = Path.open
+
+    def gated(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == repo / "private":
+            raise PermissionError(f"internal path {tmp_path}")
+        if path == repo / "gone":
+            raise FileNotFoundError(str(tmp_path))
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "open", gated)
+        snapshot = d.live_diff_if_changed(budget_seconds=5)
+        assert snapshot and snapshot["diff_status"] == "partial"
+        assert snapshot["stats_partial"] is True and snapshot["truncated"] is False
+        assert snapshot["total_additions"] == 2 and snapshot["total_files"] == 6
+        assert d.live_diff_if_changed(budget_seconds=5) is None
+    event = {"type": "diff.updated", "payload": snapshot}
+    files = {row["path"]: row for row in public_event(event)["payload"]["files"]}
+    assert {key: row["read_status"] for key, row in files.items()} == {
+        "empty": "empty", "ok": "ok", "private": "unreadable",
+        "gone": "missing", "bin": "binary", "encoding": "binary",
+    }
+    assert files["empty"]["additions"] == files["empty"]["deletions"] == 0
+    assert all(files[path]["additions"] is None and files[path]["deletions"] is None
+               for path in ("private", "gone", "bin", "encoding"))
+    assert str(tmp_path) not in str(snapshot) and "hidden" not in str(snapshot)
+    exported = _event(event)["payload"]["files"]
+    assert all("diff" not in row and "read_status" in row for row in exported)
+    for name in ("bin", "encoding"):
+        (repo / name).write_bytes(b"")
+    recovered = d.live_diff_if_changed(budget_seconds=5)
+    assert recovered and recovered["diff_status"] == "complete"
+    assert recovered["total_additions"] == 4 and not recovered["stats_partial"]
+    assert recovered["revision"] == 2
+
+
+def test_live_diff_preview_clip_keeps_full_stats_and_tracked_binary_is_unknown(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "app.py").write_bytes(b"+++value\n")
+    (repo / "long.txt").write_bytes(b"line\n" * 8000)
+    d = Delivery(repo, tmp_path / "state", isolated=True)
+    snap = d.live_diff(budget_seconds=5)
+    assert snap["diff_status"] == "partial" and snap["truncated"]
+    assert not snap["stats_partial"]
+    assert snap["total_additions"] == 8001 and snap["total_deletions"] == 1
+    by_path = {item["path"]: item for item in snap["files"]}
+    assert by_path["long.txt"]["truncated"] and by_path["long.txt"]["read_status"] == "ok"
+    (repo / "app.py").write_bytes(b"new\x00binary")
+    snap = d.live_diff(budget_seconds=5)
+    assert snap["stats_partial"] and snap["total_additions"] == 8000
+    tracked = next(item for item in snap["files"] if item["path"] == "app.py")
+    assert tracked["read_status"] == "binary" and tracked["deletions"] is None
+
+
+def test_live_diff_missing_before_resolution_and_non_regular_never_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "directory").mkdir()
+    real_git = web_delivery.git_bounded
+
+    def listing(root: Path, *args: str, **kwargs: Any) -> tuple[bytes, bool]:
+        if "ls-files" in args:
+            return b"vanished\0directory\0.env\0../outside\0", False
+        return real_git(root, *args, **kwargs)
+
+    monkeypatch.setattr(web_delivery, "git_bounded", listing)
+    snap = Delivery(repo, tmp_path / "state", isolated=True).live_diff(budget_seconds=5)
+    assert [row["read_status"] for row in snap["files"]] == ["missing", "non_regular"]
+    assert snap["diff_status"] == "partial" and snap["stats_partial"]
+    assert all(row["additions"] is None for row in snap["files"])
+
+
+def test_live_diff_partial_git_hunk_excluded_from_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "app.py").write_bytes(b"y\n" * 2000)
+    monkeypatch.setattr(web_delivery, "MAX_LIVE_GIT_BYTES", 1024)
+    snap = Delivery(repo, tmp_path / "state", isolated=True).live_diff(budget_seconds=5)
+    change = snap["files"][0]
+    assert change["read_status"] == "incomplete" and change["truncated"]
+    assert change["additions"] is None and snap["stats_partial"]
+
+
+def test_tracked_read_error_does_not_discard_other_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "lost.py").write_bytes(b"original\n")
+    _git(repo, "add", "lost.py")
+    _git(repo, "commit", "-m", "second tracked file")
+    (repo / "app.py").write_bytes(b"healthy\n")
+    (repo / "lost.py").write_bytes(b"changed\n")
+    (repo / "extra").write_bytes(b"untracked\n")
+    real_git = web_delivery.git_bounded
+
+    def failing_batch(root: Path, *args: str, **kwargs: Any) -> tuple[bytes, bool]:
+        if "lost.py" in args:
+            raise OSError("not exposed")
+        return real_git(root, *args, **kwargs)
+
+    monkeypatch.setattr(web_delivery, "git_bounded", failing_batch)
+    snap = Delivery(repo, tmp_path / "state", isolated=True).live_diff(budget_seconds=5)
+    assert snap["diff_status"] == "partial" and snap["stats_partial"]
+    assert snap["total_additions"] == 2 and snap["total_deletions"] == 1
+    assert {item["path"]: item["read_status"] for item in snap["files"]} == {
+        "app.py": "ok", "lost.py": "unreadable", "extra": "ok",
+    }
+    assert "not exposed" not in str(snap)

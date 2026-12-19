@@ -281,3 +281,71 @@ test('live diff recovers cleanly from initial unavailable timeout to complete sn
   await expect(livePanel).toContainText('src/recovered.py')
   await expect(livePanel).not.toContainText('实时改动扫描超时')
 })
+
+for (const width of [1280, 375]) {
+  test('live file read states, totals and recovery at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 })
+    const run = {
+      run_id: 'file-status', session_id: 'history', workspace_id: 'project', title: '改动统计',
+      status: 'active', mode: 'repair', job_state: 'running', prompt: 'Diff state checks',
+    }
+    const issue = (read_status: string) => ({
+      path: read_status + '.txt', status: 'added', read_status, additions: null, deletions: null, diff: '',
+    })
+    const good = { path: 'main.py', status: 'modified', read_status: 'ok',
+      additions: 12, deletions: 3, diff: '@@ -1 +1 @@\n+updated\n' }
+    const files = [good, { ...issue('empty'), additions: 0, deletions: 0 },
+      ...['missing', 'unreadable', 'binary', 'too_large', 'non_regular', 'incomplete'].map(issue)]
+    const snapshots = [
+      { files, total_files: files.length, total_additions: 12, total_deletions: 3,
+        stats_partial: true, diff_status: 'partial', diff_reason: 'file_unavailable' },
+      { files: [issue('unreadable')], total_files: 1, total_additions: 0, total_deletions: 0,
+        stats_partial: true, diff_status: 'partial', diff_reason: 'file_unavailable' },
+      { files: [{ ...good, truncated: true }], total_files: 1, total_additions: 12, total_deletions: 3,
+        stats_partial: false, truncated: true, diff_status: 'partial', diff_reason: 'size_limit' },
+      { files: [], total_files: 0, total_additions: 0, total_deletions: 0,
+        stats_partial: false, truncated: false, diff_status: 'complete' },
+    ]
+    let stage = 0
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      const path = url.pathname.slice('/api/v1/'.length)
+      if (path === 'auth/config') return route.fulfill({ json: { password: true } })
+      if (path === 'workspaces') return route.fulfill({ json: {
+        provider: 'fake', repair_enabled: true, isolated: true, context_window_tokens: 200000,
+        workspaces: [{ id: 'project', kind: 'project', label: '项目' }],
+      } })
+      if (path === 'threads' || path === 'runs') return route.fulfill({ json: [run] })
+      if (path === 'runs/file-status') return route.fulfill({ json: { ...run, inputs: [] } })
+      if (path === 'runs/file-status/events') {
+        const frame = { run_id: run.run_id, session_id: run.session_id, seq: stage + 1,
+          type: 'diff.updated', schema_version: 1, payload: { ...snapshots[stage], revision: stage + 1 } }
+        const body = Number(url.searchParams.get('after')) <= stage ? 'data: ' + JSON.stringify(frame) + '\n\n' : ''
+        return route.fulfill({ contentType: 'text/event-stream', body })
+      }
+      return route.abort()
+    })
+    await page.goto('/?run=file-status')
+    await page.getByRole('button', { name: '改动 · 8' }).click({ timeout: 5000 })
+    const panel = page.getByRole('region', { name: '运行中实时改动' })
+    await expect(panel).toContainText('已统计 +12 / -3')
+    await expect(panel).toContainText('行数统计不完整')
+    for (const label of ['空文件', '文件已不存在', '读取失败', '二进制文件', '文件过大', '非普通文件', '差异不完整']) {
+      await expect(panel.locator('.file-read-state').filter({ hasText: label })).toBeVisible()
+    }
+    await expect(panel).not.toContainText('+0 / -0')
+    await expect(panel).not.toContainText('null')
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    stage = 1
+    await expect(panel).toContainText('行数未知')
+    await expect(panel).not.toContainText('main.py')
+    stage = 2
+    await expect(panel).toContainText('该文件差异已截断')
+    await expect(panel).toContainText('+12 / -3')
+    await expect(panel).not.toContainText('行数统计不完整')
+    await expect(panel).not.toContainText('读取失败')
+    stage = 3
+    await expect(panel).toContainText('当前工作区相对基线暂无改动')
+    await expect(panel).not.toContainText('该文件差异已截断')
+  })
+}

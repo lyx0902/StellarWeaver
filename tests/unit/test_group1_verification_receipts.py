@@ -414,4 +414,3 @@ def test_p111_exit_code_5_clean_zero_tests_is_unconfirmed_and_does_not_clear_pri
     rep2 = d2.report("r2", {"run_status": "completed"})
     assert rep2["verification_summary"]["has_unresolved_failure"] is True
     assert rep2["verification_summary"]["safe_to_continue"] is False
-

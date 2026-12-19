@@ -74,8 +74,9 @@ export function extractLiveDiff(events?: RunEvent[]): LiveDiff | null {
       typeof sourcePayload.total_files === 'number' ? sourcePayload.total_files : files.length,
     total_additions: typeof sourcePayload.total_additions === 'number' ? sourcePayload.total_additions : 0,
     total_deletions: typeof sourcePayload.total_deletions === 'number' ? sourcePayload.total_deletions : 0,
-    truncated: Boolean(latest.payload.truncated),
-    stats_partial: Boolean(sourcePayload.stats_partial),
+    truncated: Boolean(sourcePayload.truncated),
+    stats_partial: Boolean(sourcePayload.stats_partial) ||
+      files.some(file => file.additions == null || file.deletions == null),
     files,
   }
 }

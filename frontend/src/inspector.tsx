@@ -1,6 +1,6 @@
 import { ModelPicker, type useModelSelection } from './model-selection'
 import { useState, type ReactNode } from 'react'
-import type { Delivery, LiveDiff, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
+import type { Delivery, LiveDiff, LiveDiffFile, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
 import { eventLabel, eventStatus } from './conversation'
 import { extractLiveDiff } from './plan'
 import { RunReceipt } from './runReceipt'
@@ -37,6 +37,35 @@ const diffReasonLabels: Record<string, string> = {
   git_failed: '暂时无法读取工作区 Git 差异',
   file_limit: '修改文件数超过实时展示上限',
   size_limit: '改动体积超过实时展示上限',
+  file_unavailable: '部分文件无法完整预览',
+}
+const readLabels: Record<NonNullable<LiveDiffFile['read_status']>, string> = {
+  ok: '', empty: '空文件', binary: '二进制文件', too_large: '文件过大',
+  non_regular: '非普通文件', unreadable: '读取失败', missing: '文件已不存在', incomplete: '差异不完整',
+}
+
+function LineCounts({ added, removed }: { added: number; removed: number }) {
+  return <span className="diff-stats"><span className="diff-added">+{added}</span> / <span className="diff-removed">-{removed}</span></span>
+}
+
+function LiveStats({ diff }: { diff: LiveDiff }) {
+  if (diff.diff_status === 'unavailable' && !diff.stale_snapshot) return <>统计暂不可用</>
+  const known = diff.files.some(file => file.additions != null && file.deletions != null)
+  return <span className="live-stats">
+    {diff.stale_snapshot && '上次采样 · '}
+    {!known && diff.stats_partial ? '行数未知' : <>
+      {diff.stats_partial && '已统计 '}
+      <LineCounts added={diff.total_additions} removed={diff.total_deletions} />
+    </>}
+  </span>
+}
+
+function FileStats({ file }: { file: LiveDiffFile }) {
+  const label = file.read_status && readLabels[file.read_status]
+  if (label || file.additions == null || file.deletions == null) {
+    return <span className="file-read-state" data-read-status={file.read_status}>{label || '行数未知'}</span>
+  }
+  return <LineCounts added={file.additions} removed={file.deletions} />
 }
 const fileStatusLabels: Record<'added' | 'modified' | 'deleted', string> = {
   added: '新增', modified: '修改', deleted: '删除',
@@ -265,29 +294,30 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
               {liveVerifyLabels[liveDiff.verification_state]}
             </span>
           </div>
-          <span className="diff-stats muted">
-            +{liveDiff.total_additions} / -{liveDiff.total_deletions}{liveDiff.stats_partial ? '（部分统计）' : ''}
-          </span>
+          <LiveStats diff={liveDiff} />
         </div>
         <p className="muted">
           {liveDiff.base && <>相对基线 <code>{liveDiff.base.slice(0, 12)}</code> · </>}
-          {liveDiff.total_files} 个文件 · 发现方向偏差可直接在下方发送「立即补充」。
+          {liveDiff.diff_status !== 'unavailable' && <>{liveDiff.total_files} 个文件 · </>}
+          发现方向偏差可直接在下方发送「立即补充」。
         </p>
         {liveDiff.diff_status === 'unavailable' && <p className="notice" role="status">
           {diffReasonLabels[liveDiff.diff_reason ?? ''] ?? '暂时无法读取实时改动'}
           {liveDiff.stale_snapshot ? '；以下保留最近一次已知改动，可能已过期。' : '；任务结束后将生成正式交付补丁。'}
         </p>}
         {liveDiff.diff_status !== 'unavailable' && liveDiff.truncated && <p className="muted">
-          {diffReasonLabels[liveDiff.diff_reason ?? ''] ?? '改动较大'}，当前仅展示部分差异，任务结束后可查看完整交付补丁。
+          {diffReasonLabels[liveDiff.diff_reason ?? ''] ?? '改动较大'}，当前仅展示部分差异。
         </p>}
+        {liveDiff.stats_partial && (liveDiff.diff_status !== 'unavailable' || liveDiff.stale_snapshot) &&
+          <p className="diff-caution" role="status">行数统计不完整，未计入无法完整读取或计算的文件。</p>}
         {liveDiff.diff_status === 'complete' && !liveDiff.files.length && <p className="muted">当前工作区相对基线暂无改动。</p>}
         {liveDiff.files.map(file => <details className="diff-file" key={file.path} open={liveDiff.files.length <= 3}>
           <summary>
             <code>{file.path}</code>
-            <span className="muted"> · {fileStatusLabels[file.status]} · +{file.additions} / -{file.deletions}</span>
+            <span className="muted"> · {fileStatusLabels[file.status]} · </span><FileStats file={file} />
           </summary>
           {file.truncated && <p className="muted">该文件差异已截断。</p>}
-          <Diff patch={file.diff} />
+          {file.diff && <Diff patch={file.diff} />}
         </details>)}
       </section> : !delivery && active === 'checks' && liveDiff ? <section aria-label="运行中验证状态">
         <div className="report-head">
@@ -299,7 +329,8 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
           </div>
         </div>
         <p className="muted">
-          当前已累计修改 {liveDiff.total_files} 个文件（+{liveDiff.total_additions} / -{liveDiff.total_deletions}{liveDiff.stats_partial ? '，部分统计' : ''}），任务完成后将生成正式交付验证报告。
+          {liveDiff.diff_status === 'unavailable' ? '实时改动暂不可用' : `当前已累计修改 ${liveDiff.total_files} 个文件`}
+          （<LiveStats diff={liveDiff} />{liveDiff.stats_partial && liveDiff.files.length > 0 ? '，部分统计' : ''}）。
         </p>
       </section> : !delivery ? <p className="muted">本轮尚无交付报告。</p> : <section aria-label="交付报告">
         <div className="report-head">

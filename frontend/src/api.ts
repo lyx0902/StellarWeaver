@@ -128,8 +128,9 @@ export type TaskPlan = {
 export type LiveDiffFile = {
   path: string
   status: 'added' | 'modified' | 'deleted'
-  additions: number
-  deletions: number
+  read_status?: 'ok' | 'empty' | 'binary' | 'too_large' | 'non_regular' | 'unreadable' | 'missing' | 'incomplete'
+  additions: number | null
+  deletions: number | null
   diff: string
   truncated?: boolean
 }
