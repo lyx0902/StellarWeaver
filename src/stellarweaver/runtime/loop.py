@@ -431,8 +431,15 @@ class Agent:
         self._completion_evidence_reminded = False
         self._wall_clock_reminded = False
         self._critic_rounds = 0
+        self._critic_rounds_attempted = 0
+        self._critic_rounds_completed = 0
+        self._critic_rounds_injected = 0
         self._critic_handoff_injected = False
         self._critic_prior_findings: list[JSONDict] = []
+        self._pending_critic_report_id: str | None = None
+        self._pending_critic_round: int | None = None
+        self._last_critic_round_injected: dict[int, bool] = {}
+        self._last_critic_round_parent_responded: dict[int, bool] = {}
         self._length_continuations = 0
         self._task_evidence = (
             TaskEvidence()
@@ -1198,6 +1205,10 @@ class Agent:
         settings = dict(capabilities.request_settings)
         if exploration is None:
             trace: JSONDict = {}
+            if self._pending_critic_report_id is not None:
+                trace["critic_report_id"] = self._pending_critic_report_id
+                if self._pending_critic_round is not None:
+                    trace["critic_handoff_round"] = self._pending_critic_round
         elif exploration.purpose == "fresh_critic":
             trace = {
                 "purpose": "fresh_critic",
@@ -1473,6 +1484,10 @@ class Agent:
                     **trace,
                 },
             )
+            if exploration is None and self._pending_critic_round is not None:
+                self._last_critic_round_parent_responded[self._pending_critic_round] = True
+                self._pending_critic_report_id = None
+                self._pending_critic_round = None
             return reply
         raise ProviderError("Request retry limit exhausted")
 
@@ -2179,7 +2194,12 @@ class Agent:
             return False
         round_index = self._critic_rounds + 1
         self._critic_rounds = round_index
+        self._critic_rounds_attempted += 1
         handoff = await self.completion_critic(self, round_index, tuple(self._critic_prior_findings))
+        if handoff.metadata.get("r2_not_started"):
+            return False
+        if handoff.status != "skipped":
+            self._critic_rounds_completed += 1
         findings = handoff.metadata.get("findings")
         if isinstance(findings, list):
             self._critic_prior_findings = [item for item in findings if isinstance(item, dict)]
@@ -2194,6 +2214,7 @@ class Agent:
             or self._time_exhausted()
             or self._tools_exhausted()
         ):
+            self._last_critic_round_injected[round_index] = False
             await self._emit(
                 "critic.handoff_skipped",
                 {"round": round_index, "reason": "parent_budget_exhausted", **handoff.metadata},
@@ -2205,6 +2226,7 @@ class Agent:
             request, projection = await self._prepare_context(schemas, preview_message=message)
             self._checked_request(request, projection.estimated_tokens)
         except (BudgetExceeded, ContextBudgetExceeded) as exc:
+            self._last_critic_round_injected[round_index] = False
             await self._emit(
                 "critic.handoff_skipped",
                 {"round": round_index, "reason": str(exc), **handoff.metadata},
@@ -2212,6 +2234,13 @@ class Agent:
             return False
 
         self._critic_handoff_injected = True
+        self._critic_rounds_injected += 1
+        self._last_critic_round_injected[round_index] = True
+        self._last_critic_round_parent_responded[round_index] = False
+        report_id = handoff.metadata.get("report_id")
+        if isinstance(report_id, str) and report_id:
+            self._pending_critic_report_id = report_id
+            self._pending_critic_round = round_index
         self.store.append_message(message)
         self.messages.append(message)
         await self._emit(

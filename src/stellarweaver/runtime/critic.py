@@ -17,9 +17,10 @@ import json
 import math
 import shlex
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from time import monotonic
+from time import monotonic, monotonic_ns
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -47,6 +48,39 @@ from stellarweaver.policy import PolicyEngine
 from stellarweaver.policy.exposure import build_capability_snapshot
 from stellarweaver.providers.base import ProviderError
 from stellarweaver.runtime.budget import finish_cleanup
+from stellarweaver.runtime.critic_always_report import (
+    ALWAYS_REPORT_SCHEMA_VERSION,
+    AlwaysReportCriticOptions,
+    AlwaysReportSubmitCritiqueArgs,
+    CandidateManifest,
+    CandidateScopeClassification,
+    EvidenceKind,
+    NormalizedVerifiedRequirement,
+    RuntimeInconclusiveReason,
+    TaskCandidateScope,
+    TrialCriticState,
+    VerdictSource,
+    always_report_critic_fingerprints,
+    atomic_write_json,
+    build_always_report_finalize_prompt,
+    build_always_report_system_prompt,
+    build_candidate_manifest_probe_script,
+    classify_candidate_provenance,
+    classify_candidate_scope,
+    compare_candidate_scope,
+    format_always_report_handoff,
+    format_exit_code_only_observation,
+    format_r2_delayed_prior_checklist,
+    has_substantive_verification,
+    normalize_verified_requirements,
+    parse_candidate_manifest_output,
+    resolve_finding_evidence_kind,
+    sanitize_public_path,
+    sanitize_untrusted_text,
+    sanitize_workspace_inventory,
+    summarize_verification_strengths,
+    validate_always_report_submission,
+)
 from stellarweaver.runtime.loop import (
     Agent,
     BudgetExceeded,
@@ -391,12 +425,174 @@ __SW_POST__
     )
 
 
+_EXTRA_AUDIT_TARGETS_HELPER = """
+def snapshot_extra_targets(snap, extra_targets):
+    truncated_extra = False
+    read_errors_extra = 0
+    def _digest_ext(path, size):
+        nonlocal read_errors_extra
+        if size > 262144:
+            return None
+        try:
+            with open(path, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            read_errors_extra += 1
+            return None
+    extra_count = 0
+    for raw_t in extra_targets:
+        if not isinstance(raw_t, str) or not os.path.isabs(raw_t):
+            continue
+        norm_t = os.path.abspath(raw_t)
+        if not os.path.lexists(norm_t):
+            snap[norm_t] = ["absent"]
+            continue
+        if os.path.islink(norm_t):
+            try:
+                snap[norm_t] = ["symlink", os.readlink(norm_t)]
+            except OSError:
+                read_errors_extra += 1
+            continue
+        if os.path.isfile(norm_t):
+            try:
+                st = os.lstat(norm_t)
+                snap[norm_t] = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, _digest_ext(norm_t, st.st_size)]
+            except OSError:
+                read_errors_extra += 1
+            continue
+        if os.path.isdir(norm_t):
+            for cur, dirs, files in os.walk(norm_t, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if d not in {".git", "__pycache__", ".pytest_cache"})
+                for name in sorted(files):
+                    fpath = os.path.join(cur, name)
+                    if os.path.islink(fpath) or not os.path.isfile(fpath):
+                        continue
+                    try:
+                        st = os.lstat(fpath)
+                        snap[fpath] = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, _digest_ext(fpath, st.st_size)]
+                    except OSError:
+                        read_errors_extra += 1
+                    extra_count += 1
+                    if extra_count >= 5000:
+                        truncated_extra = True
+                        return truncated_extra, read_errors_extra
+    return truncated_extra, read_errors_extra
+"""
+
+
+def _build_always_report_pre_probe_script(extra_targets: Sequence[str] = ()) -> str:
+    """Build pre-probe script covering explicit external deliverables when configured (P1.4)."""
+    if not extra_targets:
+        return _CONTAINER_PRE_PROBE_SCRIPT
+    return (
+        "python3 - <<'__SW_PROBE__'\nimport hashlib, json, os, site, subprocess\n"
+        + _WALK_TREE_HELPER
+        + _EXTRA_AUDIT_TARGETS_HELPER
+        + f"\nextra_targets = {json.dumps(list(dict.fromkeys(extra_targets)), ensure_ascii=False)}\n"
+        + """
+cwd = os.getcwd()
+inv = []
+git_root = None
+try:
+    gr = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=3)
+    if gr.returncode == 0 and gr.stdout.strip():
+        git_root = gr.stdout.strip()
+        gs = subprocess.run(["git", "-C", git_root, "status", "--short"], capture_output=True, text=True, timeout=3)
+        if gs.returncode == 0 and gs.stdout.strip():
+            inv = ["[git status --short]"] + gs.stdout.strip().splitlines()[:25]
+except Exception:
+    pass
+if not inv:
+    try:
+        entries = sorted(e for e in os.listdir(cwd) if not e.startswith(".sw_critic"))[:25]
+        inv = [f"[cwd={cwd}] " + ", ".join(entries)] if entries else [f"[cwd={cwd}] (empty)"]
+    except OSError:
+        inv = [f"[cwd={cwd}]"]
+
+roots = [cwd]
+if git_root and git_root not in roots:
+    roots.append(git_root)
+summary_roots = []
+try:
+    for sp in site.getsitepackages():
+        if sp and os.path.isdir(sp) and sp not in roots:
+            roots.append(sp)
+            summary_roots.append(sp)
+except Exception:
+    pass
+try:
+    usp = site.getusersitepackages()
+    if usp and os.path.isdir(usp) and usp not in roots:
+        roots.append(usp)
+        summary_roots.append(usp)
+except Exception:
+    pass
+
+files, truncated, read_errors, missing_roots = walk_tree(roots, summary_roots)
+t_ext, e_ext = snapshot_extra_targets(files, extra_targets)
+truncated = truncated or t_ext
+read_errors += e_ext
+print("\\n".join(inv[:30]))
+print("__SW_CRITIC_SNAPSHOT_JSON__")
+print(json.dumps({
+    "roots": roots,
+    "summary_roots": summary_roots,
+    "files": files,
+    "truncated": truncated,
+    "read_errors": read_errors,
+    "missing_roots": missing_roots,
+}, ensure_ascii=False))
+__SW_PROBE__
+"""
+    )
+
+
+def _build_always_report_post_probe_script(
+    roots: list[str],
+    summary_roots: list[str] | None = None,
+    extra_targets: Sequence[str] = (),
+) -> str:
+    if not extra_targets:
+        return _build_post_probe_script(roots, summary_roots)
+    return (
+        "python3 - <<'__SW_POST__'\nimport hashlib, json, os\n"
+        + _WALK_TREE_HELPER
+        + _EXTRA_AUDIT_TARGETS_HELPER
+        + f"\nroots = {json.dumps(roots, ensure_ascii=False)}\n"
+        + f"summary_roots = {json.dumps(list(summary_roots or ()), ensure_ascii=False)}\n"
+        + f"extra_targets = {json.dumps(list(dict.fromkeys(extra_targets)), ensure_ascii=False)}\n"
+        + """files, truncated, read_errors, missing_roots = walk_tree(roots, summary_roots)
+t_ext, e_ext = snapshot_extra_targets(files, extra_targets)
+truncated = truncated or t_ext
+read_errors += e_ext
+print(json.dumps({
+    "roots": roots,
+    "summary_roots": summary_roots,
+    "files": files,
+    "truncated": truncated,
+    "read_errors": read_errors,
+    "missing_roots": missing_roots,
+}, ensure_ascii=False))
+__SW_POST__
+"""
+    )
+
+
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def fresh_context_critic_fingerprints(*, anti_anchoring: bool = False) -> JSONDict:
+def fresh_context_critic_fingerprints(
+    *,
+    anti_anchoring: bool = False,
+    always_report_options: AlwaysReportCriticOptions | None = None,
+) -> JSONDict:
     """Return prompt & schema hashes for inclusion in Harbor manifest `config_sha256`."""
+    if always_report_options is not None:
+        return always_report_critic_fingerprints(
+            always_report_options,
+            bash_description=CRITIC_BASH_DESCRIPTION,
+        )
     return {
         "schema_version": CRITIC_SCHEMA_VERSION,
         "prompt_sha256": _sha256_text(resolve_critic_system_prompt(anti_anchoring=anti_anchoring)),
@@ -450,6 +646,15 @@ class CriticFinding:
     location: str
     minimal_fix_direction: str
     evidence_call_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AlwaysReportCriticFinding(CriticFinding):
+    """Always-report finding carrying immutable runtime internal_id & raw reviewer_id
+    without altering legacy `CriticFinding` fields or `asdict()` shape (P0.1)."""
+
+    internal_id: str = ""
+    reviewer_id: str = ""
 
 
 WorkspaceAuditStatus = Literal["unchanged", "mutated", "unverified"]
@@ -833,6 +1038,8 @@ class FreshContextCriticAgent(Agent):
         deadline: float,
         original_task: str,
         repair_reserve: _ParentRepairReserve,
+        always_report_options: AlwaysReportCriticOptions | None = None,
+        deferred_prior_clues: tuple[JSONDict, ...] = (),
     ) -> None:
         self.parent = parent
         self.identity = identity
@@ -842,6 +1049,12 @@ class FreshContextCriticAgent(Agent):
         self.gather_deadline = deadline - max(0.0, finalize_window)
         self.original_task = original_task
         self.repair_reserve = repair_reserve
+        self.always_report_options = always_report_options
+        self._deferred_prior_clues = tuple(deferred_prior_clues)
+        self.prior_clues_injected = False
+        self.prior_clues_reason: str = (
+            "no_prior_findings" if not self._deferred_prior_clues else "not_triggered"
+        )
         cfg = parent.harness_config
         self.shared = cfg.fresh_context_critic_budget_mode == "shared"
         self._model_cap = None if self.shared else cfg.fresh_context_critic_max_model_calls
@@ -868,6 +1081,7 @@ class FreshContextCriticAgent(Agent):
         self._stalled_rounds = 0
         self.stop_reason: str | None = None
         self.submitted_args: SubmitCritiqueArgs | None = None
+        self.always_report_submitted_args: AlwaysReportSubmitCritiqueArgs | None = None
         self._auditor = PrefixCacheAuditor()
         self._scope = ChildRequestScope(
             identity=identity,
@@ -911,7 +1125,11 @@ class FreshContextCriticAgent(Agent):
                 fresh_context_critic_anti_anchoring=False,
                 completion_evidence_reminder=False,
             ),
-            system_prompt=resolve_critic_system_prompt(anti_anchoring=self.anti_anchoring),
+            system_prompt=(
+                build_always_report_system_prompt(self.always_report_options)
+                if self.always_report_options is not None
+                else resolve_critic_system_prompt(anti_anchoring=self.anti_anchoring)
+            ),
         )
         self._scope.context_rates = self._context_rates
 
@@ -1088,11 +1306,15 @@ class FreshContextCriticAgent(Agent):
             self._input_tokens += self._scope.input_tokens - prev_in
             self._output_tokens += self._scope.output_tokens - prev_out
 
+    @property
+    def has_submitted_critique(self) -> bool:
+        return self.submitted_args is not None or self.always_report_submitted_args is not None
+
     async def _observe_tool(
         self, call: ToolCall, result: ToolResult, stop: tuple[RunStatus, str] | None
     ) -> tuple[RunStatus, str] | None:
         stop = await super()._observe_tool(call, result, stop)
-        if self.submitted_args is not None and stop is None:
+        if self.has_submitted_critique and stop is None:
             return ("completed", "critique submitted")
         if (
             stop is None
@@ -1108,8 +1330,16 @@ class FreshContextCriticAgent(Agent):
         start = len(self.results)
         stop = await super()._tools(reply, initial_stop)
         if stop is not None:
+            if self._deferred_prior_clues and not self.prior_clues_injected:
+                self.prior_clues_reason = (
+                    "submitted_before_injection"
+                    if self.has_submitted_critique
+                    else f"stopped:{stop[1]}"
+                )
             return stop
-        if self.submitted_args is not None:
+        if self.has_submitted_critique:
+            if self._deferred_prior_clues and not self.prior_clues_injected:
+                self.prior_clues_reason = "submitted_before_injection"
             return ("completed", "critique submitted")
 
         round_results = self.results[start:]
@@ -1131,6 +1361,25 @@ class FreshContextCriticAgent(Agent):
         self._stalled_rounds = self._stalled_rounds + 1 if repeated or infra_failed else 0
         if self._stalled_rounds >= self.parent.harness_config.fresh_context_critic_stall_rounds:
             return "budget_exceeded", "stalled"
+
+        # R2 delayed prior clues: inject at most once AFTER first SUBSTANTIVE bash check
+        # (beyond shallow env_exploration like pwd/ls) and after all tool results of this turn
+        # are committed (preserving tool pairing; P1.1).
+        if (
+            self._deferred_prior_clues
+            and not self.prior_clues_injected
+            and has_substantive_verification(self.results)
+        ):
+            if self._time_exhausted() or not self._model_calls_available(reserve_for_finalize=True):
+                self.prior_clues_reason = "finalize_only_budget"
+            else:
+                clue_msg = Message(
+                    "user", format_r2_delayed_prior_checklist(self._deferred_prior_clues)
+                )
+                self.store.append_message(clue_msg)
+                self.messages.append(clue_msg)
+                self.prior_clues_injected = True
+                self.prior_clues_reason = "injected_after_first_substantive_bash"
         return None
 
     async def _drive(self) -> tuple[RunStatus, str, str]:
@@ -1138,7 +1387,7 @@ class FreshContextCriticAgent(Agent):
         draft = ""
         try:
             status, reason, text = await super()._drive()
-            if self.submitted_args is not None:
+            if self.has_submitted_critique:
                 return status, reason, text
             draft = text.strip()
             if status == "cancelled":
@@ -1154,6 +1403,13 @@ class FreshContextCriticAgent(Agent):
         except BudgetExceeded as exc:
             self.stop_reason = str(exc) or "budget_exceeded"
         finally:
+            if self._deferred_prior_clues and not self.prior_clues_injected:
+                if not any(_is_usable_bash_receipt(r) for r in self.results):
+                    self.prior_clues_reason = "no_usable_bash_receipt"
+                elif not has_substantive_verification(self.results):
+                    self.prior_clues_reason = "only_env_exploration_receipts"
+                elif self.prior_clues_reason == "not_triggered":
+                    self.prior_clues_reason = "finalize_only_budget"
             if self.stop_reason and (
                 self._time_exhausted() or self.stop_reason.startswith("max_wall_seconds")
             ):
@@ -1204,14 +1460,18 @@ class FreshContextCriticAgent(Agent):
 
         instruction = Message(
             "system",
-            "Synthesize your adversarial audit from the provided public requirements and recorded "
-            "container observations ONLY. Reply with ONE strict JSON object matching SubmitCritiqueArgs schema: "
-            '{"status":"pass"|"fail","summary":str,"findings":[{"id":str,"severity":"blocking"|"warning",'
-            '"requirement":str,"expected":str,"observed_excerpt":str,"observed_exit_code":int|null,"location":str,'
-            '"minimal_fix_direction":str,"evidence_call_ids":[str]}],"verified_requirements":[str],"unverified_risks":[str]}. '
-            "Each blocking finding MUST cite an exact `[call_id=...]` and matching excerpt from that receipt; "
-            "if receipts lack a cited design constraint or cannot confirm input applicability, record it in `unverified_risks`.\n\n"
-            f"{resolve_critic_verdict_rules(anti_anchoring=self.anti_anchoring)}",
+            build_always_report_finalize_prompt(self.always_report_options)
+            if self.always_report_options is not None
+            else (
+                "Synthesize your adversarial audit from the provided public requirements and recorded "
+                "container observations ONLY. Reply with ONE strict JSON object matching SubmitCritiqueArgs schema: "
+                '{"status":"pass"|"fail","summary":str,"findings":[{"id":str,"severity":"blocking"|"warning",'
+                '"requirement":str,"expected":str,"observed_excerpt":str,"observed_exit_code":int|null,"location":str,'
+                '"minimal_fix_direction":str,"evidence_call_ids":[str]}],"verified_requirements":[str],"unverified_risks":[str]}. '
+                "Each blocking finding MUST cite an exact `[call_id=...]` and matching excerpt from that receipt; "
+                "if receipts lack a cited design constraint or cannot confirm input applicability, record it in `unverified_risks`.\n\n"
+                f"{resolve_critic_verdict_rules(anti_anchoring=self.anti_anchoring)}"
+            ),
         )
         for count, width in ((24, 3000), (12, 1500), (6, 800), (3, 400)):
             head = max(1, count // 2)
@@ -1267,6 +1527,39 @@ def _register_critic_tools(
         description=CRITIC_BASH_DESCRIPTION,
         remaining_seconds=lambda: agent.gather_deadline - monotonic(),
     )
+
+    if agent.always_report_options is not None:
+
+        async def prepare_submit_always_report(
+            args: AlwaysReportSubmitCritiqueArgs, ctx: ToolContext
+        ) -> PreparedTool:
+            del ctx
+            valid, reason, usable, _matched = validate_always_report_submission(args, agent.results)
+            if not valid:
+                raise ToolError(
+                    "INVALID_CRITIQUE",
+                    f"{reason} Valid executed bash call_id(s): {sorted(usable)}.",
+                )
+
+            async def execute() -> JSONDict:
+                agent.always_report_submitted_args = args
+                return {
+                    "status": "ok",
+                    "content": f"Critique accepted (status={args.status}, findings={len(args.findings)}).",
+                    "data": {"accepted": True, "critique_status": args.status},
+                }
+
+            return PreparedTool({"critique_status": args.status}, execute)
+
+        agent.registry.register(
+            "submit_critique",
+            "Submit the final verified adversarial audit verdict (pass, fail, or inconclusive) "
+            "after running independent bash checks.",
+            AlwaysReportSubmitCritiqueArgs,
+            prepare_submit_always_report,
+            read_only=False,
+        )
+        return
 
     async def prepare_submit(args: SubmitCritiqueArgs, ctx: ToolContext) -> PreparedTool:
         verify_warnings = (
@@ -1533,6 +1826,1141 @@ async def _verify_cleanup_exec(executor: TerminalExecutor, command: str) -> None
         raise RuntimeError(f"scratch cleanup failed with return_code={rc}")
 
 
+async def capture_candidate_manifest(
+    executor: TerminalExecutor,
+    *,
+    timeout_sec: int = CRITIC_PROBE_TIMEOUT_SECONDS,
+    task_scope: TaskCandidateScope | None = None,
+) -> tuple[CandidateManifest, float]:
+    """Capture bounded streaming deliverable content manifest inside the container."""
+    started = monotonic()
+    script = (
+        build_candidate_manifest_probe_script(
+            explicit_paths=task_scope.explicit_paths,
+            explicit_basenames=task_scope.explicit_basenames,
+            extra_target_paths=task_scope.explicit_external_paths,
+        )
+        if task_scope is not None
+        else build_candidate_manifest_probe_script()
+    )
+    rc, stdout = await _exec_bounded(
+        executor,
+        script,
+        timeout_sec=max(1, timeout_sec),
+    )
+    elapsed = round(monotonic() - started, 3)
+    return parse_candidate_manifest_output(stdout, return_code=rc), elapsed
+
+
+def _map_runtime_inconclusive_reason(
+    *,
+    usable_count: int,
+    substantive: bool,
+    validation_failure: str | None,
+    stop_reason: str,
+) -> RuntimeInconclusiveReason:
+    """Map internal failure details to a fixed, model-uncontrolled public enum (P0.2)."""
+    if usable_count == 0:
+        return "no_usable_bash_receipt"
+    if validation_failure:
+        if validation_failure.startswith("no_usable_bash_receipt"):
+            return "no_usable_bash_receipt"
+        if validation_failure.startswith("insufficient_verification_depth") or (
+            "insufficient_verification_depth" in validation_failure
+        ):
+            return "insufficient_verification_depth"
+        if validation_failure.startswith("schema_error:"):
+            return "invalid_submission_schema"
+        if validation_failure == "missing_or_invalid_json":
+            if not substantive:
+                return "insufficient_verification_depth"
+            return "missing_structured_verdict"
+        return "unverified_submission_evidence"
+    if not substantive:
+        return "insufficient_verification_depth"
+    lower_stop = (stop_reason or "").lower()
+    if "stall" in lower_stop:
+        return "critic_stalled"
+    if "context" in lower_stop:
+        return "critic_context_window"
+    if "budget" in lower_stop or "deadline" in lower_stop or "time" in lower_stop:
+        return "critic_budget_exhausted"
+    return "critic_incomplete"
+
+
+def _build_always_report_verdict(
+    *,
+    submitted: AlwaysReportSubmitCritiqueArgs | None,
+    raw_text: str,
+    results: list[ToolResult],
+    stop_reason: str,
+    round_index: int,
+    model_calls: int,
+    tool_calls: int,
+    bash_calls: int,
+    input_tokens: int,
+    cached_input_tokens: int,
+    output_tokens: int,
+    wall_seconds: float,
+    mode: Literal["active", "shadow"],
+) -> tuple[
+    CriticVerdict,
+    dict[str, ToolResult],
+    dict[str, tuple[str, ...]],
+    dict[str, EvidenceKind],
+    tuple[NormalizedVerifiedRequirement, ...],
+    tuple[str, ...],
+    VerdictSource,
+    str | None,
+    str | None,
+]:
+    usable = {r.call_id: r for r in results if _is_usable_bash_receipt(r)}
+    source: VerdictSource = "runtime_inconclusive"
+    validated_args: AlwaysReportSubmitCritiqueArgs | None = None
+    matched_map: dict[str, tuple[str, ...]] = {}
+    evidence_kinds_map: dict[str, EvidenceKind] = {}
+    validation_failure: str | None = None
+
+    if submitted is not None:
+        ok, reason, usable, matched_map = validate_always_report_submission(submitted, results)
+        if ok:
+            validated_args = submitted
+            source = "submitted"
+        else:
+            validation_failure = reason
+    else:
+        obj = _extract_json_object(raw_text)
+        if obj is not None:
+            try:
+                parsed = AlwaysReportSubmitCritiqueArgs.model_validate(obj)
+            except Exception as exc:
+                parsed = None
+                validation_failure = f"schema_error:{type(exc).__name__}"
+            if parsed is not None:
+                ok, reason, usable, matched_map = validate_always_report_submission(parsed, results)
+                if ok:
+                    validated_args = parsed
+                    source = "fallback_verified"
+                else:
+                    validation_failure = f"receipt_validation_failed:{reason}"
+        else:
+            validation_failure = "missing_or_invalid_json"
+
+    if validated_args is not None:
+        findings_list: list[CriticFinding] = []
+        for idx_f, item in enumerate(validated_args.findings, start=1):
+            internal_id = f"r{round_index}_f{idx_f:03d}"
+            matched_ids = matched_map.get(item.id, ())
+            ev_kind = resolve_finding_evidence_kind(item, usable, matched_ids)
+            # P0.1: Key evidence_kind strictly by immutable runtime `internal_id` (NEVER mutable display ID!).
+            evidence_kinds_map[internal_id] = ev_kind
+            if ev_kind == "exit_code_only":
+                has_out = any(
+                    bool(_receipt_text_nonempty(usable[cid]))
+                    for cid in matched_ids
+                    if cid in usable
+                )
+                obs_excerpt = format_exit_code_only_observation(
+                    item.observed_exit_code, has_output=has_out
+                )
+            else:
+                obs_excerpt = sanitize_untrusted_text(item.observed_excerpt, max_len=800)
+            findings_list.append(
+                AlwaysReportCriticFinding(
+                    id=sanitize_untrusted_text(item.id, max_len=64),
+                    severity=item.severity,
+                    requirement=sanitize_untrusted_text(item.requirement, max_len=600),
+                    expected=sanitize_untrusted_text(item.expected, max_len=600),
+                    observed_excerpt=obs_excerpt,
+                    observed_exit_code=item.observed_exit_code,
+                    location=sanitize_untrusted_text(item.location, max_len=300),
+                    minimal_fix_direction=sanitize_untrusted_text(
+                        item.minimal_fix_direction, max_len=600
+                    ),
+                    evidence_call_ids=matched_ids,
+                    internal_id=internal_id,
+                    reviewer_id=item.id,
+                )
+            )
+        findings = tuple(findings_list)
+        norm_verified = normalize_verified_requirements(
+            validated_args.verified_requirements, usable
+        )
+        missing_checks = tuple(
+            sanitize_untrusted_text(m, max_len=240)
+            for m in validated_args.missing_verifications[:16]
+            if str(m).strip()
+        )
+        risks = tuple(
+            sanitize_untrusted_text(r, max_len=240)
+            for r in validated_args.unverified_risks[:24]
+            if str(r).strip()
+        )
+        clean_summary = sanitize_untrusted_text(
+            validated_args.summary, max_len=1200, single_line=False
+        )
+        clean_inc_reason = (
+            sanitize_untrusted_text(validated_args.inconclusive_reason, max_len=600)
+            if validated_args.inconclusive_reason
+            else None
+        )
+        verdict = CriticVerdict(
+            status=validated_args.status,
+            summary=clean_summary,
+            findings=findings,
+            verified_requirements=tuple(vr.requirement for vr in norm_verified),
+            unverified_risks=risks,
+            stop_reason=(
+                "submitted"
+                if source == "submitted"
+                else f"fallback_verified:{stop_reason}"
+            ),
+            model_calls=model_calls,
+            tool_calls=tool_calls,
+            bash_tool_calls=bash_calls,
+            input_tokens=input_tokens,
+            cached_input_tokens=cached_input_tokens,
+            output_tokens=output_tokens,
+            wall_seconds=wall_seconds,
+            mode=mode,
+        )
+        return (
+            verdict,
+            usable,
+            matched_map,
+            evidence_kinds_map,
+            norm_verified,
+            missing_checks,
+            source,
+            clean_inc_reason,
+            None,
+        )
+
+    # Strictly runtime-synthesized safe inconclusive verdict: NEVER forward unverified prose
+    # or model-supplied finding IDs in public inconclusive_reason (P0.2)!
+    substantive = has_substantive_verification(results)
+    public_reason = _map_runtime_inconclusive_reason(
+        usable_count=len(usable),
+        substantive=substantive,
+        validation_failure=validation_failure,
+        stop_reason=stop_reason,
+    )
+    diagnostic = (
+        sanitize_untrusted_text(validation_failure, max_len=240)
+        if validation_failure
+        else None
+    )
+    timed_out_count = sum(
+        1
+        for r in results
+        if r.tool_name == "bash" and isinstance(r.data, dict) and r.data.get("timed_out") is True
+    )
+    infra_err_count = sum(
+        1
+        for r in results
+        if r.tool_name == "bash"
+        and not _is_usable_bash_receipt(r)
+        and not (isinstance(r.data, dict) and r.data.get("timed_out") is True)
+    )
+    runtime_fact = (
+        f"Executed {bash_calls} bash command(s): {len(usable)} usable non-timed-out receipt(s), "
+        f"{timed_out_count} timed out, {infra_err_count} execution error(s)."
+    )
+    verdict = CriticVerdict(
+        status="inconclusive",
+        summary=(
+            f"Independent critic round {round_index} ended without a receipt-verified verdict "
+            f"({public_reason})."
+        ),
+        findings=(),
+        verified_requirements=(),
+        unverified_risks=(),
+        stop_reason=stop_reason or "incomplete",
+        model_calls=model_calls,
+        tool_calls=tool_calls,
+        bash_tool_calls=bash_calls,
+        input_tokens=input_tokens,
+        cached_input_tokens=cached_input_tokens,
+        output_tokens=output_tokens,
+        wall_seconds=wall_seconds,
+        mode=mode,
+    )
+    return (
+        verdict,
+        usable,
+        {},
+        {},
+        (),
+        (runtime_fact,),
+        "runtime_inconclusive",
+        public_reason,
+        diagnostic,
+    )
+
+
+def _receipt_text_nonempty(result: ToolResult) -> bool:
+    data = result.data if isinstance(result.data, dict) else {}
+    raw_stdout = data.get("stdout")
+    raw_stderr = data.get("stderr")
+    stdout = raw_stdout if isinstance(raw_stdout, str) else ""
+    stderr = raw_stderr if isinstance(raw_stderr, str) else ""
+    return bool((stdout + stderr).strip())
+
+
+async def _run_always_report_critic_round(
+    parent: Agent,
+    executor: TerminalExecutor,
+    *,
+    logs_dir: Path,
+    round_index: int,
+    prior_findings: tuple[JSONDict, ...],
+    state: TrialCriticState,
+) -> CriticHandoff:
+    """Execute one `always_report` critic round with T0 provenance, candidate diff, R2 gating & persistence."""
+    cfg = parent.harness_config
+    mode = cfg.fresh_context_critic_mode
+    budget_mode = cfg.fresh_context_critic_budget_mode
+    handoff_policy: FreshContextCriticHandoffPolicy = cfg.fresh_context_critic_handoff_policy
+    critic_id = f"critic_r{round_index}_{uuid4().hex[:8]}"
+    report_id = f"{critic_id}_r{round_index}"
+    scratch_dir = f"/tmp/.sw_critic_{uuid4().hex[:12]}"
+
+    original_task = next((m.content for m in parent.messages if m.role == "user"), "")
+    admission_started = monotonic()
+    admission_started_ns = monotonic_ns()
+    started = admission_started
+    pre_captured_candidate: CandidateManifest | None = None
+    pre_captured_scope: CandidateScopeClassification | None = None
+
+    # ---- Strict R2 Admission Gate (P0.2 / P0.3 / P0.4 / P1.2) ----
+    if round_index >= 2:
+        state.r2_attempted = True
+        r2_decline_reason: str | None = None
+        current_sha: str | None = None
+        scope_cls_r2: CandidateScopeClassification | None = None
+        if not state.last_round_completed or not state.last_round_comparison_valid:
+            r2_decline_reason = "prior_round_audit_invalid"
+        elif not parent._last_critic_round_injected.get(round_index - 1, False):
+            r2_decline_reason = "prior_round_not_delivered"
+        elif not parent._last_critic_round_parent_responded.get(round_index - 1, False):
+            r2_decline_reason = "prior_round_no_parent_response"
+        elif parent._pending_calls or parent._cancel_requested:
+            r2_decline_reason = "parent_not_idle"
+        else:
+            cand_manifest, cand_elapsed = await capture_candidate_manifest(
+                executor, task_scope=state.task_scope
+            )
+            state.candidate_probe_count += 1
+            state.candidate_probe_wall_seconds = round(
+                state.candidate_probe_wall_seconds + cand_elapsed, 3
+            )
+            pre_captured_candidate = cand_manifest
+            scope_cls_r2 = classify_candidate_scope(
+                state.t0_manifest, cand_manifest, state.task_scope
+            )
+            pre_captured_scope = scope_cls_r2
+            state.last_scope_classification = scope_cls_r2.to_dict()
+            current_sha = scope_cls_r2.deliverable_sha256
+
+            cmp_res = compare_candidate_scope(state.last_valid_scope_classification, scope_cls_r2)
+            if cmp_res.outcome == "INCOMPLETE":
+                state.r2_candidate_changed = None
+                state.final_candidate_sha256 = None
+                state.final_candidate_reviewed = "unknown"
+                r2_decline_reason = "candidate_manifest_incomplete"
+            elif cmp_res.outcome == "AMBIGUOUS":
+                state.r2_candidate_changed = None
+                state.final_candidate_sha256 = None
+                state.final_candidate_reviewed = "unknown"
+                r2_decline_reason = "candidate_scope_ambiguous"
+            elif cmp_res.outcome in {"UNCHANGED", "AUXILIARY_ONLY"} and state.options.require_candidate_change:
+                state.r2_candidate_changed = False
+                state.final_candidate_sha256 = scope_cls_r2.deliverable_sha256
+                state.final_candidate_reviewed = True
+                r2_decline_reason = "no_candidate_change"
+            elif (
+                state.options.require_candidate_change
+                and scope_cls_r2.deliverable_sha256 in state.reviewed_candidate_sha256s
+            ):
+                state.r2_candidate_changed = False
+                state.final_candidate_sha256 = scope_cls_r2.deliverable_sha256
+                state.final_candidate_reviewed = True
+                r2_decline_reason = "no_candidate_change"
+            else:
+                state.r2_candidate_changed = cmp_res.candidate_changed
+
+        repair_reserve = _ParentRepairReserve()
+        deadline = monotonic()
+        if r2_decline_reason is None:
+            try:
+                if original_task.strip():
+                    repair_reserve = await _parent_repair_reserve(parent)
+                deadline = _critic_work_deadline(parent, repair_reserve, monotonic())
+                budget_skip = (
+                    _check_launch_admission(parent, repair_reserve, deadline)
+                    if original_task.strip()
+                    else "missing_original_task"
+                )
+            except (BudgetExceeded, ContextBudgetExceeded):
+                budget_skip = "insufficient_parent_handoff_context"
+            if budget_skip is not None:
+                state.final_candidate_sha256 = current_sha
+                state.final_candidate_reviewed = False if current_sha is not None else "unknown"
+                r2_decline_reason = f"budget:{budget_skip}"
+
+        admission_wall_seconds = round(max(0.0, monotonic() - admission_started), 3)
+        state.r2_admission_wall_seconds = admission_wall_seconds
+
+        if r2_decline_reason is not None:
+            state.r2_not_started_reason = r2_decline_reason
+            await parent._emit(
+                "critic.round_not_started",
+                {
+                    "purpose": "fresh_critic",
+                    "critic_round": round_index,
+                    "reason": r2_decline_reason,
+                    "admission_wall_seconds": admission_wall_seconds,
+                    "previous_candidate_sha256": state.last_valid_reviewed_candidate_sha256,
+                    "current_candidate_sha256": current_sha,
+                    "candidate_changed": state.r2_candidate_changed,
+                    "candidate_scope": (
+                        scope_cls_r2.to_dict() if scope_cls_r2 is not None else None
+                    ),
+                },
+            )
+            return CriticHandoff(
+                status="skipped",
+                handoff_message=None,
+                summary=f"Critic round {round_index} not started: {r2_decline_reason}",
+                metadata={
+                    "r2_not_started": True,
+                    "reason": r2_decline_reason,
+                    "round": round_index,
+                    "admission_wall_seconds": admission_wall_seconds,
+                    "previous_candidate_sha256": state.last_valid_reviewed_candidate_sha256,
+                    "current_candidate_sha256": current_sha,
+                    "candidate_changed": state.r2_candidate_changed,
+                },
+            )
+        state.r2_started = True
+    else:
+        # ---- R1 Launch Admission ----
+        repair_reserve = _ParentRepairReserve()
+        try:
+            if original_task.strip():
+                repair_reserve = await _parent_repair_reserve(parent)
+            deadline = _critic_work_deadline(parent, repair_reserve, started)
+            skip_reason = (
+                _check_launch_admission(parent, repair_reserve, deadline)
+                if original_task.strip()
+                else "missing_original_task"
+            )
+        except (BudgetExceeded, ContextBudgetExceeded):
+            skip_reason = "insufficient_parent_handoff_context"
+            deadline = started
+        admission_wall_seconds = round(max(0.0, monotonic() - admission_started), 3)
+        state.r1_admission_wall_seconds = admission_wall_seconds
+        if skip_reason is not None:
+            await parent._emit(
+                "critic.skipped",
+                {
+                    "purpose": "fresh_critic",
+                    "scope_id": critic_id,
+                    "critic_id": critic_id,
+                    "critic_round": round_index,
+                    "mode": mode,
+                    "budget_mode": budget_mode,
+                    "handoff_policy": handoff_policy,
+                    "reason": skip_reason,
+                },
+            )
+            return CriticHandoff(
+                status="skipped",
+                summary=f"Skipped critic round {round_index}: {skip_reason}",
+                metadata={
+                    "critic_id": critic_id,
+                    "round": round_index,
+                    "mode": mode,
+                    "budget_mode": budget_mode,
+                    "handoff_policy": handoff_policy,
+                    "reason": skip_reason,
+                },
+            )
+
+    # P1.2: Measure Critic review wall time strictly from `critic.started` (disjoint from R2 admission!).
+    review_started = monotonic()
+    review_started_ns = monotonic_ns()
+    await parent._emit(
+        "critic.started",
+        {
+            "purpose": "fresh_critic",
+            "scope_id": critic_id,
+            "critic_id": critic_id,
+            "critic_round": round_index,
+            "mode": mode,
+            "budget_mode": budget_mode,
+            "handoff_policy": handoff_policy,
+            "report_id": report_id,
+            "admission_started_ns": admission_started_ns,
+            "admission_wall_seconds": admission_wall_seconds,
+            "monotonic_ns": review_started_ns,
+        },
+    )
+
+    critic_store_dir = logs_dir / f"critic_r{round_index}_{critic_id}"
+    critic_store_dir.mkdir(parents=True, exist_ok=True)
+
+    engine = PolicyEngine(
+        "benchmark",
+        workspace=parent.store.workspace,
+        allow_terminal_container=True,
+        allow_submit_critique=True,
+    )
+    command_cap = 300 if budget_mode == "shared" else min(300, cfg.fresh_context_critic_timeout_seconds)
+    exec_cfg = ExecutionConfig(
+        default_timeout_seconds=min(60, command_cap), max_timeout_seconds=command_cap
+    )
+    cancelled = False
+    cleanup_interrupted = False
+    cleanup_ok = False
+    cleanup_error: str | None = None
+    outcome_text = ""
+    critic: FreshContextCriticAgent | None = None
+    pre_snap = _ParsedSnapshot("", [], {}, False, "not_run")
+    snapshot_sha256: str | None = None
+    candidate_manifest: CandidateManifest
+
+    try:
+        if pre_captured_candidate is not None:
+            candidate_manifest = pre_captured_candidate
+        else:
+            cand_timeout = max(1, min(CRITIC_PROBE_TIMEOUT_SECONDS, int(deadline - monotonic()) - 8))
+            candidate_manifest, cand_elapsed = await capture_candidate_manifest(
+                executor,
+                timeout_sec=cand_timeout,
+                task_scope=state.task_scope,
+            )
+            state.candidate_probe_count += 1
+            state.candidate_probe_wall_seconds = round(
+                state.candidate_probe_wall_seconds + cand_elapsed, 3
+            )
+        scope_cls = (
+            pre_captured_scope
+            if pre_captured_scope is not None
+            else classify_candidate_scope(state.t0_manifest, candidate_manifest, state.task_scope)
+        )
+        state.last_scope_classification = scope_cls.to_dict()
+
+        extra_audit_targets = state.task_scope.explicit_external_paths
+        pre_rc, pre_stdout = await _exec_bounded(
+            executor,
+            f"mkdir -p {shlex.quote(scratch_dir)} {shlex.quote(scratch_dir + '/pycache')}\n"
+            + _build_always_report_pre_probe_script(extra_audit_targets),
+            timeout_sec=max(1, min(CRITIC_PROBE_TIMEOUT_SECONDS, int(deadline - monotonic()) - 8)),
+        )
+        pre_snap = _parse_pre_probe_output(pre_stdout, return_code=pre_rc)
+        if pre_snap.complete:
+            snapshot_sha256 = hashlib.sha256(
+                json.dumps(pre_snap.files, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+
+        provenance = classify_candidate_provenance(
+            state.t0_manifest,
+            candidate_manifest,
+            source_isolation=state.options.source_isolation,
+        )
+
+        # R1 and R2 BOTH start strictly from verbatim public task + provenance + scratch
+        # (ZERO parent history; R2 prior clues are delayed until after substantive bash check!).
+        task_parts = [
+            f"Public Task Requirements (verbatim):\n{original_task}",
+            sanitize_workspace_inventory(pre_snap.inventory_text),
+            provenance.format_for_critic(),
+            f"Scratch directory for verification scripts ONLY: {scratch_dir}",
+        ]
+        critic_prompt = "\n\n---\n\n".join(task_parts)
+
+        with SessionStore(parent.store.workspace, data_dir=critic_store_dir) as critic_store:
+            registry = ToolRegistry(
+                parent.store.workspace,
+                engine,
+                execution=exec_cfg,
+                artifacts_dir=critic_store.artifacts_dir,
+                builtins=False,
+                command_boundary=f"harbor-critic:{type(executor).__name__}",
+                harness=terminal_minimal_harness(),
+            )
+            critic = FreshContextCriticAgent(
+                parent,
+                registry,
+                critic_store,
+                identity=critic_id,
+                round_index=round_index,
+                deadline=deadline,
+                original_task=original_task,
+                repair_reserve=repair_reserve,
+                always_report_options=state.options,
+                deferred_prior_clues=prior_findings if round_index >= 2 else (),
+            )
+            _register_critic_tools(critic, executor, scratch_dir=scratch_dir)
+            await parent._emit(
+                "critic.capability_snapshot",
+                {
+                    "critic_round": round_index,
+                    "capability_snapshot": build_capability_snapshot(
+                        registry,
+                        AppConfig(execution=exec_cfg, harness=cfg),
+                        entrypoint="harbor",
+                        provenance={"source_kind": "harbor_settings"},
+                        execution_backend="harbor",
+                        critic=True,
+                    ),
+                },
+            )
+            outcome = await critic.run(critic_prompt)
+            if outcome.run_status == "cancelled":
+                raise asyncio.CancelledError(outcome.reason or "critic cancelled")
+            outcome_text = outcome.final_text
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    finally:
+        if critic is not None:
+            parent._tool_calls += critic._tool_calls
+        cleanup_cmd = f"rm -rf {shlex.quote(scratch_dir)}"
+        try:
+            cleanup_interrupted = await finish_cleanup(
+                _verify_cleanup_exec(executor, cleanup_cmd),
+                grace_seconds=CRITIC_CLEANUP_GRACE_SECONDS,
+            )
+            cleanup_ok = True
+        except TimeoutError:
+            cleanup_error = "cleanup_grace_timeout"
+        except asyncio.CancelledError:
+            cleanup_error = "cleanup_cancelled"
+            cleanup_interrupted = True
+        except Exception as exc:
+            cleanup_error = f"{type(exc).__name__}: {exc}"
+
+        if not cleanup_ok:
+            parent.store.append_event(
+                "critic.cleanup_failed",
+                {
+                    "purpose": "fresh_critic",
+                    "scope_id": critic_id,
+                    "critic_id": critic_id,
+                    "critic_round": round_index,
+                    "error": cleanup_error or "cleanup_failed",
+                },
+            )
+        if cancelled or cleanup_interrupted:
+            parent.store.append_event(
+                "critic.cancelled",
+                {
+                    "purpose": "fresh_critic",
+                    "scope_id": critic_id,
+                    "critic_id": critic_id,
+                    "critic_round": round_index,
+                    "mode": mode,
+                    "budget_mode": budget_mode,
+                    "handoff_policy": handoff_policy,
+                    "report_id": report_id,
+                    "cleanup_ok": cleanup_ok,
+                    "cleanup_error": cleanup_error,
+                    "comparison_valid": False,
+                },
+            )
+
+    if cleanup_interrupted:
+        raise asyncio.CancelledError("user cancelled during critic cleanup")
+
+    assert critic is not None
+    audit_status: WorkspaceAuditStatus = "unverified"
+    mutated: bool | None = None
+    mutated_paths: tuple[str, ...] = ()
+    audit_reason: str | None = pre_snap.reason
+    if pre_snap.complete:
+        try:
+            post_rc, post_stdout = await _exec_bounded(
+                executor,
+                _build_always_report_post_probe_script(
+                    pre_snap.roots,
+                    pre_snap.summary_roots,
+                    state.task_scope.explicit_external_paths,
+                ),
+                timeout_sec=CRITIC_PROBE_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            parent.store.append_event(
+                "critic.cancelled",
+                {
+                    "purpose": "fresh_critic",
+                    "scope_id": critic_id,
+                    "critic_id": critic_id,
+                    "critic_round": round_index,
+                    "mode": mode,
+                    "budget_mode": budget_mode,
+                    "handoff_policy": handoff_policy,
+                    "report_id": report_id,
+                    "phase": "post_probe",
+                    "cleanup_ok": cleanup_ok,
+                    "cleanup_error": cleanup_error,
+                    "comparison_valid": False,
+                },
+            )
+            raise
+        post_snap = _parse_probe_json(post_stdout, return_code=post_rc)
+        if post_snap.complete:
+            mutated_paths = _diff_snapshots(pre_snap.files, post_snap.files)
+            if mutated_paths:
+                audit_status = "mutated"
+                mutated = True
+                audit_reason = "workspace_files_changed"
+            else:
+                audit_status = "unchanged"
+                mutated = False
+                audit_reason = None
+        else:
+            audit_reason = post_snap.reason
+
+    clean_mutated_paths = [sanitize_public_path(p) for p in mutated_paths]
+    if audit_status == "mutated":
+        await parent._emit(
+            "critic.workspace_mutated",
+            {
+                "purpose": "fresh_critic",
+                "scope_id": critic_id,
+                "critic_id": critic_id,
+                "critic_round": round_index,
+                "mutated_paths": clean_mutated_paths,
+            },
+        )
+    elif audit_status == "unverified":
+        await parent._emit(
+            "critic.audit_unverified",
+            {
+                "purpose": "fresh_critic",
+                "scope_id": critic_id,
+                "critic_id": critic_id,
+                "critic_round": round_index,
+                "reason": audit_reason or "probe_incomplete",
+            },
+        )
+
+    wall_seconds = round(max(0.0, monotonic() - review_started), 3)
+    scope = critic._scope
+    (
+        verdict,
+        usable_receipts,
+        matched_map,
+        evidence_kinds_map,
+        norm_verified,
+        missing_checks,
+        verdict_source,
+        inconclusive_reason,
+        validation_diagnostic,
+    ) = _build_always_report_verdict(
+        submitted=critic.always_report_submitted_args,
+        raw_text=outcome_text,
+        results=critic.results,
+        stop_reason=critic.stop_reason or "incomplete",
+        round_index=round_index,
+        model_calls=scope.model_calls,
+        tool_calls=critic._tool_calls,
+        bash_calls=critic.bash_tool_calls,
+        input_tokens=scope.input_tokens,
+        cached_input_tokens=scope.cached_input_tokens,
+        output_tokens=scope.output_tokens,
+        wall_seconds=wall_seconds,
+        mode=mode,
+    )
+    verdict = _with_audit_metadata(
+        verdict,
+        audit_status=audit_status,
+        mutated=mutated,
+        paths=mutated_paths,
+        snapshot_sha256=snapshot_sha256,
+        cleanup_ok=cleanup_ok,
+    )
+
+    comparison_valid = audit_status == "unchanged" and cleanup_ok
+    handoff_blocked_reason: str | None = None
+    if not comparison_valid:
+        handoff_blocked_reason = (
+            "workspace_mutated"
+            if audit_status == "mutated"
+            else "cleanup_failed"
+            if not cleanup_ok
+            else "workspace_audit_unverified"
+        )
+    handoff_allowed = handoff_blocked_reason is None
+
+    # P0.1: Every finding directly carries its own verified `evidence_call_ids` and immutable
+    # `internal_id` — NEVER re-lookup receipts or evidence_kind via mutable display `item.id`!
+    blocking_items = tuple(
+        (item, item.evidence_call_ids)
+        for item in verdict.findings
+        if item.severity == "blocking" and item.evidence_call_ids
+    )
+    warning_items = tuple(
+        (item, item.evidence_call_ids)
+        for item in verdict.findings
+        if item.severity == "warning" and item.evidence_call_ids
+    )
+
+    # Identify findings persisting from prior round (keyed by immutable internal_id).
+    prior_sigs = {
+        (
+            str(p.get("severity", "")).lower(),
+            _normalize_ws(str(p.get("requirement", ""))).lower(),
+            _normalize_ws(str(p.get("location", ""))).lower(),
+        )
+        for p in prior_findings
+    }
+    persistent_ids = frozenset(
+        (str(getattr(item, "internal_id", "") or item.id))
+        for item in verdict.findings
+        if (
+            item.severity,
+            _normalize_ws(item.requirement).lower(),
+            _normalize_ws(item.location).lower(),
+        )
+        in prior_sigs
+    )
+
+    handoff_reason_label = (
+        "always_report_fail_mixed"
+        if verdict.status == "fail" and warning_items
+        else f"always_report_{verdict.status}"
+    )
+
+    ar_handoff_status: Literal["pass", "fail", "inconclusive"] = (
+        "pass"
+        if verdict.status == "pass"
+        else "fail"
+        if verdict.status == "fail"
+        else "inconclusive"
+    )
+    # Single canonical sanitized public report object used for handoff, disk JSON, and ALL events (P1.3).
+    clean_summary = sanitize_untrusted_text(verdict.summary, max_len=1200, single_line=False)
+    clean_inconclusive_reason = (
+        sanitize_untrusted_text(inconclusive_reason, max_len=600)
+        if inconclusive_reason
+        else None
+    )
+    clean_findings: list[JSONDict] = [
+        {
+            "internal_finding_id": str(getattr(item, "internal_id", "")),
+            "reviewer_finding_id": sanitize_untrusted_text(
+                str(getattr(item, "reviewer_id", "") or item.id), max_len=64
+            ),
+            "id": sanitize_untrusted_text(item.id, max_len=64),
+            "severity": item.severity,
+            "requirement": sanitize_untrusted_text(item.requirement, max_len=600),
+            "expected": sanitize_untrusted_text(item.expected, max_len=600),
+            "location": sanitize_untrusted_text(item.location, max_len=300),
+            "observed_excerpt": sanitize_untrusted_text(item.observed_excerpt, max_len=800),
+            "observed_exit_code": item.observed_exit_code,
+            "evidence_kind": evidence_kinds_map.get(
+                str(getattr(item, "internal_id", "") or item.id), "output_excerpt"
+            ),
+            "minimal_fix_direction": sanitize_untrusted_text(
+                item.minimal_fix_direction, max_len=600
+            ),
+            "evidence_call_ids": list(item.evidence_call_ids),
+            "matched_evidence_call_ids": list(item.evidence_call_ids),
+            "persistent_from_prior_round": (
+                str(getattr(item, "internal_id", "") or item.id) in persistent_ids
+            ),
+        }
+        for item in verdict.findings
+    ]
+    strength_summary = summarize_verification_strengths(critic.results)
+    round_candidate_sha = scope_cls.deliverable_sha256
+
+    formatted = format_always_report_handoff(
+        round_index=round_index,
+        report_id=report_id,
+        status=ar_handoff_status,
+        summary=clean_summary,
+        inconclusive_reason=clean_inconclusive_reason,
+        candidate_sha256=round_candidate_sha,
+        provenance_status=provenance.status,
+        blocking_items=blocking_items,
+        warning_items=warning_items,
+        usable_receipts=usable_receipts,
+        verified_requirements=norm_verified,
+        unverified_risks=verdict.unverified_risks,
+        missing_verifications=missing_checks,
+        persistent_finding_ids=persistent_ids,
+        finding_evidence_kinds=evidence_kinds_map,
+    )
+
+    # ---- Atomic Per-Round Report Persistence (P1.1) ----
+    report_filename = f"r{round_index}.json"
+    report_path = state.report_dir / report_filename
+    report_relpath = f"critic/{report_filename}"
+    report_payload: JSONDict = {
+        "schema_version": ALWAYS_REPORT_SCHEMA_VERSION,
+        "identity": {
+            "session_id": parent.store.session_id,
+            "critic_id": critic_id,
+            "report_id": report_id,
+            "round": round_index,
+            "config_sha256": state.config_sha256,
+            "candidate_sha256": round_candidate_sha,
+            "raw_manifest_sha256": candidate_manifest.candidate_sha256,
+            "candidate_manifest_complete": candidate_manifest.complete,
+            "candidate_digest_complete": candidate_manifest.digest_complete,
+            "candidate_coverage_complete": candidate_manifest.coverage_complete,
+            "candidate_manifest_reason": (
+                sanitize_public_path(candidate_manifest.reason)
+                if candidate_manifest.reason
+                else None
+            ),
+            "candidate_coverage_gaps": [
+                sanitize_public_path(g) for g in candidate_manifest.coverage_gaps
+            ],
+            "candidate_scope": scope_cls.to_dict(),
+            "workspace_snapshot_sha256": snapshot_sha256,
+            "provenance_status": provenance.status,
+            "provenance_summary": provenance.to_dict(),
+            "options": state.options.to_dict(),
+        },
+        "verdict": {
+            "status": verdict.status,
+            "summary": clean_summary,
+            "stop_reason": verdict.stop_reason,
+            "verdict_source": verdict_source,
+            "inconclusive_reason": clean_inconclusive_reason,
+            "validation_diagnostic": validation_diagnostic,
+            "verification_strength_summary": strength_summary,
+        },
+        "verified_requirements": [vr.to_dict() for vr in norm_verified],
+        "findings": clean_findings,
+        "risks": {
+            "unverified_risks": list(verdict.unverified_risks),
+            "missing_verifications": list(missing_checks),
+            "inconclusive_reason": clean_inconclusive_reason,
+        },
+        "trust": {
+            "workspace_audit_status": audit_status,
+            "workspace_audit_reason": audit_reason,
+            "workspace_mutated": mutated,
+            "mutated_paths": clean_mutated_paths,
+            "cleanup_ok": cleanup_ok,
+            "comparison_valid": comparison_valid,
+            "handoff_allowed": handoff_allowed,
+            "handoff_blocked_reason": handoff_blocked_reason,
+        },
+        "prior_clues": {
+            "injected": critic.prior_clues_injected,
+            "reason": critic.prior_clues_reason,
+        },
+        "handoff": {
+            "recommended": handoff_allowed,
+            "template_key": formatted.template_key,
+            "shown_finding_ids": list(formatted.shown_finding_ids),
+            "shown_blocking_ids": list(formatted.shown_blocking_ids),
+            "shown_warning_ids": list(formatted.shown_warning_ids),
+            "omitted_blocking": formatted.omitted_blocking,
+            "omitted_warning": formatted.omitted_warning,
+            "char_count": formatted.char_count,
+            "sha256": formatted.sha256,
+        },
+        "usage": {
+            "model_calls": verdict.model_calls,
+            "tool_calls": verdict.tool_calls,
+            "bash_tool_calls": verdict.bash_tool_calls,
+            "input_tokens": verdict.input_tokens,
+            "cached_input_tokens": verdict.cached_input_tokens,
+            "output_tokens": verdict.output_tokens,
+            "wall_seconds": verdict.wall_seconds,
+        },
+    }
+
+    report_sha256: str | None = None
+    persistence_ok = True
+    persistence_error: str | None = None
+    try:
+        report_sha256 = atomic_write_json(report_path, report_payload)
+    except OSError as exc:
+        persistence_ok = False
+        persistence_error = f"{type(exc).__name__}: {exc}"
+        state.persistence_errors.append(f"r{round_index}:{persistence_error}")
+        await parent._emit(
+            "critic.report_persistence_failed",
+            {
+                "purpose": "fresh_critic",
+                "critic_id": critic_id,
+                "report_id": report_id,
+                "critic_round": round_index,
+                "relpath": report_relpath,
+                "error": persistence_error,
+            },
+        )
+
+    state.persisted_reports.append(
+        {
+            "round": round_index,
+            "critic_id": critic_id,
+            "report_id": report_id,
+            "relpath": report_relpath,
+            "sha256": report_sha256,
+            "schema_version": ALWAYS_REPORT_SCHEMA_VERSION,
+            "persistence_ok": persistence_ok,
+            "error": persistence_error,
+            "status": verdict.status,
+            "verdict_source": verdict_source,
+            "candidate_sha256": round_candidate_sha,
+            "candidate_manifest_complete": candidate_manifest.complete,
+            "candidate_scope_status": scope_cls.candidate_scope_status,
+            "provenance_status": provenance.status,
+            "handoff_allowed": handoff_allowed,
+            "handoff_blocked_reason": handoff_blocked_reason,
+            "handoff_sha256": formatted.sha256,
+            "handoff_chars": formatted.char_count,
+            "shown_finding_ids": list(formatted.shown_finding_ids),
+            "omitted_blocking": formatted.omitted_blocking,
+            "omitted_warning": formatted.omitted_warning,
+        }
+    )
+
+    # P1.2: Distinguish attempted vs validly-reviewed candidate SHA; invalid audits NEVER mark final reviewed!
+    state.last_reviewed_round = round_index
+    state.last_round_completed = True
+    state.last_round_comparison_valid = comparison_valid
+    state.last_round_parent_tool_count_at_end = len(parent.results)
+    if candidate_manifest.complete and round_candidate_sha:
+        state.last_attempted_candidate_sha256 = round_candidate_sha
+    else:
+        state.last_attempted_candidate_sha256 = None
+
+    if comparison_valid and candidate_manifest.complete and round_candidate_sha:
+        state.last_valid_reviewed_candidate_sha256 = round_candidate_sha
+        state.last_reviewed_candidate_sha256 = round_candidate_sha
+        state.last_reviewed_unknown_sha256 = scope_cls.unknown_sha256
+        state.last_valid_scope_classification = scope_cls
+        if (
+            scope_cls.candidate_scope_status == "determined"
+            and round_candidate_sha not in state.reviewed_candidate_sha256s
+        ):
+            state.reviewed_candidate_sha256s.append(round_candidate_sha)
+    elif not comparison_valid:
+        state.any_round_audit_invalid = True
+        state.final_candidate_sha256 = None
+        state.final_candidate_reviewed = "unknown"
+
+    completed_payload: JSONDict = {
+        "purpose": "fresh_critic",
+        "scope_id": critic_id,
+        "critic_id": critic_id,
+        "report_id": report_id,
+        "critic_round": round_index,
+        "monotonic_ns": monotonic_ns(),
+        "mode": mode,
+        "budget_mode": budget_mode,
+        "handoff_policy": handoff_policy,
+        "handoff_triggered": handoff_allowed,
+        "handoff_reason": handoff_reason_label if handoff_allowed else None,
+        "status": verdict.status,
+        "verdict_source": verdict_source,
+        "inconclusive_reason": clean_inconclusive_reason,
+        "summary": clean_summary,
+        "blocking_findings": len(blocking_items),
+        "warning_findings": len(warning_items),
+        "verified_warning_findings": len(warning_items),
+        "dropped_unverified_warnings": 0,
+        "findings": clean_findings,
+        "stop_reason": verdict.stop_reason,
+        "verification_strength_summary": strength_summary,
+        "model_calls": verdict.model_calls,
+        "tool_calls": verdict.tool_calls,
+        "bash_tool_calls": verdict.bash_tool_calls,
+        "input_tokens": verdict.input_tokens,
+        "cached_input_tokens": verdict.cached_input_tokens,
+        "output_tokens": verdict.output_tokens,
+        "wall_seconds": verdict.wall_seconds,
+        "workspace_audit_status": audit_status,
+        "workspace_audit_reason": audit_reason,
+        "workspace_mutated": mutated,
+        "mutated_paths": clean_mutated_paths,
+        "candidate_snapshot_sha256": snapshot_sha256,
+        "candidate_content_sha256": round_candidate_sha,
+        "candidate_manifest_complete": candidate_manifest.complete,
+        "candidate_scope_status": scope_cls.candidate_scope_status,
+        "candidate_scope_reason": scope_cls.candidate_scope_reason,
+        "deliverable_paths": [sanitize_public_path(p) for p in scope_cls.deliverable_paths[:80]],
+        "auxiliary_paths": [sanitize_public_path(p) for p in scope_cls.auxiliary_paths[:80]],
+        "unknown_paths": [sanitize_public_path(p) for p in scope_cls.unknown_paths[:80]],
+        "provenance_status": provenance.status,
+        "cleanup_ok": cleanup_ok,
+        "comparison_valid": comparison_valid,
+        "handoff_blocked_reason": handoff_blocked_reason,
+        "shown_finding_ids": list(formatted.shown_finding_ids),
+        "omitted_blocking": formatted.omitted_blocking,
+        "omitted_warning": formatted.omitted_warning,
+        "handoff_chars": formatted.char_count,
+        "handoff_sha256": formatted.sha256,
+        "report_relpath": report_relpath,
+        "report_sha256": report_sha256,
+        "report_persistence_ok": persistence_ok,
+        "prior_clues_injected": critic.prior_clues_injected,
+        "prior_clues_reason": critic.prior_clues_reason,
+        "critic_store_relpath": critic_store_dir.name,
+    }
+    await parent._emit("critic.completed", completed_payload)
+
+    meta: JSONDict = {
+        "critic_id": critic_id,
+        "report_id": report_id,
+        "mode": mode,
+        "budget_mode": budget_mode,
+        "handoff_policy": handoff_policy,
+        "handoff_triggered": handoff_allowed,
+        "handoff_reason": handoff_reason_label if handoff_allowed else None,
+        "status": verdict.status,
+        "verdict_source": verdict_source,
+        "findings": clean_findings,
+        "blocking_findings": len(blocking_items),
+        "warning_findings": len(warning_items),
+        "verified_warning_findings": len(warning_items),
+        "dropped_unverified_warnings": 0,
+        "candidate_snapshot_sha256": snapshot_sha256,
+        "candidate_content_sha256": round_candidate_sha,
+        "candidate_scope_status": scope_cls.candidate_scope_status,
+        "workspace_audit_status": audit_status,
+        "cleanup_ok": cleanup_ok,
+        "comparison_valid": comparison_valid,
+        "shown_finding_ids": list(formatted.shown_finding_ids),
+        "omitted_blocking": formatted.omitted_blocking,
+        "omitted_warning": formatted.omitted_warning,
+        "handoff_chars": formatted.char_count,
+        "handoff_sha256": formatted.sha256,
+        "report_relpath": report_relpath,
+        "report_sha256": report_sha256,
+        "report_persistence_ok": persistence_ok,
+    }
+    if not handoff_allowed:
+        meta["handoff_blocked_reason"] = handoff_blocked_reason
+        return CriticHandoff(
+            status="inconclusive",
+            handoff_message=None,
+            summary=f"Blocked always_report handoff ({handoff_blocked_reason}): {clean_summary}",
+            metadata=meta,
+        )
+    return CriticHandoff(
+        status=(
+            verdict.status
+            if verdict.status in {"pass", "fail", "inconclusive"}
+            else "inconclusive"
+        ),
+        handoff_message=formatted.text,
+        summary=clean_summary,
+        metadata=meta,
+    )
+
+
 async def run_fresh_context_critic(
     parent: Agent,
     executor: TerminalExecutor,
@@ -1540,9 +2968,24 @@ async def run_fresh_context_critic(
     logs_dir: Path,
     round_index: int,
     prior_findings: tuple[JSONDict, ...],
+    always_report_state: TrialCriticState | None = None,
 ) -> CriticHandoff:
     """Execute one zero-history Fresh-Context Adversarial Critic round."""
     cfg = parent.harness_config
+    if cfg.fresh_context_critic_handoff_policy == "always_report":
+        effective_state = always_report_state or TrialCriticState(
+            options=AlwaysReportCriticOptions(),
+            config_sha256="",
+            report_dir=logs_dir / "critic",
+        )
+        return await _run_always_report_critic_round(
+            parent,
+            executor,
+            logs_dir=logs_dir,
+            round_index=round_index,
+            prior_findings=prior_findings,
+            state=effective_state,
+        )
     mode = cfg.fresh_context_critic_mode
     budget_mode = cfg.fresh_context_critic_budget_mode
     handoff_policy: FreshContextCriticHandoffPolicy = cfg.fresh_context_critic_handoff_policy

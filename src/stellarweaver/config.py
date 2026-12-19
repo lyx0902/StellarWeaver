@@ -138,7 +138,9 @@ HarnessProfile = Literal["custom", "swe-python", "terminal-minimal"]
 CompletionEvidenceReminderVersion = Literal["v1", "v2"]
 FreshContextCriticMode = Literal["active", "shadow"]
 FreshContextCriticBudgetMode = Literal["limited", "shared"]
-FreshContextCriticHandoffPolicy = Literal["blocking_only", "verified_warnings"]
+FreshContextCriticHandoffPolicy = Literal[
+    "blocking_only", "verified_warnings", "always_report"
+]
 
 
 class HarnessConfig(StrictConfig):
