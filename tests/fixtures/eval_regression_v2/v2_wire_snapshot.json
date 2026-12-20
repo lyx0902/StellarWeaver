@@ -1,0 +1,27 @@
+{
+  "critic_tool_names": [
+    "bash",
+    "submit_critique"
+  ],
+  "handoff_header_prefix": "[Fresh-Context Critic Report v2",
+  "parent_tool_names": [
+    "bash"
+  ],
+  "protocol_version": "always_report_v2",
+  "submit_critique_top_properties": [
+    "action",
+    "ambiguity_statement",
+    "checkpoint_phase",
+    "findings",
+    "inconclusive_reason",
+    "missing_verifications",
+    "observation_evidence_ids",
+    "observation_note",
+    "observation_requirement_id",
+    "planned_checks",
+    "status",
+    "summary",
+    "unverified_risks",
+    "verified_requirements"
+  ]
+}

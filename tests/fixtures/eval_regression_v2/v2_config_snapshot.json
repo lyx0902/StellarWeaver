@@ -1,0 +1,27 @@
+{
+  "fingerprints": {
+    "advisory_handoff_template_sha256": "12f50a90b25570fc863cafd399d17d91fdb75b49d245400af39f46f3dcbc324c",
+    "bash_description_sha256": "37d2b12d5d9abc2a364ef9448767ee03938e383c0284193477dc7618f4b7c6c2",
+    "finalize_prompt_sha256": "62edcb113d3cf4bd393b142e0e222a649f101b82f4bd0b280732d6dc6406ad4c",
+    "handoff_template_sha256": "51cf2336d8a525c2c6f57b287d0a7c2590e155a151aaedd5b8e0b64c9c3d1eb6",
+    "prompt_sha256": "03b4bf13abaa09c6a5187c40f19dbb7f31c3e2a38a5e19fbe7a19cbb0add07e7",
+    "protocol_version": "always_report_v2",
+    "provenance_rules_sha256": "e573cee56625e0610287df898f2a5c128b7d5959c8652c3ccb2bc388fa4aea33",
+    "schema_version": "always_report_v2",
+    "submit_schema_sha256": "a91b6c2882a3d3f62c14910a69a9dd9dbf62ba00e0318ef4642b316e6ba29d35"
+  },
+  "handoff_max_chars": 6400,
+  "options": {
+    "independent_verification": true,
+    "require_candidate_change": true,
+    "review_profile": "evidence_v2",
+    "source_isolation": "provenance"
+  },
+  "protocol_version": "always_report_v2",
+  "r2_tier_multipliers": {
+    "high": null,
+    "low": 0.5,
+    "normal": 1.0
+  },
+  "schema_version": "always_report_v2"
+}

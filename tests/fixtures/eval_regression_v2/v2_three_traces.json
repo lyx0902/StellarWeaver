@@ -1,0 +1,46 @@
+{
+  "protocol_version": "always_report_v2",
+  "sanitized": true,
+  "traces": {
+    "trace_a_clean_pass_convergence": {
+      "duration_basis": "ledger_disjoint",
+      "final_candidate_change_category": "identical",
+      "final_candidate_reviewed": true,
+      "parent_dispute_followup_count": 0,
+      "r1_checkpoint_plan_registered": true,
+      "r1_receipt_alias": "R1-E001",
+      "r1_status": "pass",
+      "r2_not_started_reason": "no_candidate_change",
+      "r2_started": false,
+      "rounds_completed": 1,
+      "scenario": "Synthetic checksum transform (clean PASS)"
+    },
+    "trace_b_dispute_fix_r2_rereview": {
+      "duration_basis": "ledger_disjoint",
+      "final_candidate_reviewed": false,
+      "parent_dispute_followup_count": 1,
+      "r1_status": "fail",
+      "r1_submit_recovery": {
+        "attempts": 2,
+        "invalid_reference_rejections": 1,
+        "succeeded": 1
+      },
+      "r2_independence_order": "plan_registered_seq < first_relevant_observation_seq < prior_clues_injected_seq < final_submit_seq",
+      "r2_risk_tier": "high",
+      "r2_started": true,
+      "r2_status": "pass",
+      "rounds_completed": 2,
+      "scenario": "Synthetic idempotent batch import (dispute -> bounded follow-up -> fix -> R2 PASS -> post-R2 edit)"
+    },
+    "trace_c_insufficient_evidence_safe_exit": {
+      "duration_basis": "ledger_disjoint",
+      "r1_inconclusive_reason": "insufficient_verification_depth",
+      "r1_status": "inconclusive",
+      "r1_verdict_source": "runtime_inconclusive",
+      "r2_not_started_reason": "no_candidate_change",
+      "r2_started": false,
+      "rounds_completed": 1,
+      "scenario": "Synthetic task with env_exploration only (no substantive receipt)"
+    }
+  }
+}
