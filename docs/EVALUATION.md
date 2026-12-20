@@ -108,6 +108,18 @@ flowchart LR
 
 各配置改变的变量不同，不能用分数差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)。
 
+#### Evidence v2 五题回归小试
+
+[五题 YAML](../deploy/harbor-tb41-pilot5-always-report-v2.yaml) 只改动 Fast19 v2 的题单和输出目录。前三题沿用 [v1 小试](../deploy/harbor-tb41-pilot3-always-report.yaml) 的顺序，分别为 `mvcc-lsm-compaction`、`session-window-debug`、`fin-saccr-rwa`。另两题为 `react-lead-form` 和 `vpp-loss-divergence`，用于检查前端交付和已安装框架的覆盖边界。五题都有历史记录，不能当作独立留出集。
+
+在仓库根目录运行以下命令。启动器先预检 Docker 内存，预检通过后才启动 Harbor，使用 DeepSeek Flash、单并发、每题一次。
+
+```powershell
+.\.venv\Scripts\python.exe -m stellarweaver.evals.terminal_bench run --config deploy/harbor-tb41-pilot5-always-report-v2.yaml --env-file .env
+```
+
+结果保存在 `.validation/tb41-pilot5-always-report-v2/<作业时间>/`。复盘时单列前三题与 v1 的对照，并记录五题的官方分数、覆盖缺口、父补验、二审准入原因和最终候选是否已审。安装目标无法可信定位时，保留覆盖未知状态。
+
 | 配置字段 / 环境变量 | 典型值 | 工程作用与注意事项 |
 | :--- | :--- | :--- |
 | `jobs_dir` | `.validation/tb41-fast19` | Harbor 作业输出根目录（已 `.gitignore`），内含作业根 `lock.json`、作业级 `result.json` 与逐题 `<trial>/` 子目录。 |
