@@ -12,6 +12,7 @@ agents:
     model_name: deepseek/deepseek-flash
     kwargs:
       reasoning_effort: max
+      max_wall_seconds: 28800  # 8 hours per task, shared by the parent and Critic.
       task_plan_tool: true
       terminal_verification_gate: true
       wall_clock_convergence_reminder: true

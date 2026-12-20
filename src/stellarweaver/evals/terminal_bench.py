@@ -34,6 +34,7 @@ from stellarweaver.config import (
     FreshContextCriticHandoffPolicy,
     FreshContextCriticMode,
     HarnessConfig,
+    LimitsConfig,
     get_api_key,
     long_horizon_deepseek_flash,
     terminal_minimal_harness,
@@ -640,6 +641,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         env_file: Path | str | None = None,
         profile: Literal["terminal-minimal"] = "terminal-minimal",
         reasoning_effort: Literal["low", "high", "max"] | None = None,
+        max_wall_seconds: int | str | None = None,
         stream: bool | str = True,
         completion_evidence_reminder: bool | str | None = None,
         completion_evidence_reminder_version: str | None = None,
@@ -687,6 +689,12 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             if config is not None
             else long_horizon_deepseek_flash(harness_profile="terminal-minimal")
         )
+        if max_wall_seconds is not None:
+            limits = LimitsConfig.model_validate({
+                **base_config.limits.model_dump(),
+                "max_wall_seconds": _parse_int_flag(max_wall_seconds, "max_wall_seconds"),
+            })
+            base_config = base_config.model_copy(update={"limits": limits})
         if config is None:
             model_updates: dict[str, Any] = {}
             if model_name is not None:

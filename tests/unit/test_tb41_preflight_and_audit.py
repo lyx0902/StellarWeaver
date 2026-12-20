@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+import yaml
 
 from stellarweaver.config import AppConfig, HarnessConfig, LimitsConfig, ModelConfig, PolicyConfig
 from stellarweaver.context import PrefixCacheAuditor
@@ -26,12 +27,14 @@ from stellarweaver.domain import (
 from stellarweaver.evals.terminal_bench import (
     StellarWeaverHarborAgent,
     aggregate_trial_reports,
+    build_terminal_agent,
     collect_harbor_job_reports,
     launch_harbor_with_preflight,
     render_markdown_summary,
     resolve_task_memory_spec,
     run_docker_memory_preflight,
     summarize_harbor_job,
+    validate_harbor_job_config,
 )
 from stellarweaver.policy import PolicyEngine
 from stellarweaver.providers.fake import FakeModel
@@ -174,6 +177,39 @@ def test_root_lock_valid_interrupted_and_invalid_entries(tmp_path: Path) -> None
     assert no_id_agg["lock_status"] == "corrupt"
     assert no_id_agg["planned_denominator_verifiable"] is False
     assert "identity" in str(no_id_agg["lock_reason"])
+
+
+def test_fast19_v2_wall_budget_reaches_terminal_agent(tmp_path: Path) -> None:
+    job = yaml.safe_load(Path("deploy/harbor-tb41-fast19-v2.yaml").read_text(encoding="utf-8"))
+    assert validate_harbor_job_config(job) == []
+    spec = job["agents"][0]
+    wrapper = StellarWeaverHarborAgent(
+        logs_dir=tmp_path, model_name=spec["model_name"], **spec["kwargs"]
+    )
+    default = StellarWeaverHarborAgent(logs_dir=tmp_path).config.limits
+    assert default.max_wall_seconds == 10800
+    with SessionStore(tmp_path, data_dir=tmp_path / "state") as store:
+        agent = build_terminal_agent(wrapper.config, FakeModel([]), store, _ScriptedBashEnv([]))
+        assert agent.enforce_run_budget
+        assert agent.limits == default.model_copy(update={"max_wall_seconds": 28800})
+        assert agent.harness_config.fresh_context_critic_budget_mode == "shared"
+
+
+def test_harbor_wall_override_preserves_injected_config(tmp_path: Path) -> None:
+    original = StellarWeaverHarborAgent(logs_dir=tmp_path).config
+    limits = LimitsConfig(max_wall_seconds=120, max_model_calls=7)
+    config = original.model_copy(update={"limits": limits})
+    wrapper = StellarWeaverHarborAgent(logs_dir=tmp_path, config=config, max_wall_seconds="3600")
+    assert wrapper.config.limits == limits.model_copy(update={"max_wall_seconds": 3600})
+    assert config.limits.max_wall_seconds == 120
+    assert StellarWeaverHarborAgent(logs_dir=tmp_path, config=config).config.limits == limits
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "invalid"])
+def test_harbor_preflight_rejects_invalid_wall_budget(value: object) -> None:
+    spec = {"name": "StellarWeaverHarborAgent", "kwargs": {"max_wall_seconds": value}}
+    errors = validate_harbor_job_config({"agents": [spec]})
+    assert len(errors) == 1 and "max_wall_seconds" in errors[0]
 
 
 def test_docker_memory_preflight_blocks_low_mem_and_verifier_exceedance(tmp_path: Path) -> None:

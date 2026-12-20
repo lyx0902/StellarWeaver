@@ -260,7 +260,7 @@ def _make_v2_harbor_agent(
         "fresh_context_critic_review_profile": "evidence_v2",
         "fresh_context_critic_anti_anchoring": False,
         "completion_evidence_reminder": False,
-        "max_wall_seconds": 900.0,
+        "max_wall_seconds": 900,
         "max_model_calls": 40,
         "max_tool_calls": 40,
     }
