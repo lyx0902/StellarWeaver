@@ -85,6 +85,11 @@ class TerminalSummary(_Projection):
     critic_verified_warning_findings: Count | None = None
     critic_total_wall_seconds: NonNegFloat | None = None
     post_critic_parent_wall_seconds: NonNegFloat | None = None
+    post_critic_parent_review_wall_seconds: NonNegFloat | None = None
+    post_critic_parent_review_wall_seconds_basis: Literal[
+        "ledger_disjoint", "mixed", "legacy_only", "unavailable"
+    ] | None = None
+    critic_admission_wall_seconds: NonNegFloat | None = None
     critic_total_estimated_cost_usd: NonNegFloat | None = None
     critic_telemetry_coverage: dict[str, dict[str, Count]] | None = None
 
@@ -149,6 +154,19 @@ class TerminalTrial(_Projection):
     post_critic_parent_model_calls: Count | None = None
     post_critic_parent_tool_calls: Count | None = None
     post_critic_parent_wall_seconds: NonNegFloat | None = None
+    post_critic_parent_review_wall_seconds: NonNegFloat | None = None
+    post_critic_parent_review_wall_seconds_basis: Literal[
+        "ledger_disjoint",
+        "legacy_first_handoff_to_end",
+        "legacy_skipped_r2_boundary_unknown",
+        "unreconciled",
+        "no_handoff",
+        "unavailable",
+    ] | None = None
+    critic_admission_wall_seconds: NonNegFloat | None = None
+    critic_report_protocol_version: Key | None = None
+    critic_final_candidate_reviewed: bool | Literal["unknown"] | None = None
+    critic_final_candidate_change_category: Key | None = None
 
     @model_validator(mode="after")
     def validate_official_result(self) -> TerminalTrial:
@@ -348,6 +366,34 @@ def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
         for row in planned
         if (sec := _nonneg_float(row.get("post_critic_parent_wall_seconds"))) is not None
     ]
+    review_wall = [
+        sec
+        for row in planned
+        if row.get("post_critic_parent_review_wall_seconds_basis") == "ledger_disjoint"
+        and (sec := _nonneg_float(row.get("post_critic_parent_review_wall_seconds"))) is not None
+    ]
+    has_non_disjoint_review = any(
+        row.get("post_critic_parent_review_wall_seconds_basis")
+        in {"legacy_first_handoff_to_end", "legacy_skipped_r2_boundary_unknown", "unreconciled"}
+        or (
+            row.get("post_critic_parent_review_wall_seconds_basis") is None
+            and _nonneg_float(row.get("post_critic_parent_wall_seconds")) is not None
+        )
+        for row in planned
+    )
+    if review_wall:
+        review_basis: Literal["ledger_disjoint", "mixed", "legacy_only", "unavailable"] = (
+            "mixed" if has_non_disjoint_review else "ledger_disjoint"
+        )
+    elif post_wall:
+        review_basis = "legacy_only"
+    else:
+        review_basis = "unavailable"
+    admission_wall = [
+        sec
+        for row in planned
+        if (sec := _nonneg_float(row.get("critic_admission_wall_seconds"))) is not None
+    ]
     agg_audited = _opt_nonneg_int(agg.get("critic_audited_trials"))
     audited_count = agg_audited if agg_audited is not None else (len(audited_vals) if audited_vals else None)
     return {
@@ -360,6 +406,13 @@ def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
         ),
         "critic_total_wall_seconds": round(sum(critic_wall), 3) if critic_wall else None,
         "post_critic_parent_wall_seconds": round(sum(post_wall), 3) if post_wall else None,
+        "post_critic_parent_review_wall_seconds": (
+            round(sum(review_wall), 3) if review_wall else None
+        ),
+        "post_critic_parent_review_wall_seconds_basis": review_basis,
+        "critic_admission_wall_seconds": (
+            round(sum(admission_wall), 3) if admission_wall else None
+        ),
         "critic_total_estimated_cost_usd": round(sum(critic_costs), 4) if critic_costs else None,
         "critic_telemetry_coverage": {
             "handoff_triggered": {"observed": len(handoff_vals), "total": total},
@@ -368,6 +421,8 @@ def _critic_summary_extras(agg: JSONDict, rows: list[JSONDict]) -> JSONDict:
             "verified_warning_findings": {"observed": len(verified_warning_vals), "total": total},
             "wall_seconds": {"observed": len(critic_wall), "total": total},
             "post_parent_wall_seconds": {"observed": len(post_wall), "total": total},
+            "post_parent_review_wall_seconds": {"observed": len(review_wall), "total": total},
+            "admission_wall_seconds": {"observed": len(admission_wall), "total": total},
             "estimated_cost_usd": {"observed": len(critic_costs), "total": total},
         },
     }
@@ -403,6 +458,8 @@ def project_terminal_report(report: TerminalReport) -> JSONDict:
         ("critic_verified_warning_findings", "verified_warning_findings"),
         ("critic_total_wall_seconds", "wall_seconds"),
         ("post_critic_parent_wall_seconds", "post_parent_wall_seconds"),
+        ("post_critic_parent_review_wall_seconds", "post_parent_review_wall_seconds"),
+        ("critic_admission_wall_seconds", "admission_wall_seconds"),
         ("critic_total_estimated_cost_usd", "estimated_cost_usd"),
     )
     resolved_cov: dict[str, dict[str, int]] = {}
@@ -418,6 +475,10 @@ def project_terminal_report(report: TerminalReport) -> JSONDict:
             resolved_cov[cov_key] = cov_entry
         # Else: legacy summary has a non-null value with 0 per-trial observations ->
         # leave summary[summary_key] intact and omit cov_key so UI marks '历史覆盖未知'.
+    if summary.get("post_critic_parent_review_wall_seconds_basis") is None:
+        summary["post_critic_parent_review_wall_seconds_basis"] = extras.get(
+            "post_critic_parent_review_wall_seconds_basis"
+        )
     if resolved_cov:
         summary["critic_telemetry_coverage"] = resolved_cov
     return dumped
@@ -438,6 +499,8 @@ def build_publication(job_dir: Path) -> TerminalReport:
         "total_reported_estimated_cost_usd",
         "critic_total_wall_seconds",
         "post_critic_parent_wall_seconds",
+        "post_critic_parent_review_wall_seconds",
+        "critic_admission_wall_seconds",
         "critic_total_estimated_cost_usd",
     ):
         if float_key in summary_payload and summary_payload[float_key] is not None:
@@ -466,6 +529,8 @@ def build_publication(job_dir: Path) -> TerminalReport:
             "critic_wall_seconds",
             "critic_estimated_cost_usd",
             "post_critic_parent_wall_seconds",
+            "post_critic_parent_review_wall_seconds",
+            "critic_admission_wall_seconds",
         ):
             if float_key in values and values[float_key] is not None:
                 values[float_key] = _nonneg_float(values[float_key])

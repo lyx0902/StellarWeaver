@@ -172,6 +172,12 @@ type TerminalTrial = {
   critic_wall_seconds?: number | null; critic_estimated_cost_usd?: number | null
   post_critic_parent_model_calls?: number | null; post_critic_parent_tool_calls?: number | null
   post_critic_parent_wall_seconds?: number | null
+  post_critic_parent_review_wall_seconds?: number | null
+  post_critic_parent_review_wall_seconds_basis?: string | null
+  critic_admission_wall_seconds?: number | null
+  critic_report_protocol_version?: string | null
+  critic_final_candidate_reviewed?: boolean | 'unknown' | null
+  critic_final_candidate_change_category?: string | null
 }
 type TerminalBatch = {
   manifest: { lock_sha256?: string | null }
@@ -187,6 +193,9 @@ type TerminalBatch = {
     critic_handoff_trials?: number | null; critic_blocking_findings?: number | null
     critic_warning_findings?: number | null; critic_verified_warning_findings?: number | null
     critic_total_wall_seconds?: number | null; post_critic_parent_wall_seconds?: number | null
+    post_critic_parent_review_wall_seconds?: number | null
+    post_critic_parent_review_wall_seconds_basis?: string | null
+    critic_admission_wall_seconds?: number | null
     critic_total_estimated_cost_usd?: number | null
     critic_telemetry_coverage?: Record<string, { observed: number; total: number }> | null
   }
@@ -447,10 +456,15 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
         告警 {formatCoveredCount(summary.critic_warning_findings, cov?.warning_findings, '条', denominatorVerifiable)}
         {summary.critic_verified_warning_findings != null && `（已验证 ${formatCoveredCount(summary.critic_verified_warning_findings, cov?.verified_warning_findings, '条', denominatorVerifiable)}）`}
       </p>
-      {(summary.critic_total_wall_seconds != null || summary.post_critic_parent_wall_seconds != null || summary.critic_total_estimated_cost_usd != null || cov != null) &&
+      {(summary.critic_total_wall_seconds != null || summary.post_critic_parent_review_wall_seconds != null || summary.post_critic_parent_wall_seconds != null || summary.critic_admission_wall_seconds != null || summary.critic_total_estimated_cost_usd != null || cov != null) &&
         <p className="muted">
-          Critic 耗时 {summary.critic_total_wall_seconds != null ? `${formatTerminalDuration(summary.critic_total_wall_seconds * 1000)}${formatCoverageNote(cov?.wall_seconds, denominatorVerifiable)}` : '未采集'}
-          {' · '}回传后复核耗时 {summary.post_critic_parent_wall_seconds != null ? `${formatTerminalDuration(summary.post_critic_parent_wall_seconds * 1000)}${formatCoverageNote(cov?.post_parent_wall_seconds, denominatorVerifiable)}` : '未采集'}
+          Critic 审查耗时 {summary.critic_total_wall_seconds != null ? `${formatTerminalDuration(summary.critic_total_wall_seconds * 1000)}${formatCoverageNote(cov?.wall_seconds, denominatorVerifiable)}` : '未采集'}
+          {' · '}{summary.post_critic_parent_review_wall_seconds != null
+            ? `主 Agent 复核耗时 ${formatTerminalDuration(summary.post_critic_parent_review_wall_seconds * 1000)}${formatCoverageNote(cov?.post_parent_review_wall_seconds, denominatorVerifiable)}${summary.post_critic_parent_review_wall_seconds_basis === 'mixed' ? '（仅独立账本子集）' : ''}`
+            : summary.post_critic_parent_wall_seconds != null
+              ? `首次回传至结束（含可能的二审） ${formatTerminalDuration(summary.post_critic_parent_wall_seconds * 1000)}${formatCoverageNote(cov?.post_parent_wall_seconds, denominatorVerifiable)}`
+              : '主 Agent 复核耗时 未采集'}
+          {summary.critic_admission_wall_seconds != null && ` · 准入耗时 ${formatTerminalDuration(summary.critic_admission_wall_seconds * 1000)}${formatCoverageNote(cov?.admission_wall_seconds, denominatorVerifiable)}`}
           {' · '}{formatCoveredCost(summary.critic_total_estimated_cost_usd, cov?.estimated_cost_usd, denominatorVerifiable)}
         </p>}
     </section>}
@@ -484,12 +498,17 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
               {row.critic_verified_warning_findings != null && `(验${row.critic_verified_warning_findings})`}
               {row.critic_handoff_policy && ` · ${criticPolicyLabels[row.critic_handoff_policy] ?? row.critic_handoff_policy}`}
             </div>}
-            {(row.post_critic_parent_model_calls != null && row.post_critic_parent_model_calls > 0) && <div className="muted">
-              复核 {row.post_critic_parent_model_calls} 模型 / {row.post_critic_parent_tool_calls != null ? `${row.post_critic_parent_tool_calls} 工具` : '工具未采集'}
-              {row.post_critic_parent_wall_seconds != null && ` · ${formatTerminalDuration(row.post_critic_parent_wall_seconds * 1000)}`}
+            {((row.post_critic_parent_model_calls != null && row.post_critic_parent_model_calls > 0) || row.post_critic_parent_review_wall_seconds != null) && <div className="muted">
+              复核 {row.post_critic_parent_model_calls ?? 0} 模型 / {row.post_critic_parent_tool_calls != null ? `${row.post_critic_parent_tool_calls} 工具` : '工具未采集'}
+              {row.post_critic_parent_review_wall_seconds != null
+                ? ` · ${formatTerminalDuration(row.post_critic_parent_review_wall_seconds * 1000)}`
+                : row.post_critic_parent_wall_seconds != null
+                  ? ` · 首次回传至结束 ${formatTerminalDuration(row.post_critic_parent_wall_seconds * 1000)}`
+                  : ''}
             </div>}
-            {(row.critic_wall_seconds != null || row.critic_estimated_cost_usd != null) && <div className="muted">
+            {(row.critic_wall_seconds != null || row.critic_admission_wall_seconds != null || row.critic_estimated_cost_usd != null) && <div className="muted">
               审查 {row.critic_wall_seconds != null ? formatTerminalDuration(row.critic_wall_seconds * 1000) : '—'}
+              {row.critic_admission_wall_seconds != null && ` · 准入 ${formatTerminalDuration(row.critic_admission_wall_seconds * 1000)}`}
               {row.critic_estimated_cost_usd != null && ` · ${formatUsd(row.critic_estimated_cost_usd)}`}
             </div>}
           </td>}
@@ -519,7 +538,13 @@ function TerminalDetail({ report }: { report: TerminalBatch }) {
             critic_wall_seconds: row.critic_wall_seconds, critic_estimated_cost_usd: row.critic_estimated_cost_usd,
             post_critic_parent_model_calls: row.post_critic_parent_model_calls,
             post_critic_parent_tool_calls: row.post_critic_parent_tool_calls,
+            post_critic_parent_review_wall_seconds: row.post_critic_parent_review_wall_seconds,
+            post_critic_parent_review_wall_seconds_basis: row.post_critic_parent_review_wall_seconds_basis,
             post_critic_parent_wall_seconds: row.post_critic_parent_wall_seconds,
+            critic_admission_wall_seconds: row.critic_admission_wall_seconds,
+            critic_report_protocol_version: row.critic_report_protocol_version,
+            critic_final_candidate_reviewed: row.critic_final_candidate_reviewed,
+            critic_final_candidate_change_category: row.critic_final_candidate_change_category,
           }} /></td>
         </tr>)}</tbody>
       </table>

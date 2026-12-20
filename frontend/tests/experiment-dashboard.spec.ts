@@ -431,3 +431,152 @@ test('experiment dashboard renders always_report policy label alongside legacy a
   await panel.getByRole('button', { name: /旧阻断策略批次/ }).click()
   await expect(criticBox).toContainText('回传策略 仅阻断回传')
 })
+
+test('experiment dashboard displays P1.3 disjoint parent review, admission, legacy fallback, and mixed subset labels', async ({ page }) => {
+  const rows = [
+    { id: 'tb-p13-disjoint', title: 'P1.3 独立账本批次', kind: 'terminal_bench', planned: 2 },
+    { id: 'tb-p13-mixed', title: 'P1.3 新旧混合批次', kind: 'terminal_bench', planned: 2 },
+    { id: 'tb-p13-legacy', title: 'P1.3 旧窗口批次', kind: 'terminal_bench', planned: 1 },
+  ]
+  const reports: Record<string, unknown> = {
+    'tb-p13-disjoint': {
+      manifest: { lock_sha256: 'a'.repeat(64) },
+      summary: {
+        tasks: 2, observed_receipts: 2, batch_complete: true, planned_denominator_verifiable: true, lock_status: 'valid', resolved_rate: 1.0,
+        passed: 2, failed: 0, timeout: 0, unscored: 0, missing_receipt: 0, unplanned: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: 2, critic_blocking_findings: 0,
+        critic_warning_findings: 1, critic_verified_warning_findings: 1,
+        critic_total_wall_seconds: 120, post_critic_parent_wall_seconds: 400,
+        post_critic_parent_review_wall_seconds: 45, post_critic_parent_review_wall_seconds_basis: 'ledger_disjoint',
+        critic_admission_wall_seconds: 2.5, critic_total_estimated_cost_usd: 0.12,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 2, total: 2 },
+          blocking_findings: { observed: 2, total: 2 },
+          warning_findings: { observed: 2, total: 2 },
+          verified_warning_findings: { observed: 2, total: 2 },
+          wall_seconds: { observed: 2, total: 2 },
+          post_parent_wall_seconds: { observed: 2, total: 2 },
+          post_parent_review_wall_seconds: { observed: 2, total: 2 },
+          admission_wall_seconds: { observed: 2, total: 2 },
+          estimated_cost_usd: { observed: 2, total: 2 },
+        },
+      },
+      trials: [
+        {
+          task_name: 'synth/two-round', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true,
+          critic_mode: 'active', critic_handoff_policy: 'always_report', critic_report_protocol_version: 'always_report_v2',
+          critic_run_state: 'completed', critic_verdicts: ['fail', 'pass'], critic_wall_seconds: 80,
+          post_critic_parent_model_calls: 4, post_critic_parent_tool_calls: 2,
+          post_critic_parent_wall_seconds: 380, post_critic_parent_review_wall_seconds: 45,
+          post_critic_parent_review_wall_seconds_basis: 'ledger_disjoint', critic_admission_wall_seconds: 2.5,
+        },
+        {
+          task_name: 'synth/zero-review', planned_index: 1, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true,
+          critic_mode: 'active', critic_handoff_policy: 'always_report', critic_report_protocol_version: 'always_report_v2',
+          critic_run_state: 'completed', critic_verdicts: ['pass'], critic_wall_seconds: 40,
+          post_critic_parent_model_calls: 1, post_critic_parent_tool_calls: 0,
+          post_critic_parent_wall_seconds: 20, post_critic_parent_review_wall_seconds: 0,
+          post_critic_parent_review_wall_seconds_basis: 'ledger_disjoint', critic_admission_wall_seconds: 0,
+        },
+      ],
+    },
+    'tb-p13-mixed': {
+      manifest: { lock_sha256: 'b'.repeat(64) },
+      summary: {
+        tasks: 2, observed_receipts: 2, batch_complete: true, planned_denominator_verifiable: true, lock_status: 'valid', resolved_rate: 0.5,
+        passed: 1, failed: 1, timeout: 0, unscored: 0, missing_receipt: 0, unplanned: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: false, critic_handoff_trials: 2, critic_blocking_findings: 1,
+        critic_warning_findings: 0, critic_verified_warning_findings: 0,
+        critic_total_wall_seconds: 90, post_critic_parent_wall_seconds: 320,
+        post_critic_parent_review_wall_seconds: 22, post_critic_parent_review_wall_seconds_basis: 'mixed',
+        critic_admission_wall_seconds: 1, critic_total_estimated_cost_usd: 0.08,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 2, total: 2 },
+          blocking_findings: { observed: 2, total: 2 },
+          warning_findings: { observed: 2, total: 2 },
+          verified_warning_findings: { observed: 2, total: 2 },
+          wall_seconds: { observed: 2, total: 2 },
+          post_parent_wall_seconds: { observed: 2, total: 2 },
+          post_parent_review_wall_seconds: { observed: 1, total: 2 },
+          admission_wall_seconds: { observed: 1, total: 2 },
+          estimated_cost_usd: { observed: 2, total: 2 },
+        },
+      },
+      trials: [
+        {
+          task_name: 'synth/v2-ok', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true,
+          critic_mode: 'active', critic_handoff_policy: 'always_report', critic_run_state: 'completed', critic_verdicts: ['pass'],
+          post_critic_parent_review_wall_seconds: 22, post_critic_parent_review_wall_seconds_basis: 'ledger_disjoint',
+        },
+        {
+          task_name: 'synth/legacy-row', planned_index: 1, verdict: 'failed', receipt_status: 'present', reward: 0, reward_valid: true,
+          critic_mode: 'active', critic_handoff_policy: 'verified_warnings', critic_run_state: 'completed', critic_verdicts: ['fail'],
+          post_critic_parent_wall_seconds: 298, post_critic_parent_review_wall_seconds: null,
+          post_critic_parent_review_wall_seconds_basis: 'legacy_first_handoff_to_end',
+        },
+      ],
+    },
+    'tb-p13-legacy': {
+      manifest: { lock_sha256: 'c'.repeat(64) },
+      summary: {
+        tasks: 1, observed_receipts: 1, batch_complete: true, planned_denominator_verifiable: true, lock_status: 'valid', resolved_rate: 1.0,
+        passed: 1, failed: 0, timeout: 0, unscored: 0, missing_receipt: 0, unplanned: 0,
+        input_usage_complete: true, output_usage_complete: true, cache_usage_complete: true,
+        critic_batch_comparison_valid: true, critic_handoff_trials: 1, critic_blocking_findings: 0,
+        critic_warning_findings: 0, critic_verified_warning_findings: 0,
+        critic_total_wall_seconds: 60, post_critic_parent_wall_seconds: 180,
+        post_critic_parent_review_wall_seconds: null, post_critic_parent_review_wall_seconds_basis: 'legacy_only',
+        critic_total_estimated_cost_usd: 0.03,
+        critic_telemetry_coverage: {
+          handoff_triggered: { observed: 1, total: 1 },
+          blocking_findings: { observed: 1, total: 1 },
+          warning_findings: { observed: 1, total: 1 },
+          verified_warning_findings: { observed: 1, total: 1 },
+          wall_seconds: { observed: 1, total: 1 },
+          post_parent_wall_seconds: { observed: 1, total: 1 },
+          post_parent_review_wall_seconds: { observed: 0, total: 1 },
+          estimated_cost_usd: { observed: 1, total: 1 },
+        },
+      },
+      trials: [
+        {
+          task_name: 'synth/old-only', planned_index: 0, verdict: 'passed', receipt_status: 'present', reward: 1, reward_valid: true,
+          critic_mode: 'active', critic_handoff_policy: 'blocking_only', critic_run_state: 'completed', critic_verdicts: ['pass'],
+          post_critic_parent_model_calls: 2, post_critic_parent_tool_calls: 1,
+          post_critic_parent_wall_seconds: 180, post_critic_parent_review_wall_seconds: null,
+          post_critic_parent_review_wall_seconds_basis: 'legacy_first_handoff_to_end',
+        },
+      ],
+    },
+  }
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1/', '')
+    if (path === 'auth/config') return route.fulfill({ json: { bearer: true, oidc: false } })
+    if (!route.request().headers().authorization) return route.fulfill({ status: 401, json: {} })
+    if (path === 'workspaces') return route.fulfill({ json: { provider: 'fake', repair_enabled: false, context_window_tokens: 100000, workspaces: [], experiment_available: true } })
+    if (path === 'threads') return route.fulfill({ json: [] })
+    if (path === 'experiments') return route.fulfill({ json: { reports: rows, unavailable: [] } })
+    const id = path.replace('experiments/', '')
+    const entry = rows.find(r => r.id === id)
+    if (!entry) return route.fulfill({ status: 404, json: {} })
+    return route.fulfill({ json: { ...entry, sha256: 'd'.repeat(64), report: reports[id] } })
+  })
+  await page.goto('/')
+  await page.getByLabel('访问令牌').fill('fixture-token')
+  await page.getByRole('button', { name: '连接', exact: true }).click()
+  await page.getByRole('button', { name: '实验记录', exact: true }).click()
+  const panel = page.getByRole('region', { name: '实验记录', exact: true })
+  const criticBox = panel.getByRole('region', { name: 'Critic 遥测摘要' })
+  // Disjoint ledger batch shows dedicated parent review & admission time cleanly
+  await expect(criticBox).toContainText('Critic 审查耗时 2m0s')
+  await expect(criticBox).toContainText('主 Agent 复核耗时 45s')
+  await expect(criticBox).toContainText('准入耗时 3s')
+  // Mixed batch explicitly marks subset coverage (never merges legacy into disjoint!)
+  await panel.getByRole('button', { name: /P1\.3 新旧混合批次/ }).click()
+  await expect(criticBox).toContainText('主 Agent 复核耗时 22s（覆盖 1/2）（仅独立账本子集）')
+  // Legacy-only batch explicitly marks legacy window label
+  await panel.getByRole('button', { name: /P1\.3 旧窗口批次/ }).click()
+  await expect(criticBox).toContainText('首次回传至结束（含可能的二审） 3m0s')
+})

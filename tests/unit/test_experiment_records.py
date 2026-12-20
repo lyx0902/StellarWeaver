@@ -518,3 +518,175 @@ def test_p123_publication_and_read_projection_cover_missing_zero_partial_no_crit
     # Legacy coerced blocking_findings=0 has 0 per-trial evidence -> coverage omitted ('历史覆盖未知')
     assert detail["summary"]["critic_blocking_findings"] == 0
     assert "blocking_findings" not in detail["summary"]["critic_telemetry_coverage"]
+
+
+def test_p13_parent_review_wall_seconds_projection_mixed_zero_null_unreconciled_and_no_leaks(
+    tmp_path: Path,
+) -> None:
+    """P1.3: Separate disjoint parent review wall seconds, legacy window, and admission duration;
+    distinguish 0.0 vs None; never mix windows or leak raw commands/paths/report prose."""
+    job = tmp_path / "p13-mixed-job"
+    job.mkdir()
+    tasks = [
+        ("synth/v2-two-round", "t0"),
+        ("synth/v2-zero-review", "t1"),
+        ("synth/legacy-no-ledger", "t2"),
+        ("synth/unreconciled", "t3"),
+        ("synth/declined-r2-l4", "t4"),
+    ]
+    (job / "lock.json").write_text(
+        json.dumps(
+            {
+                "created_at": "2026-12-20T10:00:00Z",
+                "trials": [{"task": {"name": name}} for name, _ in tasks],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _write_trial(
+        folder: str,
+        task_name: str,
+        agent_report: dict[str, object],
+    ) -> None:
+        tdir = job / folder
+        (tdir / "agent").mkdir(parents=True)
+        (tdir / "result.json").write_text(
+            json.dumps(
+                {
+                    "id": folder,
+                    "task_name": task_name,
+                    "verifier_result": {"rewards": {"reward": 1.0}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        base_report = {
+            "session_id": f"sess_{folder}",
+            "config_sha256": "a" * 64,
+            "model": "deepseek-chat",
+            "critic_enabled": True,
+            "critic_mode": "active",
+            "critic_budget_mode": "shared",
+            "critic_run_state": "completed",
+            "critic_verdicts": ["pass"],
+            "critic_comparison_valid": True,
+            "critic_wall_seconds": 50.0,
+            "critic_estimated_cost_usd": 0.05,
+            "outcome": {"run_status": "completed", "stop_reason": "model_finished", "duration_ms": 100000},
+            **agent_report,
+        }
+        (tdir / "agent" / "trial-report.json").write_text(
+            json.dumps(base_report), encoding="utf-8"
+        )
+
+    # 1) 2-round reconciled v2 trial: parent review = 12.5 + 7.5 = 20.0 (legacy window 140.0), admission = 0.6
+    _write_trial(
+        "t0",
+        "synth/v2-two-round",
+        {
+            "critic_handoff_policy": "always_report",
+            "critic_report_protocol_version": "always_report_v2",
+            "critic_r2_attempted": True,
+            "critic_r2_started": True,
+            "critic_final_candidate_reviewed": True,
+            "critic_final_candidate_change_classification": {
+                "category": "identical",
+                "changed_deliverable_paths": ["/secret/path/should_not_leak.py"],
+            },
+            "post_critic_parent_wall_seconds": 140.0,
+            "critic_round_ledgers": {
+                "reconciliation_ok": True,
+                "wall_seconds_reconciliation_ok": True,
+                "r1_admission_wall_seconds": 0.1,
+                "r2_admission_wall_seconds": 0.5,
+                "rounds": [
+                    {"round": 1, "post_handoff_parent": {"wall_seconds": 12.5}},
+                    {"round": 2, "post_handoff_parent": {"wall_seconds": 7.5}},
+                ],
+            },
+        },
+    )
+    # 2) Valid zero parent review duration (0.0s, distinct from None!)
+    _write_trial(
+        "t1",
+        "synth/v2-zero-review",
+        {
+            "critic_handoff_policy": "always_report",
+            "critic_report_protocol_version": "always_report_v2",
+            "post_critic_parent_wall_seconds": 0.0,
+            "critic_round_ledgers": {
+                "reconciliation_ok": True,
+                "wall_seconds_reconciliation_ok": True,
+                "rounds": [{"round": 1, "post_handoff_parent": {"wall_seconds": 0.0}}],
+            },
+        },
+    )
+    # 3) Legacy trial without round ledgers -> legacy_first_handoff_to_end (MUST NOT merge into disjoint sum!)
+    _write_trial(
+        "t2",
+        "synth/legacy-no-ledger",
+        {
+            "critic_handoff_policy": "verified_warnings",
+            "post_critic_parent_wall_seconds": 250.0,
+        },
+    )
+    # 4) Unreconciled ledger -> review_wall_seconds MUST be None (excluded from disjoint sum!)
+    _write_trial(
+        "t3",
+        "synth/unreconciled",
+        {
+            "critic_handoff_policy": "always_report",
+            "post_critic_parent_wall_seconds": 90.0,
+            "critic_round_ledgers": {
+                "reconciliation_ok": False,
+                "rounds": [{"round": 1, "post_handoff_parent": {"wall_seconds": 33.0}}],
+            },
+        },
+    )
+    # 5) L4 declined R2 with explicit declined_admissions boundary -> disjoint 15.0s, admission 4.0s!
+    _write_trial(
+        "t4",
+        "synth/declined-r2-l4",
+        {
+            "critic_handoff_policy": "always_report",
+            "critic_report_protocol_version": "always_report_v2",
+            "critic_r2_attempted": True,
+            "critic_r2_started": False,
+            "post_critic_parent_wall_seconds": 19.0,
+            "critic_round_ledgers": {
+                "reconciliation_ok": True,
+                "wall_seconds_reconciliation_ok": True,
+                "r2_admission_wall_seconds": 4.0,
+                "declined_admissions": [{"round": 2, "admission_wall_seconds": 4.0}],
+                "rounds": [{"round": 1, "post_handoff_parent": {"wall_seconds": 15.0}}],
+            },
+        },
+    )
+
+    pub = build_publication(job)
+    dumped = pub.model_dump(mode="json")
+    raw_json = json.dumps(dumped, ensure_ascii=False)
+    # Must NEVER leak raw paths or report prose into Web publication!
+    assert "should_not_leak.py" not in raw_json
+
+    summ = dumped["summary"]
+    # Disjoint sum = 20.0 + 0.0 + 15.0 = 35.0 (covers 3/5; excludes legacy 250.0 & unreconciled 33.0!)
+    assert summ["post_critic_parent_review_wall_seconds"] == 35.0
+    assert summ["post_critic_parent_review_wall_seconds_basis"] == "mixed"
+    assert summ["critic_telemetry_coverage"]["post_parent_review_wall_seconds"] == {
+        "observed": 3,
+        "total": 5,
+    }
+    # Legacy full window preserved untouched (140 + 0 + 250 + 90 + 19 = 499.0)!
+    assert summ["post_critic_parent_wall_seconds"] == 499.0
+    # Admission sum = 0.6 + 4.0 = 4.6!
+    assert summ["critic_admission_wall_seconds"] == 4.6
+
+    by_task = {t["task_name"]: t for t in dumped["trials"]}
+    assert by_task["synth/v2-zero-review"]["post_critic_parent_review_wall_seconds"] == 0.0
+    assert by_task["synth/legacy-no-ledger"]["post_critic_parent_review_wall_seconds"] is None
+    assert by_task["synth/legacy-no-ledger"]["post_critic_parent_review_wall_seconds_basis"] == "legacy_first_handoff_to_end"
+    assert by_task["synth/unreconciled"]["post_critic_parent_review_wall_seconds"] is None
+    assert by_task["synth/unreconciled"]["post_critic_parent_review_wall_seconds_basis"] == "unreconciled"
+    assert by_task["synth/v2-two-round"]["critic_final_candidate_change_category"] == "identical"
