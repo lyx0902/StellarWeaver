@@ -8,7 +8,7 @@
 
 ## 当前实现进度核对
 
-截至 **2026-12-20**，Terminal-Bench 4.1 已增加 Fullpower 和 `always_report` 两份独立实验配置。评测专项回归 112 项通过，原有 11 份冻结基线未改动。第三轮复审同意先做三题小试，尚未启动真实评测。详细验证结果与限制见[本期验收](#新周期实施与验收记录2026-12-20-起)。
+截至 **2026-12-20**，Terminal-Bench 4.1 已完成三题小试（`2/3` 通过，`fin-saccr-rwa` 再次达到 `24/24`）并落地试跑后证据化二版（`fresh_context_critic_review_profile=evidence_v2` / `always_report_v2`）离线实现与验收；评测专项回归 **158 passed, 1 skipped**，全量离线单测 **863 passed, 6 skipped**，原有 11 份冻结基线零改动且 **11/11 PASS**。本轮未重建 Docker，尚未启动正式 19 题评测，真实模型收益待验证。详细验证结果与限制见[本期验收](#新周期实施与验收记录2026-12-20-起)。
 
 | 架构层 | 当前已落地能力 | 当前边界与后续入口 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 | 共享 Runtime 与上下文 | 实测 Token 动态校准、粘性压缩前缀检查点、最新 2 轮工具原文保护、双流头尾截断、`protect_initial_user`；`long_horizon`（512k/64k、3h/2000 次/300M/3M）、`length` 安全续写、3/6 级重复失败引导、流式复读检测；4 路保序只读并发、3 路滑动探索子 Agent；`requirement_completion_gate` 交卷需求复核（共享 `verification_receipts.py`）。 | 基于证据重要性的混合上下文召回（A4）与生命周期 Hook 扩展（B5）见 [ROADMAP.md](ROADMAP.md)。 |
 | 编辑、LSP 与隔离验证 | 多处原子 `edit_file`（LF/CRLF 兼容）、跨文件事务 `apply_patch` 与成组撤销、`stage_patch` 与选块复验、写后 Python 语法检查；Python（`basedpyright`）/ TS（`typescript-language-server`）stdio LSP 写后增量基线差分诊断（落盘与取消解耦、6s 共享预算、5 文件/15 条上限）；断网 Docker 执行器与 `SnapshotCache` 增量快照、作用域测试授权复用、统一终态交付校准 `reconcile_final_verification()`。 | LSP 独立受限隔离容器（C1）留作 P2 独立专项；全套配置开关见 [USAGE.md](USAGE.md#harness-增强开关速查)。 |
 | 安全边界与联合恢复 | P0.1 隐式工作区 `stellarweaver.toml` 默认隔离（`--config`/`--trust-workspace`）、精确控制路径保护、四入口能力快照、17 对离线安全矩阵（`0/17` 未授权副作用、`11/11` 拦截、`17/17` 合法通过）；P0.2 五类中断恢复判定、旧审批与失效授权回收、独立 PG17 + 状态卷联合备份演练（17 表强制 RLS，跨租户 0 行）。 | 外部安全套件（`CodeIPI`/`RepoGuardBench`）处于准入评估阶段（C4）；联合演练规程见 [DATABASE.md](DATABASE.md#独立联合恢复演练)。 |
-| 评测体系与防漂移门禁 | SWE-bench Lite `dev` 23 题收官归档（原始 `9/23`，有效 `9/15 = 60.0%`）；TB 4.1 Harbor `0.25.0` 原生 `terminal-minimal` 单 `bash` 适配、严格 `TrialLock`、`ctrf.json`、v2 用量溯源、`PrefixCacheAuditor`、Critic Phase 1、`verified_warnings` 与 `always_report` 实验策略（单次基线 `5/19`，跨迭代累计 `8/19` / `10/23`）；跨版本离线回归 `@pytest.mark.eval_regression` 经真实 `Harbor.run()` 与 `swebench.solve_task()` 冻结 11 份三层基线（5 配置 + 5 HTTP 请求包 + 1 压缩结果），旧套件含 13 项进程内故障注入，新策略另有 20 项。 | `fast19` 新单次基线刷新与留出集（A1）、Harbor 重评小试（A2）及 Critic Phase 2（A3）见 [ROADMAP.md](ROADMAP.md#主线-a评测基准与-agent-研究)；复现命令见 [EVALUATION.md](EVALUATION.md#复现入口)。 |
+| 评测体系与防漂移门禁 | SWE-bench Lite `dev` 23 题收官归档（原始 `9/23`，有效 `9/15 = 60.0%`）；TB 4.1 Harbor `0.25.0` 原生 `terminal-minimal` 单 `bash` 适配、严格 `TrialLock`、`ctrf.json`、v2 用量溯源、`PrefixCacheAuditor`、Critic Phase 1、`verified_warnings`、`always_report`（含三题小试 `2/3`、`fin-saccr-rwa` 再次达到 `24/24`）与试跑后证据化二版 `evidence_v2`（单次基线 `5/19`，跨迭代累计 主集 `9/19`，计入补充集历次通过后 `12/23`）；跨版本离线回归 `@pytest.mark.eval_regression` 经真实 `Harbor.run()` 与 `swebench.solve_task()` 冻结 11 份三层旧基线（零改写）+ 3 份独立 `eval_regression_v2` 脱敏快照，累计覆盖 C01–C20、G01–G10、独立冻结合成变体及 F01–F15 故障注入。 | `fast19` 新单次基线刷新与留出集（A1）、Harbor 重评小试（A2）及 Critic Phase 2 实测扩跑（A3）见 [ROADMAP.md](ROADMAP.md#主线-a评测基准与-agent-研究)；复现命令见 [EVALUATION.md](EVALUATION.md#复现入口)。 |
 
 ---
 
@@ -84,3 +84,32 @@
 #### 小试范围与待修边界
 
 按[任务书](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)先验证三道交付范围明确的题目。当前仍共享任务容器。安装目录源码、目录下默认过滤的文件和题面提到的禁止路径需要单独核对。跳过二审时的耗时归属及缺失 Manifest 身份的处理仍待完善。正式扩跑前复核这些边界，所有定向试次单列，保留原有历史成绩。
+
+### Terminal-Bench 4.1 试跑后证据化二版（`evidence_v2`）离线实现与验收（2026-12-20）
+
+基于[三题小试复盘](TB4.1_EVAL.md#54-always_report-三题小试2026-12-20)与[试跑后实施计划](TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md)，在不改动任何既有评测模式、旧 YAML 与 11 份旧冻结基线的前提下，通过独立开关 `fresh_context_critic_review_profile=evidence_v2`（协议 `always_report_v2`，实验配置 [harbor-tb41-fast19-always-report-v2.yaml](../deploy/harbor-tb41-fast19-always-report-v2.yaml)）完成全部遗留审计项（L1–L5）、P0.1–P0.3 与 P1.1–P1.5 离线实施，真实评测仍需单独授权。
+
+| 模块 | 已落地改进 | 核心证据 |
+|---|---|---|
+| **L1–L5 遗留边界收口** | 7 角色路径子句解析隔离禁止/引用路径，探针遍历前剪枝且用 `O_NOFOLLOW`/`fstat` 防符号链接逃逸；支持目录级交付和可信执行方明确授权的安装目标。仅提及包名不会扩大读取范围，目标缺失时保留覆盖未知；Manifest 严格校验非空 JSON、`session_id`、protocol 与 digest；R2 跳过准入独立记入 `declined_admissions` 并按单调时钟全区间对账；L5 v2 命令分类器分离执行类型与证据强度并识别 `environment_fault`/`assertion_or_counterexample`/`ambiguous_nonzero`。 | [critic_always_report.py](../src/stellarweaver/runtime/critic_always_report.py) · [critic_evidence_v2.py](../src/stellarweaver/runtime/critic_evidence_v2.py) · [terminal_bench.py](../src/stellarweaver/evals/terminal_bench.py) |
+| **P0.1–P0.3 证据链、R2 独立性与父争议闭环** | 显式公开要求覆盖清单（`requirement_coverage` + `checkpoint` 计划/观察记录），核心要求缺口禁标 `PASS`；R2 两阶段延迟注入历史线索（仅在计划登记且首个相关观察完成后解锁，记录 `independence_timeline`）；主 Agent 逐条处置解析（`accepted_and_fixed`、`disproved_with_evidence`、`disputed_reproduced`、`unresolved_kept`）落盘 `critic.parent_dispositions_recorded`，整题最多 1 次有界合并追问且不触发 R3。 | [critic_evidence_v2.py](../src/stellarweaver/runtime/critic_evidence_v2.py) · [critic.py](../src/stellarweaver/runtime/critic.py) · [loop.py](../src/stellarweaver/runtime/loop.py) |
+| **P1.1–P1.5 短收据、高密度回传、耗时口径、变动分类与 R2 预算** | 本轮短收据别名 `R{k}-E{i:03d}`（跨轮拒收）、精确行段摘录、压缩后有界索引刷新与分型拒收统计；回传预算扩至 6400 字符（15% 风险预留、原子发现块、区分省略与字段截断）；新增严格互斥 `post_critic_parent_review_wall_seconds` + `critic_admission_wall_seconds` 并保留旧 `post_critic_parent_wall_seconds`（Web/前端脱敏展示）；无执行静态变动分级（`identical`、`auxiliary_only`、`docs_or_format_possible`、`source_or_behavior_possible`、`structured_data_or_formula`、`mixed`、`unknown`）；5 维 R2 风险分层自适应预算（不侵占父预留）。 | [terminal_experiments.py](../src/stellarweaver/web/terminal_experiments.py) · [experiment.tsx](../frontend/src/experiment.tsx) · [v2 脱敏快照](../tests/fixtures/eval_regression_v2/) |
+
+#### 离线验收结果
+
+- **专项与全量单测**：`pytest -m eval_regression -q` **158 passed, 1 skipped**（新增 `test_tb41_critic_evidence_v2.py`、`test_tb41_critic_evidence_v2_faults.py` 与 [test_tb41_critic_evidence_v2_hardening.py](../tests/unit/test_tb41_critic_evidence_v2_hardening.py)，覆盖 L1–L5、P0.1–P0.3、P1.1–P1.5、G01–G10、独立冻结合成变体 `checksum_transform` 与 **F01–F15** 进程内故障注入全检出）；全量 `pytest tests/unit -q` **863 passed, 6 skipped**（跳过项均为 Windows 非特权符号链接与 POSIX 权限测试）。
+- **旧基线与静态检查**：`tests/fixtures/eval_regression/refresh_baselines.py` **11/11 PASS** 且 `git diff --stat -- tests/fixtures/eval_regression/` 为空；`ruff check src tests` 0 错、`mypy src`（123 文件）0 错、`git diff --check` 0 错；新增生产差异零已知题名/官方测试名/`.validation/` 依赖。
+- **前端构建与隔离 E2E**：`npm --prefix frontend run build` 通过；隔离 Vite 开发服务、模拟 API + Edge Playwright 执行 `tests/experiment-dashboard.spec.ts` **4 passed**（覆盖互斥主 Agent 复核耗时、混合账本子集标注及历史旧口径回退）。
+- **既有 pilot3 只读对照验证**：只读执行 `terminal_bench summarize .validation/tb41-pilot3-always-report/2026-12-20__10-06-58 --json` 验证兼容旧字段 `post_critic_parent_wall_seconds=1041.109s` 不变，新互斥字段 `post_critic_parent_review_wall_seconds=206.923s`（`basis=ledger_disjoint`、`covered=3`）与 `critic_admission_wall_seconds=0.655s` 精确吻合。
+
+#### 12 月 20 日补充复审与验收
+
+- **版本与采样**。旧版配置省略 profile，`evidence_v2` 需要显式启用。核对旧版实际发送的候选脚本、分层配置身份及混合批次。生成候选、审计前和审计后的 v1/v2 脚本分别通过 Ruff 的 Python 3.10 与 3.11 语法检查。未在这两个版本的解释器上实跑容器。
+- **独立审查**。用当前轮次的调用 ID 和操作 ID 关联实际 `tool.completed` 序号。登记前取得的收据不能用于观察、终审或降级恢复。终审按登记的需求原文、类型、重要性与来源核验，每张发现收据独立保存摘录。历史线索只在计划与相关观察均成立后开放。命令与需求的关联仍含启发式判断，不能证明语义正确。
+- **父复核**。父循环初始化时保留 Harbor 注入的候选对比回调。只有实际展示过的发现才需要处置。修复需要明确引用父工具收据、确认交付物变化及通过修改后补验。两轮合成路径实际断言 `accepted_and_fixed` 的对应收据为 `p_ver`、验证状态为 `verified`、二审后继续修改时最终覆盖为否。其余追问有界，整题最多一次。
+- **预算与时间**。R1 以首次生成终审的模型请求前快照为取证基准，首次提交工具计入首次提交。干净提交的重试模型与工具计数均为 0，插入两次拒收后均为 2，取证仍为 2 次模型请求、900 输入和 100 输出 token。混合提交与继续取证无法可靠拆分时回退共享上限。对含分项总计的新账本复算各窗口，缺口超过 5 秒或多计超过 0.5 秒时拒信。
+- **泛化检查**。G07 互换标签、工作区名称与父备注，要求两组都因候选未变化跳过 R2，避免两次范围错误也能通过。G08 仅翻转公开约束；同一个模拟模型解析真实请求和模拟工具输出，正反两组都再次交换标签。检查本轮新增生产代码，未匹配本地题单名称、合成测试约束标识或历史耗时常量。这个检查不排除所有隐性偏差。
+- **历史命令重放**。只读提取三题六个 Critic 会话的 145 条 Bash 完成事件。与旧分类器相比，49 条证据强度不同，其中 47 条下调、2 条上调。命令分类变化数不能当作纠错数。输出过滤管道或兜底命令可能遮蔽原始退出状态，记为 `masked_exit` 时不得据此声称功能补验成功。静态读取返回的真实内容仍可供审阅。
+- **范围与顺序**。全量单测通过后，进一步收紧组合命令退出状态与 G07 准入断言，复跑 `eval_regression` 和静态检查。同步更新独立 v2 提示与回传模板指纹，原 11 份冻结基线、旧版 YAML 和历史作业保持原样。看板使用隔离 Vite 和 Playwright 拦截的模拟接口，未验证在用数据库或部署。
+
+下一步建议先冻结代码、配置和留出题单，做小规模跨类型实测。三题历史成绩属于 v1，离线证据不足以推断 v2 提分或直接扩大到 19 题。

@@ -53,6 +53,8 @@ Push-Location frontend; npm exec -- tsc --noEmit; Pop-Location
   1. [test_eval_behavior_baselines.py](../tests/unit/test_eval_behavior_baselines.py)：5 套配置基线与字段分类完备性检查、Harbor YAML 解析器对照、默认关闭 Web 开关兼容与 LiteLLM 环境变量恢复、5 套真实入口 DeepSeek `stream=True` 外发请求包基线比对（含 `trial-report.json` 实际落盘一致性、工具调用嵌套字段完整保留及 SWE `baseline`/`full` 真实授权执行 `run_visible_tests` 校验），以及经真实 `StellarWeaverHarborAgent.run()` 贯通的 Critic 端到端矩阵（结构化 `verified_receipts`、未匹配收据剥离、16 条多发现 3600 字符截断边界与逐条块级收据绑定、`critic.skipped` 精确原因 `insufficient_model_calls`、工作区变更阻断、默认 `blocking_only` 隔离与共享预算用量对账）。
   2. [test_eval_context_and_traces.py](../tests/unit/test_eval_context_and_traces.py)：上下文压缩结果基线与真实三端 `ContextManager.build()` 临界矩阵、`terminal-bash` 去重投影与头尾截断、校准系数、`sticky_context_checkpoint` 复用、Critic 回传后压缩；经真实入口贯通的多轮轨迹（Bash 失败/超时、重复失败精确终止态 `failed` / `6 identical tool failures`、`length` 续写 + 503 重试 + v2 估算/实报/零字节断连分桶用量对账、SWE 无授权 `denied` 拒停 vs 恢复）；以及 13 项进程内真实故障注入与脚本防空跑验证（覆盖 `Harbor.run` 损坏、流式关闭、`stall_rounds` 漂移、改写 Provider 外发 System 消息、下调压缩目标比例多丢 1 轮历史、剥离 SWE 授权、复现 `9c97d2a` `+1,488` 漂移、污染工具 Schema / 泄漏 `update_plan`、泄漏厂商键、剥离 Critic 回传收据与 `shadow` 意外唤醒父代理、抑制 `trial-report.json` 落盘、篡改 16 条发现单条摘录、注入 `tool_calls[].function` 嵌套字段与缺省 `arguments` 差异、以及 `refresh_baselines.py` 空检查拦截与共享核心目录溯源）。
   3. [全结果回传核心测试](../tests/unit/test_tb41_critic_always_report.py)和[报告与故障注入测试](../tests/unit/test_tb41_critic_always_report_ops.py)共 65 项，沿用 `eval_regression` 标记。覆盖 C01–C20、发现 ID 规范化与证据绑定、候选范围变化、二审、报告完整性及 20 项故障注入。[三份实验样本](../tests/fixtures/eval_regression/always_report/)单独维护，保留原有 11 份冻结基线。
+  4. [证据化二版核心与泛化测试](../tests/unit/test_tb41_critic_evidence_v2.py)、[加固与成对变形测试](../tests/unit/test_tb41_critic_evidence_v2_hardening.py)与[F01–F15 故障注入测试](../tests/unit/test_tb41_critic_evidence_v2_faults.py)沿用 `eval_regression` 标记，覆盖 L1–L5、P0.1–P0.3、P1.1–P1.5、G01–G10、独立冻结合成变体及 15 项进程内故障注入，并独立维护 3 份脱敏快照于 [tests/fixtures/eval_regression_v2/](../tests/fixtures/eval_regression_v2/)（与旧 11 份基线物理隔离）。
+  5. v2 的计划、观察和最终报告共用本轮收据。终审沿用登记的要求原文、类型和来源，计划前的收据不能用于终审。主 Agent 可按 `[r1_f001] decision=accepted_and_fixed | receipt=<本次回传后的父工具调用 ID> | evidence=<复核结果>` 逐条处置。验证修复还需可确认的产物变化与修改后的有效补验。未展示的发现单独记录。常规终审和 JSON 恢复都不能跳过证据校验。
 
 常用离线命令（常规 `pytest` 严格只读，绝不自动覆盖基线）：
 
@@ -96,14 +98,15 @@ flowchart LR
 
 ### 2. Harbor YAML 配置与运行时环境变量详解
 
-标准 19 题配置为 [fast19](../deploy/harbor-tb41-fast19.yaml)，另有 [5 题冒烟配置](../deploy/harbor-tb41-smoke5.yaml)。以下两份独立实验配置均选用 19 题，各自输出到单独的目录。
+标准 19 题配置为 [fast19](../deploy/harbor-tb41-fast19.yaml)，另有 [5 题冒烟配置](../deploy/harbor-tb41-smoke5.yaml)。以下三份独立实验配置均选用 19 题，各自输出到单独的目录。
 
 | 配置 | 主 Agent | Critic | jobs_dir |
 |---|---|---|---|
 | [Fullpower](../deploy/harbor-tb41-fullpower.yaml) | 启用 `task_plan_tool`、`terminal_verification_gate` 和 `wall_clock_convergence_reminder`，剩余时间提醒阈值由 `wall_clock_convergence_ratio=0.80` 指定，按已用时间占比计算 | `verified_warnings`，启用 `fresh_context_critic_anti_anchoring`，最多两轮 | `.validation/tb41-fullpower` |
-| [Always Report](../deploy/harbor-tb41-fast19-always-report.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder` | `always_report`，启用来源标注、独立验证和按交付物变化复审 | `.validation/tb41-fast19-always-report` |
+| [Always Report v1](../deploy/harbor-tb41-fast19-always-report.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder` | `always_report`（省略 `fresh_context_critic_review_profile`），启用来源标注、独立验证和按交付物变化复审 | `.validation/tb41-fast19-always-report` |
+| [Always Report v2](../deploy/harbor-tb41-fast19-always-report-v2.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder`（与 v1 同题单/同预算/同并发） | `always_report` + `fresh_context_critic_review_profile=evidence_v2`（协议 `always_report_v2`：需求覆盖清单、R2 延迟线索门、短收据 `R{k}-E###`、6400 字符回传、父逐条处置与最多 1 次有界争议追问、5 维 R2 风险分层预算） | `.validation/tb41-fast19-always-report-v2` |
 
-两份配置改变的变量不同，不能用两组分数之差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)。
+各配置改变的变量不同，不能用分数差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)。
 
 | 配置字段 / 环境变量 | 典型值 | 工程作用与注意事项 |
 | :--- | :--- | :--- |
@@ -124,6 +127,7 @@ flowchart LR
 | `agents[].kwargs.fresh_context_critic_handoff_policy` | `blocking_only`（默认） \| `verified_warnings` \| `always_report` | 独立控制有效审阅报告的回传路由：`blocking_only` 仅回传有效 `fail`；`verified_warnings` 额外回传逐条验过单收据的 `warning`；`always_report`（实验配置见 [harbor-tb41-fast19-always-report.yaml](../deploy/harbor-tb41-fast19-always-report.yaml)，仅离线验收完毕、待授权实测）将所有通过安全与审计校验的 `pass`/`fail`/`inconclusive` 报告统一回传父 Agent 自行决断。 |
 | `agents[].kwargs.fresh_context_critic_max_rounds` | `1` 或 `2` | 轮次上限。两份实验配置都设为 2，`always_report` 在两轮模式要求候选变化。 |
 | `fresh_context_critic_require_candidate_change` / `fresh_context_critic_source_isolation` / `fresh_context_critic_independent_verification` | `true` / `provenance` / `true` | 仅用于 `agents[].kwargs` 中的 `always_report`。控制候选变化检查、T0 来源标注与独立验证提示。禁止同时启用旧防锚定开关。 |
+| `agents[].kwargs.fresh_context_critic_review_profile` | 省略（v1） \| `evidence_v2` | 仅在 `handoff_policy=always_report` 且 `mode=active` 下允许设为 `evidence_v2`（否则启动期校验拦截），开启 `always_report_v2` 证据化二版全套能力；旧版省略该字段。显式填写 `standard` 或未知值会被拒绝。 |
 | `agents[].kwargs.stream` | `true`（默认 `true`） | 控制是否启用流式传输与流式断连精细计账。 |
 | `agents[].kwargs.env_file` | 可选 `.env` 路径 | 指定凭证文件；不传时依次回退 `extra_env`、`cwd/.env` 与 `DEEPSEEK_API_KEY`。 |
 | `PYTHONUTF8=1` | 必备环境变量 | 避免 Windows 中文编码导致 Harbor / Verifier 读写日志或补丁时抛 `UnicodeDecodeError`。 |
@@ -166,7 +170,7 @@ flowchart LR
 5. **`verification_status` 语义**：命令去重键 `[tool_name, argv ?? command, cwd]` 修复 `bash` 键碰撞问题；`terminal-minimal` 模式下普通 `bash` 不再把任意 `exit_code=0` 判为已验证（无显式 `CompletionProof` 时如实记为 `not_run`）。
 6. **Critic 报告核对**。批次使用作业根 `lock.json` 确认计划分母、实跑配置和有效官方评分。单题目录不能证明批次可比。批次另检查审计、清理和报告协议，失败或缺失的试次仍计入原分母。查看 `critic_batch_comparison_valid` 时同时核对下列信息。
    - 逐轮查 `agent/critic/r{k}.json` 和 `index.json`，对照 `agent/trial-report.json` 和合并结果中的 `critic_protocol_valid`、`critic_report_artifacts_valid` 与 `critic_candidate_verifiable`（这些校验结果在合并试次时生成）。手工核对 `manifest.json` 存在，且会话和配置身份与试次报告一致。
-   - `critic_delivery_rounds` 区分建议回传、实际注入、父请求及响应。用 `critic_round_ledgers` 对账，汇总查看 `critic_always_report_metrics`。R2 跳过时，准入时间可能已包含在父复核窗口内，不能再次相加。
+   - `critic_delivery_rounds` 区分建议回传、实际注入、父请求及响应。用 `critic_round_ledgers` 对账，汇总查看 `critic_always_report_metrics`。汇总同时保留历史兼容字段 `post_critic_parent_wall_seconds`，并新增严格互斥字段 `post_critic_parent_review_wall_seconds`（配合 `post_critic_parent_review_wall_seconds_basis`: `ledger_disjoint` / `mixed_ledger_subset` / `legacy_fallback` / `none`）与 `critic_admission_wall_seconds`（R2 跳过准入计入 `declined_admissions`，不再与父复核重复相加）。
    - `critic_final_candidate_reviewed` 只描述已跟踪范围。任务成功以官方评分为准。详见[验收记录](ACCEPTANCE.md#新周期实施与验收记录2026-12-20-起)。
 7. **计价口径（`_estimate_deepseek_cost_usd`）**：按 DeepSeek API 公开标准价折算美元（命中 `$0.006/1M`、未命中 `$0.30/1M`、输出 `$1.20/1M`）；工作日 `18:00–次日 09:00`、`12:00–14:00` 与周末/法定节假日谷期实际账单享受 **50% 折扣**。
 

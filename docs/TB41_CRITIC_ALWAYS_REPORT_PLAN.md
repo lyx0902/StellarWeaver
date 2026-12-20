@@ -292,3 +292,13 @@ Neon 完成后请提供下列材料，供独立复审。
 - 补齐安装目录源码和目录级交付要求下的默认过滤后缀。模拟验证中，仅改动已安装框架文件或仅改动交付目录内未单独点名的 `.log` 文件都可能被判为无变化。
 - 补充空 Manifest 和缺失 `manifest.session_id` 的校验。局部制品校验器目前可能接受这两类输入。
 - 记录二审跳过时的准入起点。当前 `r2_admission_wall_seconds` 可能包含在上一轮父复核耗时内。按真实轨迹核查环境探索被误判为有效验证的频率。
+
+---
+
+### 后续演进链接（2026-12-20）
+
+三题小试完成后（详见 [TB4.1_EVAL.md §5.4](TB4.1_EVAL.md#54-always_report-三题小试2026-12-20)），上述 4 项正式扩跑前待办（L1–L5）及试跑暴露的证据覆盖、R2 独立性、父争议闭环、短收据、高密度回传、互斥耗时口径与 5 维 R2 预算已纳入独立二版方案并完成离线实现：
+
+- 试跑后实施任务书：[TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md](TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md)
+- 独立实验配置：[harbor-tb41-fast19-always-report-v2.yaml](../deploy/harbor-tb41-fast19-always-report-v2.yaml)（`fresh_context_critic_review_profile: evidence_v2`）
+- 离线验收台账：[ACCEPTANCE.md](ACCEPTANCE.md#terminal-bench-41-试跑后证据化二版evidence_v2离线实现与验收2026-12-20)
