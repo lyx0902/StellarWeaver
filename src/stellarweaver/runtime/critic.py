@@ -49,14 +49,16 @@ from stellarweaver.policy.exposure import build_capability_snapshot
 from stellarweaver.providers.base import ProviderError
 from stellarweaver.runtime.budget import finish_cleanup
 from stellarweaver.runtime.critic_always_report import (
-    ALWAYS_REPORT_SCHEMA_VERSION,
+    ALWAYS_REPORT_V2_PROTOCOL_VERSION,
     AlwaysReportCriticOptions,
     AlwaysReportSubmitCritiqueArgs,
     CandidateManifest,
     CandidateScopeClassification,
+    CriticReviewProfile,
     EvidenceKind,
     NormalizedVerifiedRequirement,
     RuntimeInconclusiveReason,
+    TargetProbePlan,
     TaskCandidateScope,
     TrialCriticState,
     VerdictSource,
@@ -64,7 +66,8 @@ from stellarweaver.runtime.critic_always_report import (
     atomic_write_json,
     build_always_report_finalize_prompt,
     build_always_report_system_prompt,
-    build_candidate_manifest_probe_script,
+    build_candidate_manifest_probe_script_v1,
+    build_candidate_manifest_probe_script_v2,
     classify_candidate_provenance,
     classify_candidate_scope,
     compare_candidate_scope,
@@ -74,12 +77,35 @@ from stellarweaver.runtime.critic_always_report import (
     has_substantive_verification,
     normalize_verified_requirements,
     parse_candidate_manifest_output,
+    resolve_always_report_handoff_max_chars,
+    resolve_authorized_target_plan,
     resolve_finding_evidence_kind,
     sanitize_public_path,
     sanitize_untrusted_text,
     sanitize_workspace_inventory,
     summarize_verification_strengths,
     validate_always_report_submission,
+)
+from stellarweaver.runtime.critic_evidence_v2 import (
+    CriticReceiptRegistry,
+    EvidenceV2SubmitCritiqueArgs,
+    FormattedEvidenceV2Handoff,
+    MatchedEvidence,
+    R1EvidenceUsage,
+    R2BudgetPlan,
+    RequirementCheckPlanItem,
+    RequirementCoverageSummary,
+    SubmissionMetrics,
+    classify_candidate_change,
+    compute_r2_adaptive_budget,
+    determine_r2_risk_tier,
+    format_categorized_rejection,
+    format_evidence_v2_handoff,
+    format_r2_delayed_prior_checklist_v2,
+    receipt_matches_planned_check,
+    summarize_verification_strengths_v2,
+    validate_evidence_v2_checkpoint,
+    validate_evidence_v2_submission,
 )
 from stellarweaver.runtime.loop import (
     Agent,
@@ -249,9 +275,29 @@ Instructions for independent verification (Verify-Before-Changing):
 _PROBE_SEPARATOR = "__SW_CRITIC_SNAPSHOT_JSON__"
 
 _WALK_TREE_HELPER = """
-def walk_tree(roots, summary_roots=None):
+def walk_tree(roots, summary_roots=None, forbidden_paths=()):
     skip = {".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv"}
     summary_set = {os.path.abspath(r) for r in (summary_roots or []) if r}
+    cwd_abs = os.path.abspath(os.getcwd())
+    _forb_abs = []
+    for _fp in (forbidden_paths or ()):
+        if not isinstance(_fp, str) or not _fp.strip():
+            continue
+        _n = _fp.strip().replace("\\\\", "/").rstrip("/")
+        if not _n:
+            continue
+        if os.path.isabs(_n):
+            _forb_abs.append(os.path.abspath(_n).replace("\\\\", "/").rstrip("/"))
+        else:
+            _forb_abs.append(os.path.abspath(os.path.join(cwd_abs, _n)).replace("\\\\", "/").rstrip("/"))
+    def _is_forb_walk(path):
+        if not _forb_abs:
+            return False
+        np = os.path.abspath(path).replace("\\\\", "/").rstrip("/")
+        for fp in _forb_abs:
+            if np == fp or np.startswith(fp + "/"):
+                return True
+        return False
     snap = {}
     read_errors = 0
     missing_roots = []
@@ -276,7 +322,7 @@ def walk_tree(roots, summary_roots=None):
             missing_roots.append(str(root))
             continue
         norm_root = os.path.abspath(root)
-        if norm_root.startswith("/tmp"):
+        if norm_root.startswith("/tmp") or _is_forb_walk(norm_root):
             continue
         if norm_root in summary_set:
             try:
@@ -288,7 +334,7 @@ def walk_tree(roots, summary_roots=None):
                 if entry in skip:
                     continue
                 entry_path = os.path.join(norm_root, entry)
-                if os.path.islink(entry_path):
+                if _is_forb_walk(entry_path) or os.path.islink(entry_path):
                     continue
                 if os.path.isfile(entry_path):
                     try:
@@ -307,10 +353,10 @@ def walk_tree(roots, summary_roots=None):
                     file_count = 0
                     total_bytes = 0
                     for cur, dirs, files in os.walk(entry_path, onerror=_on_err):
-                        dirs[:] = sorted(d for d in dirs if d not in skip)
+                        dirs[:] = sorted(d for d in dirs if d not in skip and not _is_forb_walk(os.path.join(cur, d)))
                         for name in sorted(files):
                             path = os.path.join(cur, name)
-                            if os.path.islink(path) or not os.path.isfile(path):
+                            if _is_forb_walk(path) or os.path.islink(path) or not os.path.isfile(path):
                                 continue
                             try:
                                 st = os.lstat(path)
@@ -329,10 +375,10 @@ def walk_tree(roots, summary_roots=None):
                     snap[entry_path] = ["dir_digest", file_count, total_bytes, h.hexdigest()]
             continue
         for cur, dirs, files in os.walk(norm_root, onerror=_on_err):
-            dirs[:] = sorted(d for d in dirs if d not in skip)
+            dirs[:] = sorted(d for d in dirs if d not in skip and not _is_forb_walk(os.path.join(cur, d)))
             for name in sorted(files):
                 path = os.path.join(cur, name)
-                if os.path.islink(path) or not os.path.isfile(path):
+                if _is_forb_walk(path) or os.path.islink(path) or not os.path.isfile(path):
                     continue
                 try:
                     st = os.lstat(path)
@@ -426,24 +472,80 @@ __SW_POST__
 
 
 _EXTRA_AUDIT_TARGETS_HELPER = """
-def snapshot_extra_targets(snap, extra_targets):
+def snapshot_extra_targets(snap, extra_targets, forbidden_paths=()):
+    import stat as _stat
     truncated_extra = False
     read_errors_extra = 0
+    _cwd_ext = os.path.abspath(os.getcwd())
+    _forb = []
+    for p in forbidden_paths:
+        if not isinstance(p, str) or not p.strip():
+            continue
+        _np = p.strip().replace("\\\\", "/").rstrip("/")
+        if not _np:
+            continue
+        if os.path.isabs(_np):
+            _forb.append(os.path.abspath(_np).replace("\\\\", "/").rstrip("/"))
+        else:
+            _forb.append(os.path.abspath(os.path.join(_cwd_ext, _np)).replace("\\\\", "/").rstrip("/"))
+    def _is_forb(path):
+        np = os.path.abspath(path).replace("\\\\", "/").rstrip("/")
+        for fp in _forb:
+            if np == fp or np.startswith(fp + "/"):
+                return True
+        return False
+    def _parent_symlink(path):
+        cur = os.path.dirname(os.path.abspath(path))
+        seen = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            try:
+                if os.path.islink(cur):
+                    return True
+            except OSError:
+                return True
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        return False
     def _digest_ext(path, size):
         nonlocal read_errors_extra
         if size > 262144:
             return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = None
         try:
-            with open(path, "rb") as fh:
-                return hashlib.sha256(fh.read()).hexdigest()
+            fd = os.open(path, flags)
+            fst = os.fstat(fd)
+            if not _stat.S_ISREG(fst.st_mode):
+                return None
+            h = hashlib.sha256()
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+            return h.hexdigest()
         except OSError:
             read_errors_extra += 1
             return None
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
     extra_count = 0
     for raw_t in extra_targets:
         if not isinstance(raw_t, str) or not os.path.isabs(raw_t):
             continue
         norm_t = os.path.abspath(raw_t)
+        if _is_forb(norm_t):
+            continue
+        if _parent_symlink(norm_t):
+            read_errors_extra += 1
+            continue
         if not os.path.lexists(norm_t):
             snap[norm_t] = ["absent"]
             continue
@@ -456,19 +558,26 @@ def snapshot_extra_targets(snap, extra_targets):
         if os.path.isfile(norm_t):
             try:
                 st = os.lstat(norm_t)
-                snap[norm_t] = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, _digest_ext(norm_t, st.st_size)]
+                if _stat.S_ISREG(st.st_mode):
+                    snap[norm_t] = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, _digest_ext(norm_t, st.st_size)]
             except OSError:
                 read_errors_extra += 1
             continue
         if os.path.isdir(norm_t):
             for cur, dirs, files in os.walk(norm_t, followlinks=False):
-                dirs[:] = sorted(d for d in dirs if d not in {".git", "__pycache__", ".pytest_cache"})
+                dirs[:] = sorted(
+                    d for d in dirs
+                    if d not in {".git", "__pycache__", ".pytest_cache"}
+                    and not _is_forb(os.path.join(cur, d))
+                )
                 for name in sorted(files):
                     fpath = os.path.join(cur, name)
-                    if os.path.islink(fpath) or not os.path.isfile(fpath):
+                    if _is_forb(fpath) or os.path.islink(fpath):
                         continue
                     try:
                         st = os.lstat(fpath)
+                        if not _stat.S_ISREG(st.st_mode):
+                            continue
                         snap[fpath] = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, _digest_ext(fpath, st.st_size)]
                     except OSError:
                         read_errors_extra += 1
@@ -480,56 +589,104 @@ def snapshot_extra_targets(snap, extra_targets):
 """
 
 
-def _build_always_report_pre_probe_script(extra_targets: Sequence[str] = ()) -> str:
-    """Build pre-probe script covering explicit external deliverables when configured (P1.4)."""
-    if not extra_targets:
+def _build_always_report_pre_probe_script(
+    extra_targets: Sequence[str] = (),
+    *,
+    forbidden_paths: Sequence[str] = (),
+    review_profile: CriticReviewProfile | None = None,
+) -> str:
+    """Build pre-probe script covering explicit external & installed deliverables safely (L1/L2/P0.5)."""
+    if review_profile != "evidence_v2" and not extra_targets and not forbidden_paths:
         return _CONTAINER_PRE_PROBE_SCRIPT
     return (
         "python3 - <<'__SW_PROBE__'\nimport hashlib, json, os, site, subprocess\n"
         + _WALK_TREE_HELPER
         + _EXTRA_AUDIT_TARGETS_HELPER
         + f"\nextra_targets = {json.dumps(list(dict.fromkeys(extra_targets)), ensure_ascii=False)}\n"
+        + f"forbidden_paths = {json.dumps(list(dict.fromkeys(forbidden_paths)), ensure_ascii=False)}\n"
         + """
-cwd = os.getcwd()
+cwd = os.path.abspath(os.getcwd())
+_forb_abs = []
+for _fp in forbidden_paths:
+    if not isinstance(_fp, str) or not _fp.strip():
+        continue
+    _n = _fp.strip().replace("\\\\", "/").rstrip("/")
+    if not _n:
+        continue
+    if os.path.isabs(_n):
+        _forb_abs.append(os.path.abspath(_n).replace("\\\\", "/").rstrip("/"))
+    else:
+        _forb_abs.append(os.path.abspath(os.path.join(cwd, _n)).replace("\\\\", "/").rstrip("/"))
+
+def _is_forb_top(path):
+    if not _forb_abs:
+        return False
+    np = os.path.abspath(path).replace("\\\\", "/").rstrip("/")
+    for fp in _forb_abs:
+        if np == fp or np.startswith(fp + "/"):
+            return True
+    return False
+
 inv = []
 git_root = None
 try:
     gr = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=3)
     if gr.returncode == 0 and gr.stdout.strip():
-        git_root = gr.stdout.strip()
-        gs = subprocess.run(["git", "-C", git_root, "status", "--short"], capture_output=True, text=True, timeout=3)
-        if gs.returncode == 0 and gs.stdout.strip():
-            inv = ["[git status --short]"] + gs.stdout.strip().splitlines()[:25]
+        cand_git = os.path.abspath(gr.stdout.strip())
+        if not _is_forb_top(cand_git):
+            git_root = cand_git
+            git_cmd = ["git", "-C", git_root, "status", "--short", "--", "."]
+            git_root_norm = git_root.replace("\\\\", "/").rstrip("/")
+            for fp in _forb_abs:
+                if fp.startswith(git_root_norm + "/"):
+                    rel_excl = fp[len(git_root_norm) + 1:]
+                    if rel_excl:
+                        git_cmd.append(f":(exclude){rel_excl}")
+            gs = subprocess.run(git_cmd, capture_output=True, text=True, timeout=3)
+            if gs.returncode == 0 and gs.stdout.strip():
+                kept_lines = []
+                for ln in gs.stdout.strip().splitlines():
+                    tail = ln[3:].strip().split(" -> ")[-1].strip('"')
+                    if tail and _is_forb_top(os.path.join(git_root, tail)):
+                        continue
+                    kept_lines.append(ln)
+                if kept_lines:
+                    inv = ["[git status --short]"] + kept_lines[:25]
 except Exception:
     pass
 if not inv:
     try:
-        entries = sorted(e for e in os.listdir(cwd) if not e.startswith(".sw_critic"))[:25]
+        entries = sorted(
+            e for e in os.listdir(cwd)
+            if not e.startswith(".sw_critic") and not _is_forb_top(os.path.join(cwd, e))
+        )[:25]
         inv = [f"[cwd={cwd}] " + ", ".join(entries)] if entries else [f"[cwd={cwd}] (empty)"]
     except OSError:
         inv = [f"[cwd={cwd}]"]
 
-roots = [cwd]
-if git_root and git_root not in roots:
+roots = []
+if not _is_forb_top(cwd):
+    roots.append(cwd)
+if git_root and git_root not in roots and not _is_forb_top(git_root):
     roots.append(git_root)
 summary_roots = []
 try:
     for sp in site.getsitepackages():
-        if sp and os.path.isdir(sp) and sp not in roots:
+        if sp and os.path.isdir(sp) and sp not in roots and not _is_forb_top(sp):
             roots.append(sp)
             summary_roots.append(sp)
 except Exception:
     pass
 try:
     usp = site.getusersitepackages()
-    if usp and os.path.isdir(usp) and usp not in roots:
+    if usp and os.path.isdir(usp) and usp not in roots and not _is_forb_top(usp):
         roots.append(usp)
         summary_roots.append(usp)
 except Exception:
     pass
 
-files, truncated, read_errors, missing_roots = walk_tree(roots, summary_roots)
-t_ext, e_ext = snapshot_extra_targets(files, extra_targets)
+files, truncated, read_errors, missing_roots = walk_tree(roots, summary_roots, forbidden_paths)
+t_ext, e_ext = snapshot_extra_targets(files, extra_targets, forbidden_paths)
 truncated = truncated or t_ext
 read_errors += e_ext
 print("\\n".join(inv[:30]))
@@ -551,8 +708,11 @@ def _build_always_report_post_probe_script(
     roots: list[str],
     summary_roots: list[str] | None = None,
     extra_targets: Sequence[str] = (),
+    *,
+    forbidden_paths: Sequence[str] = (),
+    review_profile: CriticReviewProfile | None = None,
 ) -> str:
-    if not extra_targets:
+    if review_profile != "evidence_v2" and not extra_targets and not forbidden_paths:
         return _build_post_probe_script(roots, summary_roots)
     return (
         "python3 - <<'__SW_POST__'\nimport hashlib, json, os\n"
@@ -561,8 +721,9 @@ def _build_always_report_post_probe_script(
         + f"\nroots = {json.dumps(roots, ensure_ascii=False)}\n"
         + f"summary_roots = {json.dumps(list(summary_roots or ()), ensure_ascii=False)}\n"
         + f"extra_targets = {json.dumps(list(dict.fromkeys(extra_targets)), ensure_ascii=False)}\n"
-        + """files, truncated, read_errors, missing_roots = walk_tree(roots, summary_roots)
-t_ext, e_ext = snapshot_extra_targets(files, extra_targets)
+        + f"forbidden_paths = {json.dumps(list(dict.fromkeys(forbidden_paths)), ensure_ascii=False)}\n"
+        + """files, truncated, read_errors, missing_roots = walk_tree(roots, summary_roots, forbidden_paths)
+t_ext, e_ext = snapshot_extra_targets(files, extra_targets, forbidden_paths)
 truncated = truncated or t_ext
 read_errors += e_ext
 print(json.dumps({
@@ -650,11 +811,12 @@ class CriticFinding:
 
 @dataclass(frozen=True)
 class AlwaysReportCriticFinding(CriticFinding):
-    """Always-report finding carrying immutable runtime internal_id & raw reviewer_id
-    without altering legacy `CriticFinding` fields or `asdict()` shape (P0.1)."""
+    """Always-report finding carrying immutable runtime internal_id, raw reviewer_id, and
+    optional per-receipt MatchedEvidence without altering legacy `CriticFinding` fields (P0.1 / P0.4)."""
 
     internal_id: str = ""
     reviewer_id: str = ""
+    matched_evidences: tuple[MatchedEvidence, ...] = ()
 
 
 WorkspaceAuditStatus = Literal["unchanged", "mutated", "unverified"]
@@ -1040,16 +1202,23 @@ class FreshContextCriticAgent(Agent):
         repair_reserve: _ParentRepairReserve,
         always_report_options: AlwaysReportCriticOptions | None = None,
         deferred_prior_clues: tuple[JSONDict, ...] = (),
+        budget_plan: R2BudgetPlan | None = None,
     ) -> None:
         self.parent = parent
         self.identity = identity
         self.round_index = round_index
+        self.budget_plan = budget_plan
+        if budget_plan is not None:
+            deadline = min(deadline, monotonic() + max(1.0, budget_plan.effective_wall_seconds))
         self.deadline = deadline
         finalize_window = min(CRITIC_FINALIZE_MAX_SECONDS, (deadline - monotonic()) / 4)
         self.gather_deadline = deadline - max(0.0, finalize_window)
         self.original_task = original_task
         self.repair_reserve = repair_reserve
         self.always_report_options = always_report_options
+        self.is_evidence_v2 = bool(
+            always_report_options is not None and always_report_options.is_evidence_v2
+        )
         self._deferred_prior_clues = tuple(deferred_prior_clues)
         self.prior_clues_injected = False
         self.prior_clues_reason: str = (
@@ -1061,6 +1230,31 @@ class FreshContextCriticAgent(Agent):
         self._tool_cap = None if self.shared else cfg.fresh_context_critic_max_tool_calls
         self._input_cap = None if self.shared else cfg.fresh_context_critic_max_input_tokens_total
         self._output_cap = None if self.shared else cfg.fresh_context_critic_max_output_tokens_total
+        if budget_plan is not None:
+            if budget_plan.effective_model_calls is not None:
+                self._model_cap = (
+                    budget_plan.effective_model_calls
+                    if self._model_cap is None
+                    else min(self._model_cap, budget_plan.effective_model_calls)
+                )
+            if budget_plan.effective_tool_calls is not None:
+                self._tool_cap = (
+                    budget_plan.effective_tool_calls
+                    if self._tool_cap is None
+                    else min(self._tool_cap, budget_plan.effective_tool_calls)
+                )
+            if budget_plan.effective_input_tokens is not None:
+                self._input_cap = (
+                    budget_plan.effective_input_tokens
+                    if self._input_cap is None
+                    else min(self._input_cap, budget_plan.effective_input_tokens)
+                )
+            if budget_plan.effective_output_tokens is not None:
+                self._output_cap = (
+                    budget_plan.effective_output_tokens
+                    if self._output_cap is None
+                    else min(self._output_cap, budget_plan.effective_output_tokens)
+                )
         self._finalize_input_reserve = 0
         self._finalize_output_reserve = 0
         if self.shared:
@@ -1082,6 +1276,27 @@ class FreshContextCriticAgent(Agent):
         self.stop_reason: str | None = None
         self.submitted_args: SubmitCritiqueArgs | None = None
         self.always_report_submitted_args: AlwaysReportSubmitCritiqueArgs | None = None
+        self.v2_submitted_args: EvidenceV2SubmitCritiqueArgs | None = None
+        self.receipt_registry = CriticReceiptRegistry(
+            round_index=round_index, session_id=store.session_id
+        )
+        self.submission_metrics = SubmissionMetrics()
+        self.planned_checks: tuple[RequirementCheckPlanItem, ...] = ()
+        self.ambiguity_statement: str = ""
+        self.independent_observation_bound: bool = False
+        self.plan_registered_seq: int | None = None
+        self.first_relevant_observation_seq: int | None = None
+        self.prior_clues_injected_seq: int | None = None
+        self.final_submit_seq: int | None = None
+        self._compaction_count: int = 0
+        self._last_index_compaction_count: int = 0
+        self._last_event_seq: int = 0
+        self._completed_bash_seq: dict[tuple[str, str], int] = {}
+        self._evidence_gather_start: float = monotonic()
+        self._first_final_pre_snap: dict[str, Any] | None = None
+        self._first_final_post_snap: dict[str, Any] | None = None
+        self._evidence_phase_mixed: bool = False
+        self._r1_evidence_usage: R1EvidenceUsage | None = None
         self._auditor = PrefixCacheAuditor()
         self._scope = ChildRequestScope(
             identity=identity,
@@ -1134,10 +1349,16 @@ class FreshContextCriticAgent(Agent):
         self._scope.context_rates = self._context_rates
 
     async def trace(self, event: AgentEvent) -> None:
+        if event.seq > self._last_event_seq:
+            self._last_event_seq = event.seq
         if event.type in {"tool.started", "tool.completed"}:
             payload = event.payload
             extra: JSONDict = {}
             if event.type == "tool.completed":
+                if self.is_evidence_v2 and payload.get("tool_name") == "bash":
+                    # The journal can publish completion before _result registers the receipt.
+                    key = (str(payload["call_id"]), str(payload["operation_id"]))
+                    self._completed_bash_seq.setdefault(key, event.seq)
                 data = payload.get("data")
                 exit_code = data.get("exit_code") if isinstance(data, dict) else None
                 extra = {
@@ -1160,6 +1381,7 @@ class FreshContextCriticAgent(Agent):
                 },
             )
         elif event.type == "context.compacted":
+            self._compaction_count += 1
             self._scope.compacted_since_last_audit = True
             await self.parent._emit(
                 "critic.compacted",
@@ -1299,16 +1521,137 @@ class FreshContextCriticAgent(Agent):
         prev_calls = self._scope.model_calls
         prev_in = self._scope.input_tokens
         prev_out = self._scope.output_tokens
+        pre_req_snap: dict[str, Any] | None = None
+        if self._gathering and self.is_evidence_v2:
+            pre_req_snap = {
+                "wall_seconds": round(max(0.0, monotonic() - self._evidence_gather_start), 3),
+                "model_calls": self._scope.model_calls,
+                "tool_calls": self._tool_calls,
+                "input_tokens": self._scope.input_tokens,
+                "output_tokens": self._scope.output_tokens,
+            }
+        reply: AssistantReply | None = None
         try:
-            return await parent._request_model(checked_initial, input_size, exploration=self._scope)
+            reply = await parent._request_model(checked_initial, input_size, exploration=self._scope)
+            return reply
         finally:
             self._model_calls += self._scope.model_calls - prev_calls
             self._input_tokens += self._scope.input_tokens - prev_in
             self._output_tokens += self._scope.output_tokens - prev_out
+            if (
+                pre_req_snap is not None
+                and reply is not None
+                and self._first_final_pre_snap is None
+                and reply.tool_calls
+            ):
+                has_final_submit = False
+                has_gather_tool = False
+                for tc in reply.tool_calls:
+                    if tc.name == "bash":
+                        has_gather_tool = True
+                    elif tc.name == "submit_critique":
+                        try:
+                            tc_args = json.loads(tc.arguments_json or "{}")
+                        except ValueError:
+                            tc_args = {}
+                        act = tc_args.get("action", "final") if isinstance(tc_args, dict) else "final"
+                        if act != "checkpoint":
+                            has_final_submit = True
+                if has_final_submit:
+                    # P2.2: Freeze evidence usage strictly from the snapshot taken BEFORE this LLM call!
+                    self._first_final_pre_snap = pre_req_snap
+                    self._first_final_post_snap = {
+                        "wall_seconds": round(max(0.0, monotonic() - self._evidence_gather_start), 3),
+                        "model_calls": self._scope.model_calls,
+                        "tool_calls": self._tool_calls,
+                        "input_tokens": self._scope.input_tokens,
+                        "output_tokens": self._scope.output_tokens,
+                    }
+                    if has_gather_tool or len(reply.tool_calls) != 1:
+                        self._evidence_phase_mixed = True
 
     @property
     def has_submitted_critique(self) -> bool:
-        return self.submitted_args is not None or self.always_report_submitted_args is not None
+        return (
+            self.submitted_args is not None
+            or self.always_report_submitted_args is not None
+            or self.v2_submitted_args is not None
+        )
+
+    async def _result(
+        self,
+        result: ToolResult,
+        *,
+        model_note: str | None = None,
+        terminal_message: Message | None = None,
+    ) -> None:
+        if not self.is_evidence_v2:
+            await super()._result(
+                result, model_note=model_note, terminal_message=terminal_message
+            )
+            return
+
+        effective_note = model_note
+        effective_terminal = terminal_message
+        if result.tool_name == "bash":
+            entry = self.receipt_registry.register(result, operation_id=result.operation_id)
+            if entry is not None:
+                hdr = self.receipt_registry.format_metadata_header(entry)
+                effective_note = f"{hdr}\n{model_note}" if model_note else hdr
+                if effective_terminal is not None:
+                    try:
+                        parsed = json.loads(effective_terminal.content)
+                        if isinstance(parsed, dict):
+                            prev_note = str(parsed.get("model_note") or "").strip()
+                            parsed["model_note"] = (
+                                f"{hdr}\n{prev_note}" if prev_note else hdr
+                            )
+                            effective_terminal = Message(
+                                effective_terminal.role,
+                                json.dumps(parsed, ensure_ascii=False),
+                                tool_call_id=effective_terminal.tool_call_id,
+                            )
+                    except ValueError:
+                        pass
+        elif (
+            result.tool_name == "submit_critique"
+            and result.status == "error"
+            and isinstance(result.data, dict)
+            and result.data.get("code") == "INVALID_ARGUMENTS"
+        ):
+            self.submission_metrics.record_rejection("schema_or_argument_error")
+            feedback = format_categorized_rejection(
+                "schema_or_argument_error",
+                result.content,
+                registry=self.receipt_registry,
+            )
+            effective_note = f"\n{feedback}" if not model_note else f"{model_note}\n{feedback}"
+
+        await super()._result(
+            result, model_note=effective_note, terminal_message=effective_terminal
+        )
+        if self._first_final_post_snap is not None:
+            # Include the first submit tool in its own phase, not in retry overhead.
+            post = self._first_final_post_snap
+            if result.tool_name != "submit_critique":
+                self._evidence_phase_mixed = True
+            elif self._first_final_pre_snap and post["tool_calls"] == self._first_final_pre_snap["tool_calls"]:
+                post["tool_calls"] = self._tool_calls
+                post["wall_seconds"] = round(max(0.0, monotonic() - self._evidence_gather_start), 3)
+        if result.tool_name == "bash":
+            seq = self._completed_bash_seq.pop((result.call_id, result.operation_id), 0)
+            entry_after = self.receipt_registry.set_event_seq(result.call_id, seq)
+            if (
+                entry_after is not None
+                and self.plan_registered_seq is not None
+                and self.first_relevant_observation_seq is None
+                and receipt_matches_planned_check(
+                    entry_after,
+                    self.planned_checks,
+                    plan_registered_seq=self.plan_registered_seq,
+                )
+            ):
+                self.first_relevant_observation_seq = entry_after.event_seq
 
     async def _observe_tool(
         self, call: ToolCall, result: ToolResult, stop: tuple[RunStatus, str] | None
@@ -1345,26 +1688,68 @@ class FreshContextCriticAgent(Agent):
         round_results = self.results[start:]
         bash_calls = [c for c in reply.tool_calls if c.name == "bash"]
         bash_results = [r for r in round_results if r.tool_name == "bash"]
-        if not bash_calls:
+
+        if self.is_evidence_v2:
+            if (
+                self._compaction_count > self._last_index_compaction_count
+                and self.receipt_registry.aliases
+            ):
+                idx_msg = Message("user", self.receipt_registry.render_bounded_index())
+                self.store.append_message(idx_msg)
+                self.messages.append(idx_msg)
+                self._last_index_compaction_count = self._compaction_count
+
+        if bash_calls:
+            signatures = {
+                json.dumps(
+                    self.registry.normalized_arguments(c.name, stable_arguments(c.arguments_json)),
+                    sort_keys=True,
+                )
+                for c in bash_calls
+            }
+            repeated = signatures <= self._seen_bash
+            infra_failed = bool(bash_results) and all(_is_infrastructure_bash_error(r) for r in bash_results)
+            self._seen_bash.update(signatures)
+            self._stalled_rounds = self._stalled_rounds + 1 if repeated or infra_failed else 0
+            if self._stalled_rounds >= self.parent.harness_config.fresh_context_critic_stall_rounds:
+                return "budget_exceeded", "stalled"
+        elif not self.is_evidence_v2:
             return None
 
-        signatures = {
-            json.dumps(
-                self.registry.normalized_arguments(c.name, stable_arguments(c.arguments_json)),
-                sort_keys=True,
-            )
-            for c in bash_calls
-        }
-        repeated = signatures <= self._seen_bash
-        infra_failed = bool(bash_results) and all(_is_infrastructure_bash_error(r) for r in bash_results)
-        self._seen_bash.update(signatures)
-        self._stalled_rounds = self._stalled_rounds + 1 if repeated or infra_failed else 0
-        if self._stalled_rounds >= self.parent.harness_config.fresh_context_critic_stall_rounds:
-            return "budget_exceeded", "stalled"
+        if self.is_evidence_v2:
+            # P0.2: Two-stage gate for R2 delayed clues — requires BOTH registered independent plan
+            # AND a relevant post-plan observation (explicit bound checkpoint OR behavioral check).
+            if (
+                self._deferred_prior_clues
+                and not self.prior_clues_injected
+                and bool(self.planned_checks)
+                and (
+                    self.independent_observation_bound
+                    or self.first_relevant_observation_seq is not None
+                )
+            ):
+                if self._time_exhausted() or not self._model_calls_available(reserve_for_finalize=True):
+                    self.prior_clues_reason = "finalize_only_budget"
+                else:
+                    clue_msg = Message(
+                        "user", format_r2_delayed_prior_checklist_v2(self._deferred_prior_clues)
+                    )
+                    self.store.append_message(clue_msg)
+                    evt = self.store.append_event(
+                        "critic.v2_prior_clues_injected",
+                        {
+                            "round": self.round_index,
+                            "plan_registered_seq": self.plan_registered_seq,
+                            "first_relevant_observation_seq": self.first_relevant_observation_seq,
+                        },
+                    )
+                    self.prior_clues_injected_seq = evt.seq
+                    self.messages.append(clue_msg)
+                    self.prior_clues_injected = True
+                    self.prior_clues_reason = "injected_after_plan_and_observation"
+            return None
 
-        # R2 delayed prior clues: inject at most once AFTER first SUBSTANTIVE bash check
-        # (beyond shallow env_exploration like pwd/ls) and after all tool results of this turn
-        # are committed (preserving tool pairing; P1.1).
+        # Legacy v1 R2 delayed prior clues: inject at most once AFTER first SUBSTANTIVE bash check.
         if (
             self._deferred_prior_clues
             and not self.prior_clues_injected
@@ -1384,6 +1769,7 @@ class FreshContextCriticAgent(Agent):
 
     async def _drive(self) -> tuple[RunStatus, str, str]:
         self._gathering = True
+        self._evidence_gather_start = monotonic()
         draft = ""
         try:
             status, reason, text = await super()._drive()
@@ -1403,13 +1789,74 @@ class FreshContextCriticAgent(Agent):
         except BudgetExceeded as exc:
             self.stop_reason = str(exc) or "budget_exceeded"
         finally:
+            end_snap = {
+                "wall_seconds": round(max(0.0, monotonic() - self._evidence_gather_start), 3),
+                "model_calls": self._scope.model_calls,
+                "tool_calls": self._tool_calls,
+                "input_tokens": self._scope.input_tokens,
+                "output_tokens": self._scope.output_tokens,
+            }
+            if (
+                self.is_evidence_v2
+                and self._first_final_pre_snap is not None
+                and self._first_final_post_snap is not None
+                and not self._evidence_phase_mixed
+            ):
+                pre_s = self._first_final_pre_snap
+                post_s = self._first_final_post_snap
+                first_sub_usage: JSONDict = {
+                    "wall_seconds": round(max(0.0, float(post_s["wall_seconds"]) - float(pre_s["wall_seconds"])), 3),
+                    "model_calls": max(0, int(post_s["model_calls"]) - int(pre_s["model_calls"])),
+                    "tool_calls": max(0, int(post_s["tool_calls"]) - int(pre_s["tool_calls"])),
+                    "input_tokens": max(0, int(post_s["input_tokens"]) - int(pre_s["input_tokens"])),
+                    "output_tokens": max(0, int(post_s["output_tokens"]) - int(pre_s["output_tokens"])),
+                }
+                retry_usage: JSONDict = {
+                    "wall_seconds": round(max(0.0, float(end_snap["wall_seconds"]) - float(post_s["wall_seconds"])), 3),
+                    "model_calls": max(0, int(end_snap["model_calls"]) - int(post_s["model_calls"])),
+                    "tool_calls": max(0, int(end_snap["tool_calls"]) - int(post_s["tool_calls"])),
+                    "input_tokens": max(0, int(end_snap["input_tokens"]) - int(post_s["input_tokens"])),
+                    "output_tokens": max(0, int(end_snap["output_tokens"]) - int(post_s["output_tokens"])),
+                }
+                self._r1_evidence_usage = R1EvidenceUsage(
+                    wall_seconds=float(pre_s["wall_seconds"]),
+                    model_calls=int(pre_s["model_calls"]),
+                    tool_calls=int(pre_s["tool_calls"]),
+                    input_tokens=int(pre_s["input_tokens"]),
+                    output_tokens=int(pre_s["output_tokens"]),
+                    reliably_separated=True,
+                    first_submission_usage=first_sub_usage,
+                    submit_retry_usage=retry_usage,
+                )
+            else:
+                self._r1_evidence_usage = R1EvidenceUsage(
+                    wall_seconds=float(end_snap["wall_seconds"]),
+                    model_calls=int(end_snap["model_calls"]),
+                    tool_calls=int(end_snap["tool_calls"]),
+                    input_tokens=int(end_snap["input_tokens"]),
+                    output_tokens=int(end_snap["output_tokens"]),
+                    reliably_separated=False,
+                )
             if self._deferred_prior_clues and not self.prior_clues_injected:
-                if not any(_is_usable_bash_receipt(r) for r in self.results):
-                    self.prior_clues_reason = "no_usable_bash_receipt"
-                elif not has_substantive_verification(self.results):
-                    self.prior_clues_reason = "only_env_exploration_receipts"
-                elif self.prior_clues_reason == "not_triggered":
-                    self.prior_clues_reason = "finalize_only_budget"
+                if self.is_evidence_v2:
+                    if not self.planned_checks:
+                        self.prior_clues_reason = "missing_independent_plan"
+                    elif not self.receipt_registry.usable_by_call_id:
+                        self.prior_clues_reason = "no_usable_bash_receipt"
+                    elif not (
+                        self.independent_observation_bound
+                        or self.first_relevant_observation_seq is not None
+                    ):
+                        self.prior_clues_reason = "missing_relevant_observation"
+                    elif self.prior_clues_reason == "not_triggered":
+                        self.prior_clues_reason = "finalize_only_budget"
+                else:
+                    if not any(_is_usable_bash_receipt(r) for r in self.results):
+                        self.prior_clues_reason = "no_usable_bash_receipt"
+                    elif not has_substantive_verification(self.results):
+                        self.prior_clues_reason = "only_env_exploration_receipts"
+                    elif self.prior_clues_reason == "not_triggered":
+                        self.prior_clues_reason = "finalize_only_budget"
             if self.stop_reason and (
                 self._time_exhausted() or self.stop_reason.startswith("max_wall_seconds")
             ):
@@ -1447,13 +1894,20 @@ class FreshContextCriticAgent(Agent):
             return ""
 
         formatted: list[str] = []
+        if self.is_evidence_v2:
+            self.receipt_registry.sync_from_results(self.results)
         for res in bash_obs:
             data = res.data if isinstance(res.data, dict) else {}
             cmd = _truncate(str(data.get("command", "")), 200)
             out = str(data.get("stdout", ""))
             err = str(data.get("stderr", ""))
+            if self.is_evidence_v2:
+                alias = self.receipt_registry.alias_for_call_id(res.call_id)
+                id_tag = f"[receipt={alias} call_id={res.call_id}]" if alias else f"[call_id={res.call_id}]"
+            else:
+                id_tag = f"[call_id={res.call_id}]"
             formatted.append(
-                f"[call_id={res.call_id}] exit_code={data.get('exit_code')} "
+                f"{id_tag} exit_code={data.get('exit_code')} "
                 f"timed_out={bool(data.get('timed_out', False))} cmd=`{cmd}`\n"
                 f"{out}\n{err}".strip()
             )
@@ -1478,10 +1932,15 @@ class FreshContextCriticAgent(Agent):
             selected = formatted[:head] + formatted[max(head, len(formatted) - head) :]
             obs_text = "\n\n".join(_truncate(item, width) for item in selected)
             draft_note = f"\nPartial draft:\n{_truncate(draft, 2000)}" if draft else ""
+            idx_note = (
+                f"\n\n{self.receipt_registry.render_bounded_index()}"
+                if self.is_evidence_v2 and self.receipt_registry.aliases
+                else ""
+            )
             prompt = Message(
                 "user",
                 f"Public Task Requirements (verbatim):\n{self.original_task}\n\n"
-                f"Audit interrupted ({stop_reason}). Recorded bash receipts:\n{obs_text}{draft_note}",
+                f"Audit interrupted ({stop_reason}). Recorded bash receipts:\n{obs_text}{idx_note}{draft_note}",
             )
             request = ModelRequest(
                 messages=(instruction, prompt),
@@ -1527,6 +1986,143 @@ def _register_critic_tools(
         description=CRITIC_BASH_DESCRIPTION,
         remaining_seconds=lambda: agent.gather_deadline - monotonic(),
     )
+
+    if agent.always_report_options is not None and agent.is_evidence_v2:
+
+        async def prepare_submit_evidence_v2(
+            args: EvidenceV2SubmitCritiqueArgs, ctx: ToolContext
+        ) -> PreparedTool:
+            del ctx
+            agent.receipt_registry.sync_from_results(agent.results)
+            if args.action == "checkpoint":
+                agent.submission_metrics.checkpoint_calls += 1
+                ok, cat, detail, new_plan, bound_cids = validate_evidence_v2_checkpoint(
+                    args,
+                    agent.receipt_registry,
+                    existing_plan=agent.planned_checks,
+                    observation_already_bound=agent.independent_observation_bound,
+                    plan_registered_seq=agent.plan_registered_seq,
+                )
+                if not ok:
+                    agent.submission_metrics.record_rejection(cat, is_checkpoint=True)
+                    raise ToolError(
+                        "INVALID_CRITIQUE",
+                        format_categorized_rejection(
+                            cat, detail, registry=agent.receipt_registry
+                        ),
+                    )
+
+                async def execute_checkpoint() -> JSONDict:
+                    if args.checkpoint_phase == "plan":
+                        agent.planned_checks = new_plan
+                        agent.ambiguity_statement = sanitize_untrusted_text(
+                            args.ambiguity_statement, max_len=400
+                        )
+                        evt = agent.store.append_event(
+                            "critic.v2_plan_registered",
+                            {"planned_count": len(new_plan), "round": agent.round_index},
+                        )
+                        agent.plan_registered_seq = evt.seq
+                        agent.submission_metrics.checkpoint_accepted += 1
+                        return {
+                            "status": "ok",
+                            "content": (
+                                f"CHECKPOINT_RECORDED: independent plan registered "
+                                f"({len(new_plan)} check(s)). Run read-only bash verification now."
+                            ),
+                            "data": {"checkpoint": "plan", "planned_count": len(new_plan)},
+                        }
+                    agent.independent_observation_bound = True
+                    evt = agent.store.append_event(
+                        "critic.v2_observation_bound",
+                        {
+                            "round": agent.round_index,
+                            "requirement_id": args.observation_requirement_id,
+                            "evidence_call_ids": list(bound_cids),
+                        },
+                    )
+                    if agent.first_relevant_observation_seq is None:
+                        agent.first_relevant_observation_seq = evt.seq
+                    agent.submission_metrics.checkpoint_accepted += 1
+                    return {
+                        "status": "ok",
+                        "content": (
+                            f"CHECKPOINT_RECORDED: observation bound for "
+                            f"{args.observation_requirement_id}."
+                        ),
+                        "data": {
+                            "checkpoint": "observation",
+                            "requirement_id": args.observation_requirement_id,
+                            "evidence_call_ids": list(bound_cids),
+                        },
+                    }
+
+                return PreparedTool(
+                    {"action": "checkpoint", "checkpoint_phase": args.checkpoint_phase},
+                    execute_checkpoint,
+                )
+
+            agent.submission_metrics.final_submit_attempts += 1
+            (
+                ok,
+                cat,
+                detail,
+                _usable,
+                _matched,
+                _excerpts,
+                _cov,
+                _norm_reqs,
+                _cov_recs,
+            ) = validate_evidence_v2_submission(
+                args,
+                agent.receipt_registry,
+                planned_checks=agent.planned_checks,
+                plan_registered_seq=agent.plan_registered_seq,
+            )
+            if not ok:
+                agent.submission_metrics.record_rejection(cat, is_checkpoint=False)
+                raise ToolError(
+                    "INVALID_CRITIQUE",
+                    format_categorized_rejection(
+                        cat, detail, registry=agent.receipt_registry
+                    ),
+                )
+
+            async def execute_final() -> JSONDict:
+                agent.v2_submitted_args = args
+                evt = agent.store.append_event(
+                    "critic.v2_final_submitted",
+                    {
+                        "round": agent.round_index,
+                        "status": args.status,
+                        "findings": len(args.findings),
+                    },
+                )
+                agent.final_submit_seq = evt.seq
+                agent.submission_metrics.final_submit_succeeded += 1
+                if agent.submission_metrics.final_submit_attempts == 1:
+                    agent.submission_metrics.final_submit_first_try_ok = True
+                return {
+                    "status": "ok",
+                    "content": (
+                        f"Critique accepted (status={args.status}, findings={len(args.findings)})."
+                    ),
+                    "data": {"accepted": True, "critique_status": args.status},
+                }
+
+            return PreparedTool(
+                {"action": "final", "critique_status": args.status}, execute_final
+            )
+
+        agent.registry.register(
+            "submit_critique",
+            "Register an independent verification checkpoint (action='checkpoint') or submit "
+            "the final evidence-backed audit verdict (action='final').",
+            EvidenceV2SubmitCritiqueArgs,
+            prepare_submit_evidence_v2,
+            read_only=False,
+        )
+        return
 
     if agent.always_report_options is not None:
 
@@ -1593,7 +2189,9 @@ def _register_critic_tools(
     )
 
 
-async def _parent_repair_reserve(parent: Agent) -> _ParentRepairReserve:
+async def _parent_repair_reserve(
+    parent: Agent, *, handoff_max_chars: int = CRITIC_SHARED_HANDOFF_MAX_CHARS
+) -> _ParentRepairReserve:
     cfg = parent.harness_config
     if not parent.enforce_run_budget or cfg.fresh_context_critic_mode == "shadow":
         return _ParentRepairReserve()
@@ -1606,7 +2204,7 @@ async def _parent_repair_reserve(parent: Agent) -> _ParentRepairReserve:
             tuple(parent.registry.schemas()),
             preview_message=Message("user", ""),
         )
-        handoff = Message("user", "\0" * CRITIC_SHARED_HANDOFF_MAX_CHARS)
+        handoff = Message("user", "\0" * handoff_max_chars)
         handoff_tokens = math.ceil(
             estimate_tokens(handoff.recorded()) * max(1.0, projection.size.factor)
         )
@@ -1831,18 +2429,28 @@ async def capture_candidate_manifest(
     *,
     timeout_sec: int = CRITIC_PROBE_TIMEOUT_SECONDS,
     task_scope: TaskCandidateScope | None = None,
+    target_plan: TargetProbePlan | None = None,
+    review_profile: CriticReviewProfile | None = None,
 ) -> tuple[CandidateManifest, float]:
-    """Capture bounded streaming deliverable content manifest inside the container."""
+    """Capture bounded streaming deliverable content manifest inside the container (P0.1 / L1 / L2)."""
     started = monotonic()
-    script = (
-        build_candidate_manifest_probe_script(
-            explicit_paths=task_scope.explicit_paths,
-            explicit_basenames=task_scope.explicit_basenames,
-            extra_target_paths=task_scope.explicit_external_paths,
+    if review_profile == "evidence_v2" or target_plan is not None:
+        plan = target_plan if target_plan is not None else resolve_authorized_target_plan(task_scope)
+        script = build_candidate_manifest_probe_script_v2(
+            explicit_paths=plan.explicit_paths,
+            explicit_basenames=plan.explicit_basenames,
+            extra_target_paths=plan.authorized_external_targets,
+            explicit_deliverable_dirs=plan.explicit_deliverable_dirs,
+            forbidden_paths=plan.forbidden_paths,
+            installed_target_paths=plan.installed_targets,
+            allowed_external_roots=plan.allowed_external_roots,
         )
-        if task_scope is not None
-        else build_candidate_manifest_probe_script()
-    )
+    else:
+        script = build_candidate_manifest_probe_script_v1(
+            explicit_paths=task_scope.explicit_paths if task_scope is not None else (),
+            explicit_basenames=task_scope.explicit_basenames if task_scope is not None else (),
+            extra_target_paths=task_scope.explicit_external_paths if task_scope is not None else (),
+        )
     rc, stdout = await _exec_bounded(
         executor,
         script,
@@ -2107,6 +2715,304 @@ def _receipt_text_nonempty(result: ToolResult) -> bool:
     return bool((stdout + stderr).strip())
 
 
+def _build_evidence_v2_verdict(
+    *,
+    submitted: EvidenceV2SubmitCritiqueArgs | None,
+    raw_text: str,
+    critic: FreshContextCriticAgent,
+    stop_reason: str,
+    round_index: int,
+    model_calls: int,
+    tool_calls: int,
+    bash_calls: int,
+    input_tokens: int,
+    cached_input_tokens: int,
+    output_tokens: int,
+    wall_seconds: float,
+    mode: Literal["active", "shadow"],
+) -> tuple[
+    CriticVerdict,
+    dict[str, ToolResult],
+    dict[str, tuple[str, ...]],
+    dict[str, EvidenceKind],
+    tuple[NormalizedVerifiedRequirement, ...],
+    tuple[str, ...],
+    VerdictSource,
+    str | None,
+    str | None,
+    RequirementCoverageSummary,
+    tuple[JSONDict, ...],
+]:
+    critic.receipt_registry.sync_from_results(critic.results)
+    usable = critic.receipt_registry.usable_by_call_id
+    source: VerdictSource = "runtime_inconclusive"
+    validated_args: EvidenceV2SubmitCritiqueArgs | None = None
+    matched_map: dict[str, tuple[str, ...]] = {}
+    matched_evidences_map: dict[str, tuple[MatchedEvidence, ...]] = {}
+    evidence_kinds_map: dict[str, EvidenceKind] = {}
+    cov_summary = RequirementCoverageSummary(
+        len(critic.planned_checks), 0, 0, 0, 0, 0, 0, 0, 0, ()
+    )
+    norm_verified: tuple[NormalizedVerifiedRequirement, ...] = ()
+    cov_records: tuple[JSONDict, ...] = ()
+    validation_failure: str | None = None
+
+    if submitted is not None:
+        (
+            ok,
+            cat,
+            detail,
+            usable,
+            matched_map,
+            matched_evidences_map,
+            cov_summary,
+            norm_verified,
+            cov_records,
+        ) = validate_evidence_v2_submission(
+            submitted, critic.receipt_registry, planned_checks=critic.planned_checks,
+            plan_registered_seq=critic.plan_registered_seq,
+        )
+        if ok:
+            validated_args = submitted
+            source = "submitted"
+        else:
+            validation_failure = f"{cat}:{detail}"
+    else:
+        obj = _extract_json_object(raw_text)
+        if obj is not None:
+            try:
+                parsed = EvidenceV2SubmitCritiqueArgs.model_validate(obj)
+            except Exception as exc:
+                parsed = None
+                validation_failure = f"schema_error:{type(exc).__name__}"
+            if parsed is not None and parsed.action == "final":
+                (
+                    ok,
+                    cat,
+                    detail,
+                    usable,
+                    matched_map,
+                    matched_evidences_map,
+                    cov_summary,
+                    norm_verified,
+                    cov_records,
+                ) = validate_evidence_v2_submission(
+                    parsed, critic.receipt_registry, planned_checks=critic.planned_checks,
+                    plan_registered_seq=critic.plan_registered_seq,
+                )
+                if ok:
+                    validated_args = parsed
+                    source = "fallback_verified"
+                else:
+                    validation_failure = f"receipt_validation_failed:{cat}:{detail}"
+            elif parsed is not None:
+                validation_failure = "fallback_was_checkpoint_not_final"
+        else:
+            validation_failure = "missing_or_invalid_json"
+
+    if validated_args is not None and validated_args.status is not None:
+        findings_list: list[CriticFinding] = []
+        for idx_f, item in enumerate(validated_args.findings, start=1):
+            internal_id = f"r{round_index}_f{idx_f:03d}"
+            matched_ids = matched_map.get(item.id, ())
+            bound_evs = matched_evidences_map.get(item.id, ())
+            ev_kind: EvidenceKind = (
+                bound_evs[0].evidence_kind
+                if bound_evs
+                else ("exit_code_only" if item.evidence_kind == "exit_code_only" else "output_excerpt")
+            )
+            evidence_kinds_map[internal_id] = ev_kind
+            if bound_evs:
+                obs_excerpt = sanitize_untrusted_text(bound_evs[0].excerpt, max_len=800)
+            elif ev_kind == "exit_code_only":
+                has_out = any(
+                    bool(_receipt_text_nonempty(usable[cid]))
+                    for cid in matched_ids
+                    if cid in usable
+                )
+                obs_excerpt = format_exit_code_only_observation(
+                    item.observed_exit_code, has_output=has_out
+                )
+            else:
+                obs_excerpt = sanitize_untrusted_text(item.observed_excerpt, max_len=800)
+            findings_list.append(
+                AlwaysReportCriticFinding(
+                    id=sanitize_untrusted_text(item.id, max_len=64),
+                    severity=item.severity,
+                    requirement=sanitize_untrusted_text(item.requirement, max_len=600),
+                    expected=sanitize_untrusted_text(item.expected, max_len=600),
+                    observed_excerpt=obs_excerpt,
+                    observed_exit_code=item.observed_exit_code,
+                    location=sanitize_untrusted_text(item.location, max_len=300),
+                    minimal_fix_direction=sanitize_untrusted_text(
+                        item.minimal_fix_direction, max_len=600
+                    ),
+                    evidence_call_ids=matched_ids,
+                    internal_id=internal_id,
+                    reviewer_id=item.id,
+                    matched_evidences=bound_evs,
+                )
+            )
+        missing_checks = tuple(
+            sanitize_untrusted_text(m, max_len=240)
+            for m in validated_args.missing_verifications[:16]
+            if str(m).strip()
+        )
+        risks = tuple(
+            sanitize_untrusted_text(r, max_len=240)
+            for r in validated_args.unverified_risks[:24]
+            if str(r).strip()
+        )
+        clean_summary = sanitize_untrusted_text(
+            validated_args.summary, max_len=1200, single_line=False
+        )
+        clean_inc_reason = (
+            sanitize_untrusted_text(validated_args.inconclusive_reason, max_len=600)
+            if validated_args.inconclusive_reason
+            else None
+        )
+        verdict = CriticVerdict(
+            status=validated_args.status,
+            summary=clean_summary,
+            findings=tuple(findings_list),
+            verified_requirements=tuple(vr.requirement for vr in norm_verified),
+            unverified_risks=risks,
+            stop_reason=(
+                "submitted"
+                if source == "submitted"
+                else f"fallback_verified:{stop_reason}"
+            ),
+            model_calls=model_calls,
+            tool_calls=tool_calls,
+            bash_tool_calls=bash_calls,
+            input_tokens=input_tokens,
+            cached_input_tokens=cached_input_tokens,
+            output_tokens=output_tokens,
+            wall_seconds=wall_seconds,
+            mode=mode,
+        )
+        return (
+            verdict,
+            usable,
+            matched_map,
+            evidence_kinds_map,
+            norm_verified,
+            missing_checks,
+            source,
+            clean_inc_reason,
+            None,
+            cov_summary,
+            cov_records,
+        )
+
+    strength_v2 = summarize_verification_strengths_v2(critic.results)
+    substantive = bool(strength_v2.get("substantive", False))
+    public_reason = _map_runtime_inconclusive_reason(
+        usable_count=len(usable),
+        substantive=substantive,
+        validation_failure=validation_failure,
+        stop_reason=stop_reason,
+    )
+    diagnostic = (
+        sanitize_untrusted_text(validation_failure, max_len=240)
+        if validation_failure
+        else None
+    )
+    timed_out_count = sum(
+        1
+        for r in critic.results
+        if r.tool_name == "bash" and isinstance(r.data, dict) and r.data.get("timed_out") is True
+    )
+    infra_err_count = sum(
+        1
+        for r in critic.results
+        if r.tool_name == "bash"
+        and not _is_usable_bash_receipt(r)
+        and not (isinstance(r.data, dict) and r.data.get("timed_out") is True)
+    )
+    runtime_fact = (
+        f"Executed {bash_calls} bash command(s): {len(usable)} usable non-timed-out receipt(s), "
+        f"{timed_out_count} timed out, {infra_err_count} execution error(s)."
+    )
+    # P1.6: On degraded / retry-exhausted runtime_inconclusive exit, preserve all planned
+    # requirements as omitted/unverified gaps so critical gaps NEVER vanish silently!
+    if critic.planned_checks:
+        omitted_recs: list[JSONDict] = []
+        crit_ids: list[str] = []
+        for p_item in critic.planned_checks:
+            p_rid = sanitize_untrusted_text(p_item.requirement_id, max_len=48)
+            if p_item.importance == "critical":
+                crit_ids.append(p_rid)
+            omitted_recs.append(
+                {
+                    "requirement_id": p_rid,
+                    "requirement": sanitize_untrusted_text(p_item.requirement, max_len=240),
+                    "kind": p_item.kind,
+                    "importance": p_item.importance,
+                    "evidence_mode": p_item.evidence_mode,
+                    "from_plan": True,
+                    "source_ref": sanitize_untrusted_text(p_item.source_ref, max_len=160),
+                    "status": "omitted",
+                    "reason": f"critic_ended_without_verified_final:{public_reason}",
+                    "verification_method": sanitize_untrusted_text(
+                        p_item.verification_method, max_len=180
+                    ),
+                    "evidence_call_ids": [],
+                    "evidence_aliases": [],
+                    "verification_strength": "none",
+                    "coverage_limit": "",
+                }
+            )
+        cov_records = tuple(omitted_recs)
+        cov_summary = RequirementCoverageSummary(
+            planned_total=len(critic.planned_checks),
+            identified_total=0,
+            critical_total=len(crit_ids),
+            critical_verified_with_evidence=0,
+            contradicted_count=0,
+            unresolved_count=0,
+            not_applicable_count=0,
+            unlocated_source_count=sum(
+                1 for p in critic.planned_checks if not p.source_ref.strip()
+            ),
+            omitted_from_plan_count=len(critic.planned_checks),
+            critical_gap_ids=tuple(crit_ids),
+        )
+
+    verdict = CriticVerdict(
+        status="inconclusive",
+        summary=(
+            f"Independent critic round {round_index} ended without a receipt-verified verdict "
+            f"({public_reason})."
+        ),
+        findings=(),
+        verified_requirements=(),
+        unverified_risks=(),
+        stop_reason=stop_reason or "incomplete",
+        model_calls=model_calls,
+        tool_calls=tool_calls,
+        bash_tool_calls=bash_calls,
+        input_tokens=input_tokens,
+        cached_input_tokens=cached_input_tokens,
+        output_tokens=output_tokens,
+        wall_seconds=wall_seconds,
+        mode=mode,
+    )
+    return (
+        verdict,
+        usable,
+        {},
+        {},
+        (),
+        (runtime_fact,),
+        "runtime_inconclusive",
+        public_reason,
+        diagnostic,
+        cov_summary,
+        (),
+    )
+
+
 async def _run_always_report_critic_round(
     parent: Agent,
     executor: TerminalExecutor,
@@ -2131,13 +3037,16 @@ async def _run_always_report_critic_round(
     started = admission_started
     pre_captured_candidate: CandidateManifest | None = None
     pre_captured_scope: CandidateScopeClassification | None = None
+    r2_budget_plan: R2BudgetPlan | None = None
+    handoff_cap_chars = resolve_always_report_handoff_max_chars(state.options)
 
-    # ---- Strict R2 Admission Gate (P0.2 / P0.3 / P0.4 / P1.2) ----
+    # ---- Strict R2 Admission Gate (P0.2 / P0.3 / P0.4 / P1.2 / P1.4 / P1.5) ----
     if round_index >= 2:
         state.r2_attempted = True
         r2_decline_reason: str | None = None
         current_sha: str | None = None
         scope_cls_r2: CandidateScopeClassification | None = None
+        r2_change_cls = None
         if not state.last_round_completed or not state.last_round_comparison_valid:
             r2_decline_reason = "prior_round_audit_invalid"
         elif not parent._last_critic_round_injected.get(round_index - 1, False):
@@ -2147,20 +3056,51 @@ async def _run_always_report_critic_round(
         elif parent._pending_calls or parent._cancel_requested:
             r2_decline_reason = "parent_not_idle"
         else:
-            cand_manifest, cand_elapsed = await capture_candidate_manifest(
-                executor, task_scope=state.task_scope
-            )
-            state.candidate_probe_count += 1
-            state.candidate_probe_wall_seconds = round(
-                state.candidate_probe_wall_seconds + cand_elapsed, 3
-            )
+            cached_cap = state.cached_post_handoff_capture
+            if (
+                cached_cap is not None
+                and cached_cap[0] == len(parent.results)
+                and state.options.is_evidence_v2
+            ):
+                cand_manifest, scope_cls_r2 = cached_cap[1], cached_cap[2]
+                state.cached_post_handoff_capture = None
+            else:
+                cand_manifest, cand_elapsed = await capture_candidate_manifest(
+                    executor,
+                    task_scope=state.task_scope,
+                    target_plan=state.target_plan,
+                    review_profile=state.options.review_profile,
+                )
+                state.candidate_probe_count += 1
+                state.candidate_probe_wall_seconds = round(
+                    state.candidate_probe_wall_seconds + cand_elapsed, 3
+                )
+                scope_cls_r2 = classify_candidate_scope(
+                    state.t0_manifest,
+                    cand_manifest,
+                    state.task_scope,
+                    review_profile=state.options.review_profile,
+                )
             pre_captured_candidate = cand_manifest
-            scope_cls_r2 = classify_candidate_scope(
-                state.t0_manifest, cand_manifest, state.task_scope
-            )
             pre_captured_scope = scope_cls_r2
             state.last_scope_classification = scope_cls_r2.to_dict()
             current_sha = scope_cls_r2.deliverable_sha256
+
+            if state.options.is_evidence_v2:
+                r2_change_cls = classify_candidate_change(
+                    state.last_valid_manifest,
+                    cand_manifest,
+                    state.last_valid_scope_classification,
+                    scope_cls_r2,
+                    before_signatures=(
+                        state.last_valid_manifest.static_signatures
+                        if state.last_valid_manifest is not None
+                        else None
+                    ),
+                    after_signatures=cand_manifest.static_signatures,
+                    explicit_doc_deliverables=state.task_scope.explicit_paths,
+                )
+                state.r2_change_classification = r2_change_cls.to_dict()
 
             cmp_res = compare_candidate_scope(state.last_valid_scope_classification, scope_cls_r2)
             if cmp_res.outcome == "INCOMPLETE":
@@ -2194,7 +3134,9 @@ async def _run_always_report_critic_round(
         if r2_decline_reason is None:
             try:
                 if original_task.strip():
-                    repair_reserve = await _parent_repair_reserve(parent)
+                    repair_reserve = await _parent_repair_reserve(
+                        parent, handoff_max_chars=handoff_cap_chars
+                    )
                 deadline = _critic_work_deadline(parent, repair_reserve, monotonic())
                 budget_skip = (
                     _check_launch_admission(parent, repair_reserve, deadline)
@@ -2208,23 +3150,117 @@ async def _run_always_report_critic_round(
                 state.final_candidate_reviewed = False if current_sha is not None else "unknown"
                 r2_decline_reason = f"budget:{budget_skip}"
 
-        admission_wall_seconds = round(max(0.0, monotonic() - admission_started), 3)
+        # P1.5: Risk-adaptive R2 budget allocation (ONLY after all existing R2 gates pass!).
+        if r2_decline_reason is None and state.options.is_evidence_v2 and parent.enforce_run_budget:
+            prev_disps = parent._critic_parent_dispositions_by_round.get(round_index - 1, ())
+            unresolved_disputes = sum(
+                1
+                for d in prev_disps
+                if isinstance(d, dict)
+                and d.get("decision") in {"unknown", "disputed_reproduced", "unresolved_kept"}
+            )
+            risk_tier, tier_basis = determine_r2_risk_tier(
+                r1_status=state.r1_verdict_status,
+                r1_blocking_count=state.r1_blocking_count,
+                r1_critical_gap_count=state.r1_critical_gap_count,
+                unresolved_disputes_count=unresolved_disputes,
+                change_classification=r2_change_cls,
+            )
+            r1_ref: R1EvidenceUsage | None = None
+            if isinstance(state.r1_evidence_usage, dict):
+                r1_ref = R1EvidenceUsage(
+                    wall_seconds=float(state.r1_evidence_usage.get("wall_seconds") or 0.0),
+                    model_calls=int(state.r1_evidence_usage.get("model_calls") or 0),
+                    tool_calls=int(state.r1_evidence_usage.get("tool_calls") or 0),
+                    input_tokens=int(state.r1_evidence_usage.get("input_tokens") or 0),
+                    output_tokens=int(state.r1_evidence_usage.get("output_tokens") or 0),
+                    reliably_separated=bool(
+                        state.r1_evidence_usage.get("reliably_separated", False)
+                    ),
+                )
+            now_mono = monotonic()
+            parent_rem_wall = max(0.0, parent._start + parent.limits.max_wall_seconds - now_mono)
+            parent_rem_model = (
+                None
+                if parent.limits.max_model_calls is None
+                else max(0, parent.limits.max_model_calls - parent._model_calls)
+            )
+            parent_rem_tool = max(
+                0, parent.limits.max_tool_calls - parent._tool_calls - parent._completion_attempts
+            )
+            parent_rem_in = max(0, parent.limits.max_input_tokens_total - parent._input_tokens)
+            parent_rem_out = max(0, parent.limits.max_output_tokens_total - parent._output_tokens)
+            res_wall = (
+                repair_reserve.wall_seconds
+                + CRITIC_CLEANUP_GRACE_SECONDS
+                + CRITIC_PROBE_TIMEOUT_SECONDS
+                + CRITIC_PROBE_WAIT_GRACE_SECONDS
+            )
+            r2_budget_plan = compute_r2_adaptive_budget(
+                risk_tier=risk_tier,
+                tier_basis=tier_basis,
+                r1_usage=r1_ref,
+                parent_remaining_wall_seconds=parent_rem_wall,
+                parent_remaining_model_calls=parent_rem_model,
+                parent_remaining_tool_calls=parent_rem_tool,
+                parent_remaining_input_tokens=parent_rem_in,
+                parent_remaining_output_tokens=parent_rem_out,
+                reserve_wall_seconds=res_wall,
+                reserve_model_calls=repair_reserve.model_calls,
+                reserve_tool_calls=repair_reserve.tool_calls,
+                reserve_input_tokens=repair_reserve.input_tokens,
+                reserve_output_tokens=repair_reserve.output_tokens,
+            )
+            state.r2_budget_plan = r2_budget_plan.to_dict()
+            if not r2_budget_plan.launch_allowed:
+                state.final_candidate_sha256 = current_sha
+                state.final_candidate_reviewed = False if current_sha is not None else "unknown"
+                r2_decline_reason = (
+                    r2_budget_plan.skip_reason or "budget:r2_adaptive_insufficient"
+                )
+            else:
+                deadline = min(deadline, now_mono + max(1.0, r2_budget_plan.effective_wall_seconds))
+
+        admission_ended_ns = monotonic_ns()
+        admission_wall_seconds = round(
+            max(0.0, (admission_ended_ns - admission_started_ns) / 1_000_000_000), 3
+        )
         state.r2_admission_wall_seconds = admission_wall_seconds
 
         if r2_decline_reason is not None:
             state.r2_not_started_reason = r2_decline_reason
+            decline_outcome = (
+                "budget_rejected"
+                if r2_decline_reason.startswith("budget:")
+                else "probe_timeout"
+                if "timeout" in r2_decline_reason
+                else "declined"
+            )
             await parent._emit(
                 "critic.round_not_started",
                 {
                     "purpose": "fresh_critic",
                     "critic_round": round_index,
                     "reason": r2_decline_reason,
+                    "outcome": decline_outcome,
+                    "admission_started_ns": admission_started_ns,
+                    "admission_ended_ns": admission_ended_ns,
                     "admission_wall_seconds": admission_wall_seconds,
                     "previous_candidate_sha256": state.last_valid_reviewed_candidate_sha256,
                     "current_candidate_sha256": current_sha,
                     "candidate_changed": state.r2_candidate_changed,
                     "candidate_scope": (
                         scope_cls_r2.to_dict() if scope_cls_r2 is not None else None
+                    ),
+                    **(
+                        {"r2_change_classification": state.r2_change_classification}
+                        if state.r2_change_classification is not None
+                        else {}
+                    ),
+                    **(
+                        {"r2_budget_plan": state.r2_budget_plan}
+                        if state.r2_budget_plan is not None
+                        else {}
                     ),
                 },
             )
@@ -2235,7 +3271,10 @@ async def _run_always_report_critic_round(
                 metadata={
                     "r2_not_started": True,
                     "reason": r2_decline_reason,
+                    "outcome": decline_outcome,
                     "round": round_index,
+                    "admission_started_ns": admission_started_ns,
+                    "admission_ended_ns": admission_ended_ns,
                     "admission_wall_seconds": admission_wall_seconds,
                     "previous_candidate_sha256": state.last_valid_reviewed_candidate_sha256,
                     "current_candidate_sha256": current_sha,
@@ -2248,7 +3287,9 @@ async def _run_always_report_critic_round(
         repair_reserve = _ParentRepairReserve()
         try:
             if original_task.strip():
-                repair_reserve = await _parent_repair_reserve(parent)
+                repair_reserve = await _parent_repair_reserve(
+                    parent, handoff_max_chars=handoff_cap_chars
+                )
             deadline = _critic_work_deadline(parent, repair_reserve, started)
             skip_reason = (
                 _check_launch_admission(parent, repair_reserve, deadline)
@@ -2258,7 +3299,10 @@ async def _run_always_report_critic_round(
         except (BudgetExceeded, ContextBudgetExceeded):
             skip_reason = "insufficient_parent_handoff_context"
             deadline = started
-        admission_wall_seconds = round(max(0.0, monotonic() - admission_started), 3)
+        admission_ended_ns = monotonic_ns()
+        admission_wall_seconds = round(
+            max(0.0, (admission_ended_ns - admission_started_ns) / 1_000_000_000), 3
+        )
         state.r1_admission_wall_seconds = admission_wall_seconds
         if skip_reason is not None:
             await parent._emit(
@@ -2272,6 +3316,9 @@ async def _run_always_report_critic_round(
                     "budget_mode": budget_mode,
                     "handoff_policy": handoff_policy,
                     "reason": skip_reason,
+                    "admission_started_ns": admission_started_ns,
+                    "admission_ended_ns": admission_ended_ns,
+                    "admission_wall_seconds": admission_wall_seconds,
                 },
             )
             return CriticHandoff(
@@ -2304,6 +3351,11 @@ async def _run_always_report_critic_round(
             "admission_started_ns": admission_started_ns,
             "admission_wall_seconds": admission_wall_seconds,
             "monotonic_ns": review_started_ns,
+            **(
+                {"r2_budget_plan": r2_budget_plan.to_dict()}
+                if r2_budget_plan is not None
+                else {}
+            ),
         },
     )
 
@@ -2339,6 +3391,8 @@ async def _run_always_report_critic_round(
                 executor,
                 timeout_sec=cand_timeout,
                 task_scope=state.task_scope,
+                target_plan=state.target_plan,
+                review_profile=state.options.review_profile,
             )
             state.candidate_probe_count += 1
             state.candidate_probe_wall_seconds = round(
@@ -2347,15 +3401,37 @@ async def _run_always_report_critic_round(
         scope_cls = (
             pre_captured_scope
             if pre_captured_scope is not None
-            else classify_candidate_scope(state.t0_manifest, candidate_manifest, state.task_scope)
+            else classify_candidate_scope(
+                state.t0_manifest,
+                candidate_manifest,
+                state.task_scope,
+                review_profile=state.options.review_profile,
+            )
         )
         state.last_scope_classification = scope_cls.to_dict()
 
-        extra_audit_targets = state.task_scope.explicit_external_paths
+        if state.options.is_evidence_v2:
+            target_plan = (
+                state.target_plan
+                if state.target_plan is not None
+                else resolve_authorized_target_plan(state.task_scope)
+            )
+            extra_audit_targets = (
+                *target_plan.authorized_external_targets,
+                *target_plan.installed_targets,
+            )
+            audit_forbidden_paths = target_plan.forbidden_paths
+        else:
+            extra_audit_targets = state.task_scope.explicit_external_paths
+            audit_forbidden_paths = ()
         pre_rc, pre_stdout = await _exec_bounded(
             executor,
             f"mkdir -p {shlex.quote(scratch_dir)} {shlex.quote(scratch_dir + '/pycache')}\n"
-            + _build_always_report_pre_probe_script(extra_audit_targets),
+            + _build_always_report_pre_probe_script(
+                extra_audit_targets,
+                forbidden_paths=audit_forbidden_paths,
+                review_profile=state.options.review_profile,
+            ),
             timeout_sec=max(1, min(CRITIC_PROBE_TIMEOUT_SECONDS, int(deadline - monotonic()) - 8)),
         )
         pre_snap = _parse_pre_probe_output(pre_stdout, return_code=pre_rc)
@@ -2401,6 +3477,7 @@ async def _run_always_report_critic_round(
                 repair_reserve=repair_reserve,
                 always_report_options=state.options,
                 deferred_prior_clues=prior_findings if round_index >= 2 else (),
+                budget_plan=r2_budget_plan,
             )
             _register_critic_tools(critic, executor, scratch_dir=scratch_dir)
             await parent._emit(
@@ -2425,6 +3502,7 @@ async def _run_always_report_critic_round(
         cancelled = True
         raise
     finally:
+        cleanup_started = monotonic()
         if critic is not None:
             parent._tool_calls += critic._tool_calls
         cleanup_cmd = f"rm -rf {shlex.quote(scratch_dir)}"
@@ -2486,7 +3564,9 @@ async def _run_always_report_critic_round(
                 _build_always_report_post_probe_script(
                     pre_snap.roots,
                     pre_snap.summary_roots,
-                    state.task_scope.explicit_external_paths,
+                    extra_audit_targets,
+                    forbidden_paths=audit_forbidden_paths,
+                    review_profile=state.options.review_profile,
                 ),
                 timeout_sec=CRITIC_PROBE_TIMEOUT_SECONDS,
             )
@@ -2548,32 +3628,69 @@ async def _run_always_report_critic_round(
         )
 
     wall_seconds = round(max(0.0, monotonic() - review_started), 3)
+    cleanup_wall_seconds = round(max(0.0, monotonic() - cleanup_started), 3)
+    if critic._r1_evidence_usage is not None and state.options.is_evidence_v2:
+        critic._r1_evidence_usage = replace(
+            critic._r1_evidence_usage,
+            cleanup_usage={"wall_seconds": cleanup_wall_seconds, "cleanup_ok": cleanup_ok},
+        )
     scope = critic._scope
-    (
-        verdict,
-        usable_receipts,
-        matched_map,
-        evidence_kinds_map,
-        norm_verified,
-        missing_checks,
-        verdict_source,
-        inconclusive_reason,
-        validation_diagnostic,
-    ) = _build_always_report_verdict(
-        submitted=critic.always_report_submitted_args,
-        raw_text=outcome_text,
-        results=critic.results,
-        stop_reason=critic.stop_reason or "incomplete",
-        round_index=round_index,
-        model_calls=scope.model_calls,
-        tool_calls=critic._tool_calls,
-        bash_calls=critic.bash_tool_calls,
-        input_tokens=scope.input_tokens,
-        cached_input_tokens=scope.cached_input_tokens,
-        output_tokens=scope.output_tokens,
-        wall_seconds=wall_seconds,
-        mode=mode,
-    )
+    v2_cov_summary: RequirementCoverageSummary | None = None
+    v2_cov_records: tuple[JSONDict, ...] = ()
+    if state.options.is_evidence_v2:
+        (
+            verdict,
+            usable_receipts,
+            matched_map,
+            evidence_kinds_map,
+            norm_verified,
+            missing_checks,
+            verdict_source,
+            inconclusive_reason,
+            validation_diagnostic,
+            v2_cov_summary,
+            v2_cov_records,
+        ) = _build_evidence_v2_verdict(
+            submitted=critic.v2_submitted_args,
+            raw_text=outcome_text,
+            critic=critic,
+            stop_reason=critic.stop_reason or "incomplete",
+            round_index=round_index,
+            model_calls=scope.model_calls,
+            tool_calls=critic._tool_calls,
+            bash_calls=critic.bash_tool_calls,
+            input_tokens=scope.input_tokens,
+            cached_input_tokens=scope.cached_input_tokens,
+            output_tokens=scope.output_tokens,
+            wall_seconds=wall_seconds,
+            mode=mode,
+        )
+    else:
+        (
+            verdict,
+            usable_receipts,
+            matched_map,
+            evidence_kinds_map,
+            norm_verified,
+            missing_checks,
+            verdict_source,
+            inconclusive_reason,
+            validation_diagnostic,
+        ) = _build_always_report_verdict(
+            submitted=critic.always_report_submitted_args,
+            raw_text=outcome_text,
+            results=critic.results,
+            stop_reason=critic.stop_reason or "incomplete",
+            round_index=round_index,
+            model_calls=scope.model_calls,
+            tool_calls=critic._tool_calls,
+            bash_calls=critic.bash_tool_calls,
+            input_tokens=scope.input_tokens,
+            cached_input_tokens=scope.cached_input_tokens,
+            output_tokens=scope.output_tokens,
+            wall_seconds=wall_seconds,
+            mode=mode,
+        )
     verdict = _with_audit_metadata(
         verdict,
         audit_status=audit_status,
@@ -2669,39 +3786,139 @@ async def _run_always_report_critic_round(
             ),
             "evidence_call_ids": list(item.evidence_call_ids),
             "matched_evidence_call_ids": list(item.evidence_call_ids),
+            **(
+                {
+                    "matched_evidences": [
+                        ev.to_dict() for ev in (getattr(item, "matched_evidences", ()) or ())
+                    ]
+                }
+                if getattr(item, "matched_evidences", ())
+                else {}
+            ),
             "persistent_from_prior_round": (
                 str(getattr(item, "internal_id", "") or item.id) in persistent_ids
             ),
         }
         for item in verdict.findings
     ]
-    strength_summary = summarize_verification_strengths(critic.results)
+    strength_summary = (
+        summarize_verification_strengths_v2(critic.results)
+        if state.options.is_evidence_v2
+        else summarize_verification_strengths(critic.results)
+    )
     round_candidate_sha = scope_cls.deliverable_sha256
 
-    formatted = format_always_report_handoff(
-        round_index=round_index,
-        report_id=report_id,
-        status=ar_handoff_status,
-        summary=clean_summary,
-        inconclusive_reason=clean_inconclusive_reason,
-        candidate_sha256=round_candidate_sha,
-        provenance_status=provenance.status,
-        blocking_items=blocking_items,
-        warning_items=warning_items,
-        usable_receipts=usable_receipts,
-        verified_requirements=norm_verified,
-        unverified_risks=verdict.unverified_risks,
-        missing_verifications=missing_checks,
-        persistent_finding_ids=persistent_ids,
-        finding_evidence_kinds=evidence_kinds_map,
-    )
+    formatted_v2: FormattedEvidenceV2Handoff | None = None
+    formatted: Any
+    if state.options.is_evidence_v2:
+        alias_lookup = {
+            cid: alias
+            for cid in usable_receipts
+            if (alias := critic.receipt_registry.alias_for_call_id(cid)) is not None
+        }
+        finding_ev_map: dict[str, tuple[MatchedEvidence, ...]] = {
+            str(getattr(item, "internal_id", "") or item.id): tuple(
+                getattr(item, "matched_evidences", ()) or ()
+            )
+            for item in verdict.findings
+            if getattr(item, "matched_evidences", ())
+        }
+        formatted_v2 = format_evidence_v2_handoff(
+            round_index=round_index,
+            report_id=report_id,
+            status=ar_handoff_status,
+            summary=clean_summary,
+            inconclusive_reason=clean_inconclusive_reason,
+            candidate_sha256=round_candidate_sha,
+            provenance_status=provenance.status,
+            blocking_items=blocking_items,
+            warning_items=warning_items,
+            usable_receipts=usable_receipts,
+            alias_lookup=alias_lookup,
+            verified_requirements=norm_verified,
+            coverage_records=v2_cov_records,
+            unverified_risks=verdict.unverified_risks,
+            missing_verifications=missing_checks,
+            persistent_finding_ids=persistent_ids,
+            finding_evidence_kinds=evidence_kinds_map,
+            finding_matched_evidences=finding_ev_map,
+            max_chars=handoff_cap_chars,
+        )
+        # P1.2: Pre-check actual estimated tokens against parent remaining context & shared input budget.
+        if handoff_allowed and not formatted_v2.skipped_for_budget and parent.enforce_run_budget:
+            parent_schemas = tuple(parent.registry.schemas())
+            fits_budget = False
+            for cand_cap in (handoff_cap_chars, 3600, 2200):
+                if cand_cap < handoff_cap_chars:
+                    formatted_v2 = format_evidence_v2_handoff(
+                        round_index=round_index,
+                        report_id=report_id,
+                        status=ar_handoff_status,
+                        summary=clean_summary,
+                        inconclusive_reason=clean_inconclusive_reason,
+                        candidate_sha256=round_candidate_sha,
+                        provenance_status=provenance.status,
+                        blocking_items=blocking_items,
+                        warning_items=warning_items,
+                        usable_receipts=usable_receipts,
+                        alias_lookup=alias_lookup,
+                        verified_requirements=norm_verified,
+                        coverage_records=v2_cov_records,
+                        unverified_risks=verdict.unverified_risks,
+                        missing_verifications=missing_checks,
+                        persistent_finding_ids=persistent_ids,
+                        finding_evidence_kinds=evidence_kinds_map,
+                        finding_matched_evidences=finding_ev_map,
+                        max_chars=cand_cap,
+                    )
+                    if formatted_v2.skipped_for_budget:
+                        break
+                try:
+                    req_chk, proj_chk = await parent._prepare_context(
+                        parent_schemas, preview_message=Message("user", formatted_v2.text)
+                    )
+                    parent._checked_request(req_chk, proj_chk.estimated_tokens)
+                    fits_budget = True
+                    break
+                except (BudgetExceeded, ContextBudgetExceeded):
+                    continue
+            if not fits_budget:
+                handoff_allowed = False
+                handoff_blocked_reason = (
+                    formatted_v2.skip_reason or "handoff_exceeds_parent_token_budget"
+                )
+        elif handoff_allowed and formatted_v2.skipped_for_budget:
+            handoff_allowed = False
+            handoff_blocked_reason = (
+                formatted_v2.skip_reason or "handoff_budget_below_minimum_legal_block"
+            )
+        formatted = formatted_v2
+    else:
+        formatted = format_always_report_handoff(
+            round_index=round_index,
+            report_id=report_id,
+            status=ar_handoff_status,
+            summary=clean_summary,
+            inconclusive_reason=clean_inconclusive_reason,
+            candidate_sha256=round_candidate_sha,
+            provenance_status=provenance.status,
+            blocking_items=blocking_items,
+            warning_items=warning_items,
+            usable_receipts=usable_receipts,
+            verified_requirements=norm_verified,
+            unverified_risks=verdict.unverified_risks,
+            missing_verifications=missing_checks,
+            persistent_finding_ids=persistent_ids,
+            finding_evidence_kinds=evidence_kinds_map,
+        )
 
     # ---- Atomic Per-Round Report Persistence (P1.1) ----
     report_filename = f"r{round_index}.json"
     report_path = state.report_dir / report_filename
     report_relpath = f"critic/{report_filename}"
+    report_schema_ver = state.options.schema_version
     report_payload: JSONDict = {
-        "schema_version": ALWAYS_REPORT_SCHEMA_VERSION,
+        "schema_version": report_schema_ver,
         "identity": {
             "session_id": parent.store.session_id,
             "critic_id": critic_id,
@@ -2767,6 +3984,20 @@ async def _run_always_report_critic_round(
             "omitted_warning": formatted.omitted_warning,
             "char_count": formatted.char_count,
             "sha256": formatted.sha256,
+            **(
+                {
+                    "effective_max_chars": formatted_v2.effective_max_chars,
+                    "shown_risk_count": formatted_v2.shown_risk_count,
+                    "omitted_risk_count": formatted_v2.omitted_risk_count,
+                    "omitted_requirement_count": formatted_v2.omitted_requirement_count,
+                    "truncated_fields": list(formatted_v2.truncated_fields),
+                    "degraded_mode": formatted_v2.degraded_mode,
+                    "skipped_for_budget": formatted_v2.skipped_for_budget,
+                    "skip_reason": formatted_v2.skip_reason,
+                }
+                if formatted_v2 is not None
+                else {}
+            ),
         },
         "usage": {
             "model_calls": verdict.model_calls,
@@ -2778,6 +4009,47 @@ async def _run_always_report_critic_round(
             "wall_seconds": verdict.wall_seconds,
         },
     }
+    if state.options.is_evidence_v2:
+        report_payload["coverage_summary"] = (
+            v2_cov_summary.to_dict() if v2_cov_summary is not None else {}
+        )
+        report_payload["requirement_coverage"] = list(v2_cov_records)
+        report_payload["independence_timeline"] = {
+            "plan_registered_seq": critic.plan_registered_seq,
+            "first_relevant_observation_seq": critic.first_relevant_observation_seq,
+            "prior_clues_injected_seq": critic.prior_clues_injected_seq,
+            "final_submit_seq": critic.final_submit_seq,
+            "independent_hypothesis_completed": bool(
+                critic.plan_registered_seq is not None
+                and critic.first_relevant_observation_seq is not None
+                and (
+                    critic.prior_clues_injected_seq is None
+                    or critic.prior_clues_injected_seq > critic.first_relevant_observation_seq
+                )
+            ),
+            "ambiguity_statement": critic.ambiguity_statement,
+            "planned_checks": [
+                {
+                    "requirement_id": sanitize_untrusted_text(p.requirement_id, max_len=48),
+                    "evidence_mode": p.evidence_mode,
+                    "kind": p.kind,
+                    "importance": p.importance,
+                    "source_ref": sanitize_untrusted_text(p.source_ref, max_len=160),
+                    "requirement": sanitize_untrusted_text(p.requirement, max_len=240),
+                    "verification_method": sanitize_untrusted_text(
+                        p.verification_method, max_len=180
+                    ),
+                }
+                for p in critic.planned_checks
+            ],
+        }
+        report_payload["submission_metrics"] = critic.submission_metrics.to_dict()
+        if round_index == 1 and critic._r1_evidence_usage is not None:
+            report_payload["r1_evidence_usage"] = critic._r1_evidence_usage.to_dict()
+        if r2_budget_plan is not None:
+            report_payload["r2_budget_plan"] = r2_budget_plan.to_dict()
+        if round_index >= 2 and state.r2_change_classification is not None:
+            report_payload["r2_change_classification"] = state.r2_change_classification
 
     report_sha256: str | None = None
     persistence_ok = True
@@ -2807,7 +4079,7 @@ async def _run_always_report_critic_round(
             "report_id": report_id,
             "relpath": report_relpath,
             "sha256": report_sha256,
-            "schema_version": ALWAYS_REPORT_SCHEMA_VERSION,
+            "schema_version": report_schema_ver,
             "persistence_ok": persistence_ok,
             "error": persistence_error,
             "status": verdict.status,
@@ -2841,6 +4113,7 @@ async def _run_always_report_critic_round(
         state.last_reviewed_candidate_sha256 = round_candidate_sha
         state.last_reviewed_unknown_sha256 = scope_cls.unknown_sha256
         state.last_valid_scope_classification = scope_cls
+        state.last_valid_manifest = candidate_manifest
         if (
             scope_cls.candidate_scope_status == "determined"
             and round_candidate_sha not in state.reviewed_candidate_sha256s
@@ -2850,6 +4123,15 @@ async def _run_always_report_critic_round(
         state.any_round_audit_invalid = True
         state.final_candidate_sha256 = None
         state.final_candidate_reviewed = "unknown"
+
+    if round_index == 1 and state.options.is_evidence_v2:
+        state.r1_verdict_status = verdict.status
+        state.r1_blocking_count = len(blocking_items)
+        state.r1_critical_gap_count = (
+            len(v2_cov_summary.critical_gap_ids) if v2_cov_summary is not None else 0
+        )
+        if critic._r1_evidence_usage is not None:
+            state.r1_evidence_usage = critic._r1_evidence_usage.to_dict()
 
     completed_payload: JSONDict = {
         "purpose": "fresh_critic",
@@ -2861,6 +4143,11 @@ async def _run_always_report_critic_round(
         "mode": mode,
         "budget_mode": budget_mode,
         "handoff_policy": handoff_policy,
+        **(
+            {"protocol_version": ALWAYS_REPORT_V2_PROTOCOL_VERSION}
+            if state.options.is_evidence_v2
+            else {}
+        ),
         "handoff_triggered": handoff_allowed,
         "handoff_reason": handoff_reason_label if handoff_allowed else None,
         "status": verdict.status,
@@ -2917,6 +4204,22 @@ async def _run_always_report_critic_round(
         "mode": mode,
         "budget_mode": budget_mode,
         "handoff_policy": handoff_policy,
+        **(
+            {
+                "protocol_version": ALWAYS_REPORT_V2_PROTOCOL_VERSION,
+                "shown_risk_count": formatted_v2.shown_risk_count if formatted_v2 else 0,
+                "omitted_risk_count": formatted_v2.omitted_risk_count if formatted_v2 else 0,
+                "omitted_requirement_count": (
+                    formatted_v2.omitted_requirement_count if formatted_v2 else 0
+                ),
+                "effective_max_chars": (
+                    formatted_v2.effective_max_chars if formatted_v2 else handoff_cap_chars
+                ),
+                "truncated_fields": list(formatted_v2.truncated_fields) if formatted_v2 else [],
+            }
+            if state.options.is_evidence_v2
+            else {}
+        ),
         "handoff_triggered": handoff_allowed,
         "handoff_reason": handoff_reason_label if handoff_allowed else None,
         "status": verdict.status,

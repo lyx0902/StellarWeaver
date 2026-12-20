@@ -369,6 +369,8 @@ class Agent:
         self.preflight = preflight or empty_preflight
         self.completion_check = completion_check
         self.completion_critic = completion_critic
+        # Harbor installs this callback before run(), which resets per-run state.
+        self._v2_candidate_change_classifier: Callable[[], Awaitable[str | None]] | None = None
         self._context = ContextManager(
             adaptive_round_retention=adaptive_round_retention,
             smart_tool_truncation=self.harness_config.smart_tool_truncation,
@@ -440,6 +442,9 @@ class Agent:
         self._pending_critic_round: int | None = None
         self._last_critic_round_injected: dict[int, bool] = {}
         self._last_critic_round_parent_responded: dict[int, bool] = {}
+        self._active_v2_critic_handoff: JSONDict | None = None
+        self._critic_dispute_followup_count = 0
+        self._critic_parent_dispositions_by_round: dict[int, list[JSONDict]] = {}
         self._length_continuations = 0
         self._task_evidence = (
             TaskEvidence()
@@ -2241,6 +2246,18 @@ class Agent:
         if isinstance(report_id, str) and report_id:
             self._pending_critic_report_id = report_id
             self._pending_critic_round = round_index
+        if handoff.metadata.get("protocol_version") == "always_report_v2":
+            raw_shown = handoff.metadata.get("shown_finding_ids")
+            self._active_v2_critic_handoff = {
+                "round": round_index,
+                "report_id": str(report_id or ""),
+                "findings": list(findings) if isinstance(findings, list) else [],
+                "shown_finding_ids": (
+                    [str(s) for s in raw_shown] if isinstance(raw_shown, list) else None
+                ),
+                "tool_count_at_inject": len(self.results),
+                "followup_sent": False,
+            }
         self.store.append_message(message)
         self.messages.append(message)
         await self._emit(
@@ -2252,6 +2269,139 @@ class Agent:
             },
         )
         return True
+
+    async def _maybe_handle_critic_dispositions(
+        self, schemas: tuple[JSONDict, ...], final_text: str
+    ) -> bool:
+        """Record parent per-finding dispositions and allow at most ONE bounded dispute follow-up (P0.3)."""
+        active = self._active_v2_critic_handoff
+        if active is None:
+            return False
+        from stellarweaver.runtime.critic_evidence_v2 import (
+            build_bounded_dispute_followup_prompt,
+            parse_parent_dispositions,
+        )
+
+        round_idx = int(active.get("round") or 0)
+        report_id = str(active.get("report_id") or "")
+        raw_findings = active.get("findings")
+        findings_list = [f for f in raw_findings if isinstance(f, dict)] if isinstance(raw_findings, list) else []
+        tool_start = int(active.get("tool_count_at_inject") or 0)
+        post_tools = self.results[tool_start:]
+        shown_ids_raw = active.get("shown_finding_ids")
+        shown_ids = [str(s) for s in shown_ids_raw] if isinstance(shown_ids_raw, list) else None
+        cand_change_cat: str | None = None
+        if (
+            self._v2_candidate_change_classifier is not None
+            and post_tools
+            and "accepted_and_fixed" in (final_text or "").lower()
+        ):
+            try:
+                cand_change_cat = await self._v2_candidate_change_classifier()
+            except Exception:
+                cand_change_cat = None
+        dispositions = parse_parent_dispositions(
+            final_text,
+            report_id=report_id,
+            findings=findings_list,
+            post_handoff_tool_results=post_tools,
+            candidate_change_category=cand_change_cat,
+            shown_finding_ids=shown_ids,
+        )
+        disp_dicts = [d.to_dict() for d in dispositions]
+        if active.get("followup_sent"):
+            # The follow-up only asks about disputed items. Keep unrelated decisions
+            # from the same report, but never certify a fix across an unchecked edit.
+            previous = {
+                d["internal_finding_id"]: d
+                for d in self._critic_parent_dispositions_by_round.get(round_idx, [])
+                if d.get("report_id") == report_id
+            }
+            for i, d in enumerate(disp_dicts):
+                prior = previous.get(d["internal_finding_id"])
+                if prior is None or d.get("limitation") != "missing_structured_parent_disposition":
+                    continue
+                if prior.get("verification_status") == "verified" and len(self.results) != active.get("followup_tool_count"):
+                    prior = {**prior, "verification_status": "unverified", "limitation": "candidate_not_rechecked_after_followup"}
+                disp_dicts[i] = prior
+        self._critic_parent_dispositions_by_round[round_idx] = disp_dicts
+        await self._emit(
+            "critic.parent_dispositions_recorded",
+            {
+                "round": round_idx,
+                "report_id": report_id,
+                "dispositions": disp_dicts,
+                "after_followup": bool(active.get("followup_sent", False)),
+                "monotonic_ns": time.monotonic_ns(),
+            },
+        )
+
+        if (
+            self._critic_dispute_followup_count == 0
+            and not bool(active.get("followup_sent", False))
+            and not self._cancel_requested
+            and not self._pending_calls
+        ):
+            followup_prompt = build_bounded_dispute_followup_prompt(
+                dispositions, report_id=report_id
+            )
+            if followup_prompt is not None:
+                model_limit = self.limits.max_model_calls
+                budget_blocked = self._time_exhausted() or (
+                    self.enforce_run_budget
+                    and (
+                        (model_limit is not None and self._model_calls >= model_limit)
+                        or self._input_tokens >= self.limits.max_input_tokens_total
+                        or self._output_limit() <= 0
+                    )
+                )
+                if budget_blocked:
+                    await self._emit(
+                        "critic.dispute_followup_skipped",
+                        {
+                            "round": round_idx,
+                            "report_id": report_id,
+                            "reason": "parent_budget_exhausted",
+                            "monotonic_ns": time.monotonic_ns(),
+                        },
+                    )
+                else:
+                    msg = Message("user", followup_prompt)
+                    try:
+                        request, projection = await self._prepare_context(
+                            schemas, preview_message=msg
+                        )
+                        self._checked_request(request, projection.estimated_tokens)
+                    except (BudgetExceeded, ContextBudgetExceeded) as exc:
+                        await self._emit(
+                            "critic.dispute_followup_skipped",
+                            {
+                                "round": round_idx,
+                                "report_id": report_id,
+                                "reason": str(exc),
+                                "monotonic_ns": time.monotonic_ns(),
+                            },
+                        )
+                    else:
+                        self._critic_dispute_followup_count += 1
+                        active["followup_sent"] = True
+                        active["followup_tool_count"] = len(self.results)
+                        self.store.append_message(msg)
+                        self.messages.append(msg)
+                        await self._emit(
+                            "critic.dispute_followup_injected",
+                            {
+                                "round": round_idx,
+                                "report_id": report_id,
+                                "reason": "unresolved_high_risk_dispute",
+                                "followup_count": self._critic_dispute_followup_count,
+                                "monotonic_ns": time.monotonic_ns(),
+                            },
+                        )
+                        return True
+
+        self._active_v2_critic_handoff = None
+        return False
 
     async def _maybe_run_requirement_completion_gate(
         self, schemas: tuple[JSONDict, ...], final_text: str
@@ -2670,6 +2820,8 @@ class Agent:
                 if await self._maybe_run_requirement_completion_gate(schemas, reply.text):
                     continue
                 if await self._maybe_run_terminal_verification_gate(schemas, reply.text):
+                    continue
+                if await self._maybe_handle_critic_dispositions(schemas, reply.text):
                     continue
                 if await self._maybe_run_completion_critic(schemas):
                     continue

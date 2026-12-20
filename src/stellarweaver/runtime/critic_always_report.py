@@ -26,7 +26,16 @@ ALWAYS_REPORT_PROTOCOL_VERSION = "always_report_v1"
 ALWAYS_REPORT_SCHEMA_VERSION = "always_report_v1"
 ALWAYS_REPORT_HANDOFF_MAX_CHARS = 3600
 
+ALWAYS_REPORT_V2_PROTOCOL_VERSION = "always_report_v2"
+ALWAYS_REPORT_V2_SCHEMA_VERSION = "always_report_v2"
+ALWAYS_REPORT_V2_HANDOFF_MAX_CHARS = 6400
+ALWAYS_REPORT_V2_RISK_RESERVE_RATIO = 0.15
+ALWAYS_REPORT_SUPPORTED_PROTOCOLS: frozenset[str] = frozenset(
+    {ALWAYS_REPORT_PROTOCOL_VERSION, ALWAYS_REPORT_V2_PROTOCOL_VERSION}
+)
+
 CriticSourceIsolation = Literal["off", "provenance"]
+CriticReviewProfile = Literal["evidence_v2"]
 VerdictSource = Literal["submitted", "fallback_verified", "runtime_inconclusive"]
 ProvenanceStatus = Literal["complete", "incomplete", "off"]
 FileOrigin = Literal["initial_unchanged", "initial_modified", "parent_created", "initial_deleted", "unknown"]
@@ -84,13 +93,50 @@ class AlwaysReportCriticOptions:
     require_candidate_change: bool = True
     source_isolation: CriticSourceIsolation = "provenance"
     independent_verification: bool = True
+    review_profile: CriticReviewProfile | None = None
+
+    @property
+    def is_evidence_v2(self) -> bool:
+        return self.review_profile == "evidence_v2"
+
+    @property
+    def protocol_version(self) -> str:
+        return (
+            ALWAYS_REPORT_V2_PROTOCOL_VERSION
+            if self.is_evidence_v2
+            else ALWAYS_REPORT_PROTOCOL_VERSION
+        )
+
+    @property
+    def schema_version(self) -> str:
+        return (
+            ALWAYS_REPORT_V2_SCHEMA_VERSION
+            if self.is_evidence_v2
+            else ALWAYS_REPORT_SCHEMA_VERSION
+        )
+
+    @property
+    def handoff_max_chars(self) -> int:
+        return resolve_always_report_handoff_max_chars(self)
 
     def to_dict(self) -> JSONDict:
-        return {
+        data: JSONDict = {
             "require_candidate_change": self.require_candidate_change,
             "source_isolation": self.source_isolation,
             "independent_verification": self.independent_verification,
         }
+        if self.review_profile is not None:
+            data["review_profile"] = self.review_profile
+        return data
+
+
+def resolve_always_report_handoff_max_chars(
+    options: AlwaysReportCriticOptions | None = None,
+) -> int:
+    """Single source of truth for bounded handoff character cap across reserve, format, and send."""
+    if options is not None and options.is_evidence_v2:
+        return ALWAYS_REPORT_V2_HANDOFF_MAX_CHARS
+    return ALWAYS_REPORT_HANDOFF_MAX_CHARS
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +323,17 @@ def resolve_always_report_independent_rules(options: AlwaysReportCriticOptions) 
 
 
 def build_always_report_system_prompt(options: AlwaysReportCriticOptions) -> str:
+    if options.is_evidence_v2:
+        from stellarweaver.runtime.critic_evidence_v2 import (
+            ALWAYS_REPORT_V2_SYSTEM_TEMPLATE,
+            ALWAYS_REPORT_V2_VERDICT_RULES,
+        )
+
+        return ALWAYS_REPORT_V2_SYSTEM_TEMPLATE.format(
+            provenance_rules=resolve_always_report_provenance_rules(options),
+            independent_rules=resolve_always_report_independent_rules(options),
+            verdict_rules=ALWAYS_REPORT_V2_VERDICT_RULES,
+        )
     return ALWAYS_REPORT_SYSTEM_TEMPLATE.format(
         provenance_rules=resolve_always_report_provenance_rules(options),
         independent_rules=resolve_always_report_independent_rules(options),
@@ -285,6 +342,17 @@ def build_always_report_system_prompt(options: AlwaysReportCriticOptions) -> str
 
 
 def build_always_report_finalize_prompt(options: AlwaysReportCriticOptions) -> str:
+    if options.is_evidence_v2:
+        from stellarweaver.runtime.critic_evidence_v2 import (
+            ALWAYS_REPORT_V2_FINALIZE_TEMPLATE,
+            ALWAYS_REPORT_V2_VERDICT_RULES,
+        )
+
+        return ALWAYS_REPORT_V2_FINALIZE_TEMPLATE.format(
+            provenance_rules=resolve_always_report_provenance_rules(options),
+            independent_rules=resolve_always_report_independent_rules(options),
+            verdict_rules=ALWAYS_REPORT_V2_VERDICT_RULES,
+        )
     return ALWAYS_REPORT_FINALIZE_TEMPLATE.format(
         provenance_rules=resolve_always_report_provenance_rules(options),
         independent_rules=resolve_always_report_independent_rules(options),
@@ -374,6 +442,51 @@ def always_report_critic_fingerprints(
     bash_description: str,
 ) -> JSONDict:
     """Deterministic prompt, schema, template, and rule hashes for `always_report` manifests."""
+    if options.is_evidence_v2:
+        from stellarweaver.runtime.critic_evidence_v2 import (
+            ALWAYS_REPORT_V2_HANDOFF_TEMPLATES,
+            R2_TIER_MULTIPLIERS,
+            EvidenceV2SubmitCritiqueArgs,
+        )
+
+        schema_canonical = json.dumps(
+            EvidenceV2SubmitCritiqueArgs.model_json_schema(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        templates_canonical = json.dumps(
+            ALWAYS_REPORT_V2_HANDOFF_TEMPLATES,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        budget_canonical = json.dumps(
+            R2_TIER_MULTIPLIERS, sort_keys=True, separators=(",", ":")
+        )
+        provenance_bundle = (
+            resolve_always_report_provenance_rules(options)
+            + "\n---\n"
+            + resolve_always_report_independent_rules(options)
+            + "\n---\n"
+            + _CANDIDATE_MANIFEST_PROBE_V2_SCRIPT
+            + "\n---\n"
+            + f"l5_v2|handoff_max={options.handoff_max_chars}|risk_reserve={ALWAYS_REPORT_V2_RISK_RESERVE_RATIO}|r2_budget={budget_canonical}"
+        )
+        return {
+            "protocol_version": ALWAYS_REPORT_V2_PROTOCOL_VERSION,
+            "schema_version": ALWAYS_REPORT_V2_SCHEMA_VERSION,
+            "prompt_sha256": _sha256_text(build_always_report_system_prompt(options)),
+            "finalize_prompt_sha256": _sha256_text(build_always_report_finalize_prompt(options)),
+            "submit_schema_sha256": _sha256_text(schema_canonical),
+            "bash_description_sha256": _sha256_text(bash_description),
+            "handoff_template_sha256": _sha256_text(templates_canonical),
+            "advisory_handoff_template_sha256": _sha256_text(
+                ALWAYS_REPORT_V2_HANDOFF_TEMPLATES["pass_warnings"]
+            ),
+            "provenance_rules_sha256": _sha256_text(provenance_bundle),
+        }
+
     schema_canonical = json.dumps(
         AlwaysReportSubmitCritiqueArgs.model_json_schema(),
         sort_keys=True,
@@ -1764,21 +1877,100 @@ _AUX_CLAUSE_RE = re.compile(
     r"do\s+not\s+deliver|not\s+a\s+deliverable|temporary\s+(?:script|file))\b|"
     r"辅助|自测|临时脚本|非交付|不作为交付)"
 )
-_DELIVER_ROLE_RE = re.compile(
+_FORBIDDEN_ACCESS_RE = re.compile(
+    r"(?i)(?:\b(?:do\s+not\s+(?:read|access|open|inspect|touch|scan|list|enter)|"
+    r"must\s+not\s+(?:read|access|open|inspect|touch|scan|list)|"
+    r"never\s+(?:read|access|open|inspect|touch|scan)|"
+    r"forbidden|prohibited|off[- ]limits|restricted\s+(?:path|dir|directory|file|subtree)|"
+    r"no\s+access\s+to)\b|"
+    r"禁止访问|不得读取|禁止读取|不得打开|禁止进入|禁止扫描)"
+)
+_READONLY_INPUT_RE = re.compile(
+    r"(?i)(?:\b(?:read[- ]?only|do\s+not\s+(?:modify|edit|change|alter|overwrite)|"
+    r"must\s+not\s+(?:modify|edit|change|alter|overwrite)|"
+    r"must\s+remain\s+unchanged|leave\s+unchanged|unmodified|"
+    r"input\s+(?:file|dir|directory|data|dataset|csv|json|table)s?|"
+    r"read\s+from|load\s+from|given\s+in|provided\s+(?:at|in|under))\b|"
+    r"只读|不可修改|不得修改|禁止修改|保持不变|输入文件|输入目录|从.+读取)"
+)
+_REFERENCE_ONLY_RE = re.compile(
+    r"(?i)(?:\b(?:for\s+example|e\.g\.|such\s+as|reference\s+only|for\s+reference|"
+    r"similar\s+to|unlike|example\s+path|illustrative|for\s+comparison)\b|"
+    r"例如|仅供参考|参考路径|示例)"
+)
+_NEGATED_DELIVER_RE = re.compile(
+    r"(?i)\b(?:do\s+not\s+deliver|not\s+a\s+deliverable|do\s+not\s+(?:modify|edit|write|touch|read|access|open)|"
+    r"must\s+not\s+(?:modify|edit|write|read|access|open)|never\s+(?:modify|edit|write|read|access|open))\b|"
+    r"不作为交付|非交付|不得修改|禁止修改|禁止访问|不得读取"
+)
+_DELIVER_ROLE_V1_RE = re.compile(
     r"(?i)(?:\b(?:only\s+deliver|deliver\s+only|deliver|deliverable|output\s+to|write\s+(?:the\s+)?(?:final\s+)?(?:summary|output|results?|files?)?\s*to|"
     r"save\s+(?:all\s+)?(?:files?|output|results?)?\s*(?:to|under|in)|produce|generate|submit|implement|modify|update)\b|"
     r"只交付|仅交付|交付|输出到|写入|保存到|生成|提交)"
 )
+_PATH_TOKEN_V1_RE = re.compile(
+    r"""(?<![A-Za-z0-9_@:])(?:`([^`\n]+)`|(/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?)|([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,10}))"""
+)
+_SUBCLAUSE_SPLIT_V1_RE = re.compile(
+    r"(?i)(?:\band\b|\bwhile\b|\bwhereas\b|\bbut\b|并且|同时|但是|而)"
+)
+_DELIVER_ROLE_RE = re.compile(
+    r"(?i)(?:\b(?:only\s+deliver|deliver\s+only|deliver|deliverables?|output\s+(?:to|into)|"
+    r"write\s+(?:the\s+)?(?:final\s+)?(?:summary|outputs?|results?|files?|reports?|logs?)?\s*(?:to|under|in|into)|"
+    r"save\s+(?:all\s+)?(?:files?|outputs?|results?|logs?)?\s*(?:to|under|in|into)|"
+    r"export(?:\s+\w+){0,2}\s+(?:to|under|into)|produce|generate|submit|implement|modify|update|fix|patch)\b|"
+    r"只交付|仅交付|交付|输出到|写入|保存到|导出到|生成|提交|修复|修改)"
+)
+_DELIVER_DIR_CUE_RE = re.compile(
+    r"(?i)(?:\b(?:dir|directory|folder|under|into)\b|目录下|目录)"
+)
+_INSTALLED_PACKAGE_MENTION_RE = re.compile(
+    r"(?i)(?:\b(?:installed\s+(?:package|library|module|framework)|site[- ]packages|dist[- ]packages|"
+    r"patch\s+the\s+installed\s+(?:package|library|module))\b|已安装(?:的)?(?:包|库|模块|框架))"
+)
+_SENSITIVE_PATH_SEGMENTS = frozenset(
+    {
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube",
+        ".docker",
+        "secrets",
+        "credentials",
+        "private_keys",
+    }
+)
+_SENSITIVE_BASENAMES = frozenset(
+    {
+        ".env",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        "id_rsa",
+        "id_ed25519",
+        "shadow",
+        "passwd",
+    }
+)
+PathClauseRole = Literal[
+    "deliverable_file",
+    "deliverable_dir",
+    "readonly_input",
+    "reference_only",
+    "auxiliary",
+    "forbidden",
+    "ambiguous",
+]
 _CLOSED_SCOPE_RE = re.compile(
     r"(?i)(?:\b(?:only\s+deliver|deliver\s+only|sole\s+deliverable|only\s+deliverable|"
     r"only\s+output\s+file|only\s+file\s+to\s+deliver)\b|"
     r"只交付|仅交付|唯一交付|只输出)"
 )
 _PATH_TOKEN_RE = re.compile(
-    r"""(?<![A-Za-z0-9_@:])(?:`([^`\n]+)`|(/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?)|([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,10}))"""
+    r"""(?<![A-Za-z0-9_@:])(?:`([^`\n]+)`|(/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?)|([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,10})|([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/)(?![A-Za-z0-9_.-]))"""
 )
 _SUBCLAUSE_SPLIT_RE = re.compile(
-    r"(?i)(?:\band\b|\bwhile\b|\bwhereas\b|\bbut\b|并且|同时|但是|而)"
+    r"(?i)(?:\band\b|\bor\b|\bwhile\b|\bwhereas\b|\bbut\b|并且|同时|或者|但是|而)"
 )
 _DISALLOWED_SINGLE_SEGMENT_ROOTS = frozenset(
     {
@@ -1828,9 +2020,15 @@ class TaskCandidateScope:
     closed_deliverable_scope: bool = False
     scope_parse_conflict: bool = False
     conflicting_paths: tuple[str, ...] = ()
+    explicit_deliverable_dirs: tuple[str, ...] = ()
+    explicit_readonly_inputs: tuple[str, ...] = ()
+    explicit_reference_paths: tuple[str, ...] = ()
+    explicit_forbidden_paths: tuple[str, ...] = ()
+    unlocated_installed_targets: tuple[str, ...] = ()
+    untrusted_external_targets: tuple[str, ...] = ()
 
     def to_dict(self) -> JSONDict:
-        return {
+        data: JSONDict = {
             "explicit_paths": [sanitize_public_path(p) for p in self.explicit_paths],
             "explicit_external_paths": [sanitize_public_path(p) for p in self.explicit_external_paths],
             "explicit_auxiliary_paths": [sanitize_public_path(p) for p in self.explicit_auxiliary_paths],
@@ -1838,9 +2036,320 @@ class TaskCandidateScope:
             "scope_parse_conflict": self.scope_parse_conflict,
             "conflicting_paths": [sanitize_public_path(p) for p in self.conflicting_paths],
         }
+        if self.explicit_deliverable_dirs:
+            data["explicit_deliverable_dirs"] = [
+                sanitize_public_path(p) for p in self.explicit_deliverable_dirs
+            ]
+        if self.explicit_readonly_inputs:
+            data["explicit_readonly_inputs"] = [
+                sanitize_public_path(p) for p in self.explicit_readonly_inputs
+            ]
+        if self.explicit_reference_paths:
+            data["explicit_reference_paths"] = [
+                sanitize_public_path(p) for p in self.explicit_reference_paths
+            ]
+        if self.explicit_forbidden_paths:
+            data["explicit_forbidden_paths_count"] = len(self.explicit_forbidden_paths)
+        if self.unlocated_installed_targets:
+            data["unlocated_installed_targets"] = [
+                sanitize_public_path(p) for p in self.unlocated_installed_targets
+            ]
+        if self.untrusted_external_targets:
+            data["untrusted_external_targets"] = [
+                sanitize_public_path(p) for p in self.untrusted_external_targets
+            ]
+        return data
 
 
-def _normalize_candidate_token(raw: str) -> str | None:
+@dataclass(frozen=True)
+class TargetProbePlan:
+    """Unified, security-checked target plan shared across candidate and audit probes (L1 / L2)."""
+
+    explicit_paths: tuple[str, ...] = ()
+    explicit_basenames: tuple[str, ...] = ()
+    explicit_deliverable_dirs: tuple[str, ...] = ()
+    authorized_external_targets: tuple[str, ...] = ()
+    forbidden_paths: tuple[str, ...] = ()
+    installed_targets: tuple[str, ...] = ()
+    allowed_external_roots: tuple[str, ...] = ()
+    rejected_targets: tuple[str, ...] = ()
+
+    def to_dict(self) -> JSONDict:
+        return {
+            "explicit_paths": [sanitize_public_path(p) for p in self.explicit_paths],
+            "explicit_deliverable_dirs": [
+                sanitize_public_path(p) for p in self.explicit_deliverable_dirs
+            ],
+            "authorized_external_targets": [
+                sanitize_public_path(p) for p in self.authorized_external_targets
+            ],
+            "installed_targets": [sanitize_public_path(p) for p in self.installed_targets],
+            "forbidden_count": len(self.forbidden_paths),
+            "rejected_targets": [sanitize_public_path(r) for r in self.rejected_targets],
+        }
+
+
+def _has_sensitive_segment(norm_path: str) -> bool:
+    parts = [p for p in norm_path.replace("\\", "/").split("/") if p]
+    if not parts:
+        return True
+    for seg in parts:
+        if seg == "..":
+            return True
+        if seg.lower() in _SENSITIVE_PATH_SEGMENTS:
+            return True
+    base = parts[-1].lower()
+    if base in _SENSITIVE_BASENAMES or base.startswith(".env."):
+        return True
+    return False
+
+
+def _is_path_under_prefix(path: str, prefix: str) -> bool:
+    p = path.replace("\\", "/").rstrip("/")
+    pfx = prefix.replace("\\", "/").rstrip("/")
+    if not pfx:
+        return False
+    return p == pfx or p.startswith(pfx + "/")
+
+
+def _is_safe_external_target(
+    norm_path: str,
+    *,
+    allowed_external_roots: Sequence[str] = (),
+    forbidden_paths: Sequence[str] = (),
+    require_allowed_roots: bool = True,
+) -> tuple[bool, str | None]:
+    """Check whether an absolute external path passes security & trust boundary rules (L1 / P0.5).
+
+    External paths outside the workspace are NEVER authorized by untrusted task text alone:
+    when `require_allowed_roots=True` (the default), a trusted runtime `allowed_external_roots`
+    allowlist MUST be supplied and matched.
+    """
+    is_win_abs = len(norm_path) >= 3 and norm_path[0].isalpha() and norm_path[1:3] == ":/"
+    if not norm_path.startswith("/") and not (is_win_abs and allowed_external_roots):
+        return False, "not_absolute"
+    if ".." in norm_path.split("/"):
+        return False, "path_traversal"
+    if _has_sensitive_segment(norm_path):
+        return False, "sensitive_path_rejected"
+    stripped = norm_path.rstrip("/")
+    if any(_is_path_under_prefix(stripped, pfx) for pfx in _SAFE_DISALLOWED_EXTERNAL_PREFIXES):
+        return False, "disallowed_system_prefix"
+    if any(_is_path_under_prefix(stripped, fp) for fp in forbidden_paths):
+        return False, "explicitly_forbidden"
+    parts = [p for p in stripped.split("/") if p]
+    if len(parts) == 1 and (stripped in _DISALLOWED_SINGLE_SEGMENT_ROOTS or not norm_path.endswith("/")):
+        return False, "disallowed_root_segment"
+    if require_allowed_roots and not allowed_external_roots:
+        return False, "no_trusted_external_roots"
+    if allowed_external_roots:
+        if not any(_is_path_under_prefix(stripped, root) for root in allowed_external_roots):
+            return False, "outside_allowed_roots"
+    return True, None
+
+
+def resolve_authorized_target_plan(
+    task_scope: TaskCandidateScope | None,
+    *,
+    allowed_external_roots: Sequence[str] = (),
+    trusted_installed_targets: Sequence[str] = (),
+) -> TargetProbePlan:
+    """Step 2 of L1/L2 (P0.5): turn parsed text roles + trusted boundary into a single probe plan."""
+    allowed_roots = tuple(
+        dict.fromkeys(r.replace("\\", "/").rstrip("/") for r in allowed_external_roots if r)
+    )
+    forbidden = (
+        tuple(dict.fromkeys(task_scope.explicit_forbidden_paths))
+        if task_scope is not None
+        else ()
+    )
+    authorized_external: list[str] = []
+    rejected: list[str] = []
+    if task_scope is not None:
+        for raw_ext in task_scope.explicit_external_paths:
+            ok, why = _is_safe_external_target(
+                raw_ext,
+                allowed_external_roots=allowed_roots,
+                forbidden_paths=forbidden,
+                require_allowed_roots=True,
+            )
+            if ok:
+                if raw_ext not in authorized_external:
+                    authorized_external.append(raw_ext)
+            else:
+                rejected.append(f"{why}:external_target")
+
+    safe_installed: list[str] = []
+    for raw_inst in trusted_installed_targets:
+        if not isinstance(raw_inst, str) or not raw_inst.strip():
+            continue
+        norm_inst = raw_inst.strip().replace("\\", "/")
+        if ".." in norm_inst.split("/") or _has_sensitive_segment(norm_inst):
+            rejected.append("sensitive_or_traversal:installed_target")
+            continue
+        if any(_is_path_under_prefix(norm_inst.rstrip("/"), fp) for fp in forbidden):
+            rejected.append("explicitly_forbidden:installed_target")
+            continue
+        if allowed_roots and not any(
+            _is_path_under_prefix(norm_inst.rstrip("/"), r) for r in allowed_roots
+        ):
+            rejected.append("outside_allowed_roots:installed_target")
+            continue
+        if norm_inst not in safe_installed:
+            safe_installed.append(norm_inst)
+
+    if task_scope is None:
+        return TargetProbePlan(
+            installed_targets=tuple(safe_installed),
+            allowed_external_roots=allowed_roots,
+            rejected_targets=tuple(rejected),
+        )
+
+    safe_explicit_dirs = tuple(
+        dict.fromkeys(
+            d
+            for d in task_scope.explicit_deliverable_dirs
+            if not any(_is_path_under_prefix(d.rstrip("/"), fp) for fp in forbidden)
+        )
+    )
+    safe_explicit_paths = tuple(
+        dict.fromkeys(
+            p
+            for p in task_scope.explicit_paths
+            if not any(_is_path_under_prefix(p.rstrip("/"), fp) for fp in forbidden)
+        )
+    )
+    return TargetProbePlan(
+        explicit_paths=safe_explicit_paths,
+        explicit_basenames=task_scope.explicit_basenames,
+        explicit_deliverable_dirs=safe_explicit_dirs,
+        authorized_external_targets=tuple(authorized_external),
+        forbidden_paths=forbidden,
+        installed_targets=tuple(safe_installed),
+        allowed_external_roots=allowed_roots,
+        rejected_targets=tuple(rejected),
+    )
+
+
+def _normalize_candidate_token(raw: str, *, allow_forbidden_system: bool = False) -> str | None:
+    token = raw.strip().strip("\"'()[]{}<>,;:!?")
+    if not token or "://" in token or " " in token or "\t" in token:
+        return None
+    if token.startswith("./"):
+        token = token[2:]
+    token = token.replace("\\", "/")
+    while "//" in token:
+        token = token.replace("//", "/")
+    if token in {".", "..", "/"}:
+        return None
+    if ".." in token.split("/"):
+        return None
+    if token.startswith("/"):
+        had_trailing_slash = token.endswith("/")
+        stripped = token.rstrip("/")
+        if not stripped:
+            return None
+        if not allow_forbidden_system and any(
+            stripped == pfx or stripped.startswith(pfx + "/")
+            for pfx in _SAFE_DISALLOWED_EXTERNAL_PREFIXES
+        ):
+            return None
+        parts = [p for p in stripped.split("/") if p]
+        if len(parts) == 1:
+            if not allow_forbidden_system and (
+                stripped in _DISALLOWED_SINGLE_SEGMENT_ROOTS or not had_trailing_slash
+            ):
+                return None
+            return stripped + ("/" if had_trailing_slash else "")
+        return stripped + ("/" if had_trailing_slash else "")
+    if token.endswith("/"):
+        # Allow relative explicit directories (e.g. `output/`, `reports/out/`) for L1/L2!
+        stripped_rel = token.rstrip("/")
+        if not stripped_rel or any(seg in {"", ".", ".."} for seg in stripped_rel.split("/")):
+            return None
+        return stripped_rel + "/"
+    if "." not in token:
+        return None
+    ext = token.rsplit(".", 1)[-1].lower()
+    if ext not in _KNOWN_FILE_EXTENSIONS:
+        return None
+    # Reject bare numeric strings like 1.0 or 4.1.0.
+    if all(ch.isdigit() or ch == "." for ch in token):
+        return None
+    return token
+
+
+def _classify_token_local_role_v2(
+    subclause: str,
+    start: int,
+    end: int,
+    norm_token: str,
+) -> PathClauseRole | Literal["neutral"]:
+    """Classify a specific path token in its local clause window into a fine-grained role (L1)."""
+    left = subclause[max(0, start - 72) : start]
+    right = subclause[end : min(len(subclause), end + 56)]
+    local_ctx = f"{left} {right}"
+
+    # 1) Forbidden access ALWAYS takes highest precedence (distinguished from read-only!).
+    if _FORBIDDEN_ACCESS_RE.search(local_ctx):
+        return "forbidden"
+
+    # 2) Auxiliary / non-deliverable helper scripts.
+    has_aux = bool(_AUX_CLAUSE_RE.search(local_ctx))
+    # 3) Reference / example mentions (never grant external target authorization!).
+    has_ref = bool(_REFERENCE_ONLY_RE.search(local_ctx))
+    # 4) Read-only / do-not-modify inputs (distinct from forbidden access).
+    has_readonly = bool(_READONLY_INPUT_RE.search(local_ctx))
+
+    # Strip negated verbs before checking positive delivery intent.
+    deliver_probe = _NEGATED_DELIVER_RE.sub(" ", local_ctx)
+    has_deliver = bool(_DELIVER_ROLE_RE.search(deliver_probe))
+
+    if has_aux and has_deliver:
+        left_aux = bool(_AUX_CLAUSE_RE.search(left))
+        left_deliv = bool(_DELIVER_ROLE_RE.search(_NEGATED_DELIVER_RE.sub(" ", left)))
+        if left_aux and not left_deliv:
+            return "auxiliary"
+        if left_deliv and not left_aux:
+            return "deliverable_dir" if norm_token.endswith("/") else "deliverable_file"
+        return "ambiguous"
+    if has_aux:
+        return "auxiliary"
+    if has_ref and not has_deliver:
+        return "reference_only"
+    if has_readonly and not has_deliver:
+        return "readonly_input"
+    if has_readonly and has_deliver:
+        left_ro = bool(_READONLY_INPUT_RE.search(left))
+        left_deliv = bool(_DELIVER_ROLE_RE.search(_NEGATED_DELIVER_RE.sub(" ", left)))
+        if left_ro and not left_deliv:
+            return "readonly_input"
+        if left_deliv and not left_ro:
+            return "deliverable_dir" if norm_token.endswith("/") else "deliverable_file"
+        return "readonly_input"
+    if has_deliver:
+        is_dir = norm_token.endswith("/") or (
+            "." not in os.path.basename(norm_token.rstrip("/"))
+            and bool(_DELIVER_DIR_CUE_RE.search(local_ctx))
+        )
+        return "deliverable_dir" if is_dir else "deliverable_file"
+    return "neutral"
+
+
+def _classify_token_local_role(subclause: str, start: int, end: int) -> Literal["deliver", "aux", "conflict", "neutral"]:
+    """Backward-compatible wrapper mapping fine-grained L1 roles to legacy 4-way role."""
+    role = _classify_token_local_role_v2(subclause, start, end, "")
+    if role in {"deliverable_file", "deliverable_dir"}:
+        return "deliver"
+    if role == "auxiliary":
+        return "aux"
+    if role == "ambiguous":
+        return "conflict"
+    return "neutral"
+
+
+def _normalize_candidate_token_v1(raw: str) -> str | None:
+    """Exact frozen v1 token normalizer (`066ae5c`) for always_report_v1 parity (P0.1)."""
     token = raw.strip().strip("\"'()[]{}<>,;:!?")
     if not token or "://" in token or " " in token or "\t" in token:
         return None
@@ -1861,7 +2370,6 @@ def _normalize_candidate_token(raw: str) -> str | None:
             return None
         parts = [p for p in stripped.split("/") if p]
         if len(parts) == 1:
-            # Allow explicit non-system output directories such as `/output/` (P1.4).
             if stripped in _DISALLOWED_SINGLE_SEGMENT_ROOTS or not had_trailing_slash:
                 return None
             return stripped + "/"
@@ -1873,25 +2381,28 @@ def _normalize_candidate_token(raw: str) -> str | None:
     ext = token.rsplit(".", 1)[-1].lower()
     if ext not in _KNOWN_FILE_EXTENSIONS:
         return None
-    # Reject bare numeric strings like 1.0 or 4.1.0.
     if all(ch.isdigit() or ch == "." for ch in token):
         return None
     return token
 
 
-def _classify_token_local_role(subclause: str, start: int, end: int) -> Literal["deliver", "aux", "conflict", "neutral"]:
-    """Determine whether a specific path token in `subclause` is bound to delivery or auxiliary role."""
+def _classify_token_local_role_v1(
+    subclause: str, start: int, end: int
+) -> Literal["deliver", "aux", "conflict", "neutral"]:
+    """Exact frozen v1 local role classifier (`066ae5c`) for always_report_v1 parity (P0.1)."""
     left = subclause[max(0, start - 64) : start]
     right = subclause[end : min(len(subclause), end + 48)]
     local_ctx = f"{left} {right}"
     has_aux = bool(_AUX_CLAUSE_RE.search(local_ctx))
-    # Avoid treating "do not deliver" as a delivery binding.
-    deliver_probe = re.sub(r"(?i)\bdo\s+not\s+deliver\b|\bnot\s+a\s+deliverable\b|不作为交付|非交付", " ", local_ctx)
-    has_deliver = bool(_DELIVER_ROLE_RE.search(deliver_probe))
+    deliver_probe = re.sub(
+        r"(?i)\bdo\s+not\s+deliver\b|\bnot\s+a\s+deliverable\b|不作为交付|非交付", " ", local_ctx
+    )
+    has_deliver = bool(_DELIVER_ROLE_V1_RE.search(deliver_probe))
     if has_aux and has_deliver:
-        # Check which cue is closer to the token itself (left phrase directly preceding token wins).
         left_aux = bool(_AUX_CLAUSE_RE.search(left))
-        left_deliv = bool(_DELIVER_ROLE_RE.search(re.sub(r"(?i)\bdo\s+not\s+deliver\b", " ", left)))
+        left_deliv = bool(
+            _DELIVER_ROLE_V1_RE.search(re.sub(r"(?i)\bdo\s+not\s+deliver\b", " ", left))
+        )
         if left_aux and not left_deliv:
             return "aux"
         if left_deliv and not left_aux:
@@ -1904,8 +2415,8 @@ def _classify_token_local_role(subclause: str, start: int, end: int) -> Literal[
     return "neutral"
 
 
-def extract_task_candidate_scope(instruction: str) -> TaskCandidateScope:
-    """Deterministically extract deliverable & auxiliary paths with per-token role binding (P0.2 / P1.4)."""
+def extract_task_candidate_scope_v1(instruction: str) -> TaskCandidateScope:
+    """Exact frozen v1 task scope extractor (`066ae5c`) preserving always_report_v1 behavior (P0.1)."""
     text = instruction or ""
     if not text.strip():
         return TaskCandidateScope()
@@ -1920,22 +2431,20 @@ def extract_task_candidate_scope(instruction: str) -> TaskCandidateScope:
     for clause in clauses:
         if not clause.strip():
             continue
-        subclauses = [sc.strip() for sc in _SUBCLAUSE_SPLIT_RE.split(clause) if sc.strip()]
+        subclauses = [sc.strip() for sc in _SUBCLAUSE_SPLIT_V1_RE.split(clause) if sc.strip()]
         for sc in subclauses:
-            matches = list(_PATH_TOKEN_RE.finditer(sc))
+            matches = list(_PATH_TOKEN_V1_RE.finditer(sc))
             for idx_m, match in enumerate(matches):
                 raw_tok = match.group(1) or match.group(2) or match.group(3) or ""
-                norm = _normalize_candidate_token(raw_tok)
+                norm = _normalize_candidate_token_v1(raw_tok)
                 if norm is None:
                     continue
-                # Bound local window by neighboring path tokens in the same subclause so two paths
-                # in one subclause never contaminate each other's role!
                 win_start = matches[idx_m - 1].end() if idx_m > 0 else 0
                 win_end = matches[idx_m + 1].start() if idx_m + 1 < len(matches) else len(sc)
                 local_slice = sc[win_start:win_end]
                 rel_start = match.start() - win_start
                 rel_end = match.end() - win_start
-                role = _classify_token_local_role(local_slice, rel_start, rel_end)
+                role = _classify_token_local_role_v1(local_slice, rel_start, rel_end)
 
                 if role == "aux":
                     if norm not in explicit_aux:
@@ -1944,7 +2453,6 @@ def extract_task_candidate_scope(instruction: str) -> TaskCandidateScope:
                 if role == "conflict":
                     if norm not in conflicts:
                         conflicts.append(norm)
-                    # Conservative: conflicted path is NOT deterministically excluded as auxiliary.
                     continue
 
                 if norm.startswith("/"):
@@ -1960,8 +2468,6 @@ def extract_task_candidate_scope(instruction: str) -> TaskCandidateScope:
                     if norm not in explicit_paths:
                         explicit_paths.append(norm)
 
-    # Full-path exact matching ONLY when reconciling explicit deliverables vs explicit auxiliaries
-    # (so `tools/check.py` NEVER cancels `src/check.py`; P0.2!).
     aux_exact = set(explicit_aux)
     deliv_exact = set(explicit_paths)
     overlap = aux_exact & deliv_exact
@@ -1971,8 +2477,6 @@ def extract_task_candidate_scope(instruction: str) -> TaskCandidateScope:
 
     filtered_explicit = [p for p in explicit_paths if p not in aux_exact]
     filtered_external = [p for p in explicit_external if p not in aux_exact]
-    # Only promote bare filenames (without directory separator) into basename overrides so
-    # `src/check.py` doesn't accidentally override `tools/check.py`.
     basenames = tuple(
         dict.fromkeys(
             os.path.basename(p.rstrip("/"))
@@ -1989,6 +2493,289 @@ def extract_task_candidate_scope(instruction: str) -> TaskCandidateScope:
         scope_parse_conflict=bool(conflicts),
         conflicting_paths=tuple(dict.fromkeys(conflicts)),
     )
+
+
+def extract_task_candidate_scope_v2(
+    instruction: str,
+    *,
+    trusted_installed_targets: Sequence[str] = (),
+) -> TaskCandidateScope:
+    """Evidence-v2 task scope extractor with 7-role clause binding and L1/L2 boundaries."""
+    text = instruction or ""
+    if not text.strip():
+        return TaskCandidateScope()
+
+    closed_scope = bool(_CLOSED_SCOPE_RE.search(text))
+    explicit_paths: list[str] = []
+    explicit_deliverable_dirs: list[str] = []
+    explicit_external: list[str] = []
+    explicit_aux: list[str] = []
+    explicit_readonly: list[str] = []
+    explicit_refs: list[str] = []
+    explicit_forbidden: list[str] = []
+    conflicts: list[str] = []
+
+    clauses = re.split(r"[\n。！？!?;]+|(?<!\d)\.(?:\s+|$)|[，,]\s*", text)
+    for clause in clauses:
+        if not clause.strip():
+            continue
+        subclauses = [sc.strip() for sc in _SUBCLAUSE_SPLIT_RE.split(clause) if sc.strip()]
+        inherited_deliver = False
+        inherited_forbidden = False
+        inherited_readonly = False
+        for sc in subclauses:
+            clause_has_forbidden = bool(_FORBIDDEN_ACCESS_RE.search(sc))
+            sc_has_own_cue = bool(
+                clause_has_forbidden
+                or _AUX_CLAUSE_RE.search(sc)
+                or _READONLY_INPUT_RE.search(sc)
+                or _REFERENCE_ONLY_RE.search(sc)
+                or _DELIVER_ROLE_RE.search(_NEGATED_DELIVER_RE.sub(" ", sc))
+            )
+            matches = list(_PATH_TOKEN_RE.finditer(sc))
+            for idx_m, match in enumerate(matches):
+                raw_tok = match.group(1) or match.group(2) or match.group(3) or match.group(4) or ""
+                win_start = matches[idx_m - 1].end() if idx_m > 0 else 0
+                win_end = matches[idx_m + 1].start() if idx_m + 1 < len(matches) else len(sc)
+                local_slice = sc[win_start:win_end]
+                rel_start = match.start() - win_start
+                rel_end = match.end() - win_start
+
+                # Parse forbidden tokens even if they point under system paths so we record & prune them.
+                is_local_forbidden = (clause_has_forbidden and bool(_FORBIDDEN_ACCESS_RE.search(local_slice))) or (
+                    not sc_has_own_cue and inherited_forbidden
+                )
+                norm = _normalize_candidate_token(
+                    raw_tok, allow_forbidden_system=is_local_forbidden
+                )
+                if norm is None:
+                    continue
+
+                role = _classify_token_local_role_v2(local_slice, rel_start, rel_end, norm)
+                if role == "neutral" and not sc_has_own_cue:
+                    if inherited_forbidden:
+                        role = "forbidden"
+                    elif inherited_readonly:
+                        role = "readonly_input"
+                    elif inherited_deliver:
+                        role = "deliverable_dir" if norm.endswith("/") else "deliverable_file"
+
+                if role == "forbidden":
+                    inherited_forbidden = True
+                    inherited_deliver = False
+                    inherited_readonly = False
+                    if norm not in explicit_forbidden:
+                        explicit_forbidden.append(norm)
+                    if norm.startswith("/app/"):
+                        rel_f = norm[len("/app/") :]
+                        if rel_f and rel_f not in explicit_forbidden:
+                            explicit_forbidden.append(rel_f)
+                    continue
+
+                if role == "auxiliary":
+                    inherited_deliver = False
+                    inherited_forbidden = False
+                    inherited_readonly = False
+                    if norm not in explicit_aux:
+                        explicit_aux.append(norm)
+                    continue
+
+                if role == "ambiguous":
+                    if norm not in conflicts:
+                        conflicts.append(norm)
+                    continue
+
+                if role == "reference_only":
+                    inherited_deliver = False
+                    if norm not in explicit_refs:
+                        explicit_refs.append(norm)
+                    continue
+
+                if role == "readonly_input":
+                    inherited_readonly = True
+                    inherited_deliver = False
+                    inherited_forbidden = False
+                    if norm not in explicit_readonly:
+                        explicit_readonly.append(norm)
+                    if norm.startswith("/app/"):
+                        rel_ro = norm[len("/app/") :]
+                        if rel_ro and rel_ro not in explicit_readonly:
+                            explicit_readonly.append(rel_ro)
+                    continue
+
+                # Positive deliverable OR neutral mention.
+                is_positive_deliver = role in {"deliverable_file", "deliverable_dir"}
+                if is_positive_deliver:
+                    inherited_deliver = True
+                    inherited_forbidden = False
+                    inherited_readonly = False
+                if norm.endswith("/") and is_positive_deliver:
+                    if norm not in explicit_deliverable_dirs:
+                        explicit_deliverable_dirs.append(norm)
+                    if norm.startswith("/app/"):
+                        rel_d = norm[len("/app/") :]
+                        if rel_d and rel_d not in explicit_deliverable_dirs:
+                            explicit_deliverable_dirs.append(rel_d)
+
+                if norm.startswith("/") or (
+                    len(norm) >= 3 and norm[0].isalpha() and norm[1:3] == ":/"
+                ):
+                    # L1: External targets (outside /app) MUST have positive delivery intent AND pass safety checks.
+                    is_app_path = norm == "/app" or norm.startswith("/app/")
+                    if is_app_path:
+                        rel_app = norm[len("/app/") :]
+                        if rel_app and rel_app not in explicit_paths:
+                            explicit_paths.append(rel_app)
+                        if norm not in explicit_paths:
+                            explicit_paths.append(norm)
+                    else:
+                        if is_positive_deliver and not _has_sensitive_segment(norm):
+                            if norm not in explicit_external:
+                                explicit_external.append(norm)
+                            if norm not in explicit_paths:
+                                explicit_paths.append(norm)
+                        else:
+                            # Neutral external mention is treated as reference only — NEVER authorized!
+                            if norm not in explicit_refs:
+                                explicit_refs.append(norm)
+                else:
+                    if norm.endswith("/") and not is_positive_deliver:
+                        if norm not in explicit_refs:
+                            explicit_refs.append(norm)
+                    elif norm not in explicit_paths:
+                        explicit_paths.append(norm)
+
+    # Reconcile conflicts conservatively: forbidden ALWAYS wins over everything;
+    # parent/child conflict between forbidden and deliverable also keeps forbidden protected.
+    forbidden_set = tuple(dict.fromkeys(explicit_forbidden))
+
+    def _is_forbidden(path_str: str) -> bool:
+        p = path_str.rstrip("/")
+        return any(_is_path_under_prefix(p, f) for f in forbidden_set)
+
+    aux_exact = set(explicit_aux)
+    deliv_exact = set(explicit_paths)
+    overlap = aux_exact & deliv_exact
+    for item in sorted(overlap):
+        if item not in conflicts:
+            conflicts.append(item)
+
+    filtered_explicit = [
+        p for p in explicit_paths if p not in aux_exact and not _is_forbidden(p)
+    ]
+    filtered_external = [
+        p for p in explicit_external if p not in aux_exact and not _is_forbidden(p)
+    ]
+    filtered_dirs = [
+        d for d in explicit_deliverable_dirs if d not in aux_exact and not _is_forbidden(d)
+    ]
+    filtered_readonly = [
+        r for r in explicit_readonly if r not in deliv_exact and not _is_forbidden(r)
+    ]
+
+    # L2: Detect unlocated installed-package modification mentions when no trusted target was supplied.
+    unlocated_installed: list[str] = []
+    if _INSTALLED_PACKAGE_MENTION_RE.search(text) and not trusted_installed_targets:
+        # Check if any authorized external target already points into site-packages/dist-packages.
+        has_site_target = any(
+            "site-packages" in p or "dist-packages" in p for p in filtered_external
+        )
+        if not has_site_target:
+            unlocated_installed.append("installed_package_target_unlocated")
+
+    basenames = tuple(
+        dict.fromkeys(
+            os.path.basename(p.rstrip("/"))
+            for p in filtered_explicit
+            if "/" not in p.rstrip("/") and not p.endswith("/")
+        )
+    )
+    return TaskCandidateScope(
+        explicit_paths=tuple(dict.fromkeys(filtered_explicit)),
+        explicit_basenames=basenames,
+        explicit_external_paths=tuple(dict.fromkeys(filtered_external)),
+        explicit_auxiliary_paths=tuple(dict.fromkeys(p for p in explicit_aux if p not in overlap)),
+        closed_deliverable_scope=closed_scope,
+        scope_parse_conflict=bool(conflicts),
+        conflicting_paths=tuple(dict.fromkeys(conflicts)),
+        explicit_deliverable_dirs=tuple(dict.fromkeys(filtered_dirs)),
+        explicit_readonly_inputs=tuple(dict.fromkeys(filtered_readonly)),
+        explicit_reference_paths=tuple(dict.fromkeys(explicit_refs)),
+        explicit_forbidden_paths=forbidden_set,
+        unlocated_installed_targets=tuple(unlocated_installed),
+    )
+
+
+def extract_task_candidate_scope(
+    instruction: str,
+    *,
+    review_profile: CriticReviewProfile | None = None,
+    trusted_installed_targets: Sequence[str] = (),
+) -> TaskCandidateScope:
+    """Profile-dispatched task candidate scope extractor (v1 frozen vs v2 L1/L2; P0.1)."""
+    if review_profile == "evidence_v2" or trusted_installed_targets:
+        return extract_task_candidate_scope_v2(
+            instruction,
+            trusted_installed_targets=trusted_installed_targets,
+        )
+    return extract_task_candidate_scope_v1(instruction)
+
+
+def freeze_target_plan_and_scope(
+    instruction: str,
+    *,
+    review_profile: CriticReviewProfile | None,
+    allowed_external_roots: Sequence[str] = (),
+    trusted_installed_targets: Sequence[str] = (),
+) -> tuple[TaskCandidateScope, TargetProbePlan | None]:
+    """Atomically freeze TaskCandidateScope and TargetProbePlan before T0 (P0.1 / P0.5).
+
+    - v1 (`review_profile is None`): strictly uses frozen v1 scope extractor and returns `None` plan.
+    - v2 (`review_profile == "evidence_v2"`): freezes both scope and security-checked TargetProbePlan
+      so untrusted external targets and unlocated installed targets stay consistently visible across
+      T0, R1, R2, audit probes, and final candidate classification.
+    """
+    if review_profile != "evidence_v2":
+        return extract_task_candidate_scope_v1(instruction), None
+
+    raw_scope = extract_task_candidate_scope_v2(
+        instruction,
+        trusted_installed_targets=trusted_installed_targets,
+    )
+    plan = resolve_authorized_target_plan(
+        raw_scope,
+        allowed_external_roots=allowed_external_roots,
+        trusted_installed_targets=trusted_installed_targets,
+    )
+    auth_ext_set = set(plan.authorized_external_targets)
+    untrusted_ext = tuple(
+        p for p in raw_scope.explicit_external_paths if p not in auth_ext_set
+    )
+    # Reconcile installed target coverage strictly against actually authorized plan.installed_targets.
+    unlocated_inst = raw_scope.unlocated_installed_targets
+    if plan.installed_targets:
+        unlocated_inst = ()
+    elif _INSTALLED_PACKAGE_MENTION_RE.search(instruction or "") and not any(
+        "site-packages" in p or "dist-packages" in p for p in plan.authorized_external_targets
+    ):
+        unlocated_inst = ("installed_package_target_unlocated",)
+
+    frozen_scope = TaskCandidateScope(
+        explicit_paths=raw_scope.explicit_paths,
+        explicit_basenames=raw_scope.explicit_basenames,
+        explicit_external_paths=plan.authorized_external_targets,
+        explicit_auxiliary_paths=raw_scope.explicit_auxiliary_paths,
+        closed_deliverable_scope=raw_scope.closed_deliverable_scope,
+        scope_parse_conflict=raw_scope.scope_parse_conflict,
+        conflicting_paths=raw_scope.conflicting_paths,
+        explicit_deliverable_dirs=raw_scope.explicit_deliverable_dirs,
+        explicit_readonly_inputs=raw_scope.explicit_readonly_inputs,
+        explicit_reference_paths=raw_scope.explicit_reference_paths,
+        explicit_forbidden_paths=raw_scope.explicit_forbidden_paths,
+        unlocated_installed_targets=unlocated_inst,
+        untrusted_external_targets=untrusted_ext,
+    )
+    return frozen_scope, plan
 
 
 def sanitize_workspace_inventory(inventory_text: str) -> str:
@@ -2010,7 +2797,7 @@ def sanitize_workspace_inventory(inventory_text: str) -> str:
 # Candidate Content Manifest & T0 Provenance Probe (P0.1 / P0.3 / P2.1)
 # ---------------------------------------------------------------------------
 
-_CANDIDATE_MANIFEST_PROBE_TEMPLATE = """python3 - <<'PY'
+_CANDIDATE_MANIFEST_PROBE_V1_TEMPLATE = """python3 - <<'PY'
 import hashlib, json, os, stat, time
 
 SKIP_DIRS = {{
@@ -2295,14 +3082,512 @@ print("{separator}")
 print(json.dumps(out, sort_keys=True, ensure_ascii=False))
 PY"""
 
+_CANDIDATE_MANIFEST_PROBE_TEMPLATE = """python3 - <<'PY'
+import errno, hashlib, io, json, os, re, stat, time, zipfile
 
-def build_candidate_manifest_probe_script(
+SKIP_DIRS = {{
+    ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".tox", ".nox", ".hypothesis", "node_modules", ".venv", "venv", ".sw_scratch",
+}}
+AUX_SUFFIXES = (".pyc", ".pyo", ".log", ".tmp", ".swp", ".swo", "~")
+AUX_NAMES = {{".DS_Store", "Thumbs.db"}}
+_SIG_MAX_BYTES = 524288
+_SIG_DOC_EXTS = {{".md", ".rst", ".txt", ".adoc"}}
+_SIG_FMT_NAMES = {{"makefile", "dockerfile", "cmakelists.txt", "justfile"}}
+_SIG_FMT_EXTS = {{".yaml", ".yml", ".tsv", ".csv", ".toml", ".ini", ".cfg", ".conf", ".json", ".jsonl", ".xml"}}
+_SIG_SHEET_EXTS = {{".xlsx", ".xlsm", ".ods"}}
+_SIG_SRC_EXTS = {{".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs", ".go", ".java", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".sh", ".bash", ".zsh", ".sql", ".r", ".jl", ".rb", ".php", ".cs", ".swift", ".kt", ".scala", ".lua", ".pl", ".html", ".htm", ".css", ".scss"}}
+_SIG_DIR_RE = re.compile(r"(?m)(?:^#!|coding[:=]\\s*[-\\w.]+|type:\\s*ignore|noqa|pragma:|pylint:|mypy:|ruff:|//go:generate|//go:build|#pragma\\b|__future__)")
+EXPLICIT_INCLUDE_PATHS = set({explicit_paths_json})
+EXPLICIT_INCLUDE_BASENAMES = set({explicit_basenames_json})
+EXPLICIT_DELIVERABLE_DIRS = {explicit_deliverable_dirs_json}
+EXTRA_TARGET_PATHS = {extra_target_paths_json}
+INSTALLED_TARGET_PATHS = {installed_target_paths_json}
+FORBIDDEN_PATHS = {forbidden_paths_json}
+ALLOWED_EXTERNAL_ROOTS = {allowed_external_roots_json}
+MAX_FILES = {max_files}
+MAX_DEPTH = {max_depth}
+MAX_TOTAL_BYTES = {max_total_bytes}
+MAX_SINGLE_BYTES = {max_single_bytes}
+MAX_SECONDS = {max_seconds}
+
+started = time.monotonic()
+pwd = os.path.abspath(os.getcwd())
+if pwd in ("/", "/tmp", "/root"):
+    out = {{"roots": [], "entries": {{}}, "complete": False, "truncated": False, "read_errors": 0, "coverage_gaps": ["unsafe_pwd_root"], "external_symlinks": []}}
+    print("{separator}")
+    print(json.dumps(out, sort_keys=True, ensure_ascii=False))
+    raise SystemExit(0)
+
+root_real = os.path.realpath(pwd)
+roots = [pwd]
+entries = {{}}
+static_signatures = {{}}
+coverage_gaps = []
+external_symlinks = []
+read_errors = 0
+truncated = False
+total_hashed = 0
+
+def _norm_slash(p):
+    return p.replace("\\\\", "/").rstrip("/")
+
+_FORBIDDEN_NORMS = []
+for _fp in FORBIDDEN_PATHS:
+    if isinstance(_fp, str) and _fp.strip():
+        _n = _norm_slash(_fp.strip())
+        if _n:
+            _FORBIDDEN_NORMS.append(_n)
+
+_DELIV_DIR_NORMS = []
+for _dd in EXPLICIT_DELIVERABLE_DIRS:
+    if isinstance(_dd, str) and _dd.strip():
+        _n = _norm_slash(_dd.strip())
+        if _n:
+            _DELIV_DIR_NORMS.append(_n)
+            if _n.startswith("/app/"):
+                _DELIV_DIR_NORMS.append(_n[len("/app/"):])
+
+def _is_forbidden_path(abs_p, rel_p=None):
+    ap = _norm_slash(abs_p)
+    rp = _norm_slash(rel_p) if rel_p else ""
+    for fp in _FORBIDDEN_NORMS:
+        if fp.startswith("/"):
+            if ap == fp or ap.startswith(fp + "/"):
+                return True
+        elif rp:
+            if rp == fp or rp.startswith(fp + "/"):
+                return True
+    return False
+
+def _parent_has_symlink(abs_p, stop_at=None):
+    cur = os.path.dirname(os.path.abspath(abs_p))
+    stop = os.path.abspath(stop_at) if stop_at else None
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if stop is not None and cur == stop:
+            return False
+        try:
+            if os.path.islink(cur):
+                return True
+        except OSError:
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+def _stream_sha256_safe(path, label, expected_st):
+    global total_hashed, read_errors, truncated
+    size = expected_st.st_size
+    if size > MAX_SINGLE_BYTES:
+        coverage_gaps.append(f"oversized:{{label}}")
+        return None
+    if total_hashed + size > MAX_TOTAL_BYTES:
+        truncated = True
+        coverage_gaps.append("total_hash_bytes_limit")
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = None
+    try:
+        fd = os.open(path, flags)
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            coverage_gaps.append(f"special_file:{{label}}")
+            return None
+        if fst.st_ino and expected_st.st_ino and (fst.st_ino != expected_st.st_ino or fst.st_dev != expected_st.st_dev):
+            coverage_gaps.append(f"race_changed:{{label}}")
+            return None
+        h = hashlib.sha256()
+        read_bytes = 0
+        sig_buf = bytearray()
+        sig_too_big = False
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            read_bytes += len(chunk)
+            if read_bytes > MAX_SINGLE_BYTES:
+                coverage_gaps.append(f"oversized:{{label}}")
+                return None
+            h.update(chunk)
+            if not sig_too_big:
+                if len(sig_buf) + len(chunk) <= _SIG_MAX_BYTES:
+                    sig_buf.extend(chunk)
+                else:
+                    sig_too_big = True
+                    sig_buf.clear()
+        total_hashed += read_bytes
+        digest_hex = h.hexdigest()
+        if not sig_too_big and len(static_signatures) < 512:
+            raw_b = bytes(sig_buf)
+            ext_l = os.path.splitext(label)[1].lower()
+            base_l = os.path.basename(label).lower()
+            if ext_l in _SIG_SHEET_EXTS:
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw_b), "r") as zf:
+                        f_bits, v_bits = [], []
+                        for mem in sorted(zf.namelist()):
+                            if mem.startswith("xl/worksheets/") and mem.endswith(".xml"):
+                                xt = zf.read(mem).decode("utf-8", "ignore")
+                                f_bits.append(mem + ":" + ",".join(re.findall(r"<f[^>]*>.*?</f>", xt, re.S)))
+                                v_bits.append(mem + ":" + ",".join(re.findall(r"<v[^>]*>.*?</v>", xt, re.S)))
+                        static_signatures[label] = {{
+                            "kind": "spreadsheet",
+                            "raw_sha256": digest_hex,
+                            "formula_sha256": hashlib.sha256("\\n".join(f_bits).encode("utf-8")).hexdigest(),
+                            "value_sha256": hashlib.sha256("\\n".join(v_bits).encode("utf-8")).hexdigest(),
+                        }}
+                except Exception:
+                    static_signatures[label] = {{"kind": "binary_unknown", "raw_sha256": digest_hex}}
+            elif b"\\x00" in raw_b[:8192]:
+                static_signatures[label] = {{"kind": "binary_unknown", "raw_sha256": digest_hex}}
+            else:
+                try:
+                    txt = raw_b.decode("utf-8")
+                    dirs_found = sorted(set(_SIG_DIR_RE.findall(txt)))[:24]
+                    if base_l in _SIG_FMT_NAMES or ext_l in _SIG_FMT_EXTS:
+                        static_signatures[label] = {{"kind": "structured_or_format_sensitive", "raw_sha256": digest_hex, "directives": dirs_found}}
+                    elif ext_l in _SIG_DOC_EXTS:
+                        static_signatures[label] = {{"kind": "docs", "raw_sha256": digest_hex, "directives": dirs_found}}
+                    elif ext_l in _SIG_SRC_EXTS:
+                        if ext_l in (".py", ".pyi"):
+                            import io as _io, tokenize as _tok
+                            try:
+                                _parts = []
+                                for _t in _tok.generate_tokens(_io.StringIO(txt).readline):
+                                    if _t.type in (_tok.NL, _tok.ENCODING, _tok.ENDMARKER):
+                                        continue
+                                    if _t.type == _tok.COMMENT and not _SIG_DIR_RE.search(_t.string):
+                                        continue
+                                    _parts.append(f"{{_t.type}}:{{_t.string}}")
+                                static_signatures[label] = {{
+                                    "kind": "source",
+                                    "raw_sha256": digest_hex,
+                                    "code_only_sha256": hashlib.sha256("\\n".join(_parts).encode("utf-8")).hexdigest(),
+                                    "directives": dirs_found,
+                                }}
+                            except Exception:
+                                static_signatures[label] = {{"kind": "source_unparsed", "raw_sha256": digest_hex, "directives": dirs_found}}
+                        elif ext_l in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".java", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".cs", ".swift", ".kt", ".scala", ".rs"):
+                            nc = []
+                            for ln in txt.splitlines():
+                                st_ln = ln.strip()
+                                if not st_ln:
+                                    continue
+                                if st_ln.startswith("//") and not st_ln.startswith("///") and not st_ln.startswith("//!") and not _SIG_DIR_RE.search(st_ln):
+                                    continue
+                                nc.append(ln)
+                            static_signatures[label] = {{
+                                "kind": "source",
+                                "raw_sha256": digest_hex,
+                                "code_only_sha256": hashlib.sha256("\\n".join(nc).encode("utf-8")).hexdigest(),
+                                "directives": dirs_found,
+                            }}
+                        else:
+                            static_signatures[label] = {{
+                                "kind": "source",
+                                "raw_sha256": digest_hex,
+                                "code_only_sha256": digest_hex,
+                                "directives": dirs_found,
+                            }}
+                except UnicodeDecodeError:
+                    static_signatures[label] = {{"kind": "binary_unknown", "raw_sha256": digest_hex}}
+        return digest_hex
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP,):
+            external_symlinks.append(label)
+            coverage_gaps.append(f"symlink_race:{{label}}")
+        elif exc.errno in (errno.EACCES, errno.EPERM):
+            read_errors += 1
+            coverage_gaps.append(f"permission_denied:{{label}}")
+        elif exc.errno == errno.ENOENT:
+            coverage_gaps.append(f"race_deleted:{{label}}")
+        else:
+            read_errors += 1
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+def _is_explicitly_included(rel_p, name):
+    if (
+        rel_p in EXPLICIT_INCLUDE_PATHS
+        or ("/" + rel_p) in EXPLICIT_INCLUDE_PATHS
+        or name in EXPLICIT_INCLUDE_BASENAMES
+    ):
+        return True
+    rp = _norm_slash(rel_p)
+    for ddir in _DELIV_DIR_NORMS:
+        if rp == ddir or rp.startswith(ddir + "/"):
+            return True
+    return False
+
+def _is_aux(rel_p, name):
+    if _is_explicitly_included(rel_p, name):
+        return False
+    if name in AUX_NAMES:
+        return True
+    lower = name.lower()
+    return any(lower.endswith(sfx) for sfx in AUX_SUFFIXES)
+
+def _on_err(_exc):
+    global read_errors
+    read_errors += 1
+
+for cur, dirs, files in os.walk(pwd, topdown=True, followlinks=False, onerror=_on_err):
+    if time.monotonic() - started > MAX_SECONDS:
+        truncated = True
+        coverage_gaps.append("time_budget_exceeded")
+        break
+    rel_cur = os.path.relpath(cur, pwd)
+    depth = 0 if rel_cur == "." else rel_cur.count(os.sep) + 1
+    if depth >= MAX_DEPTH:
+        if dirs:
+            truncated = True
+            coverage_gaps.append(f"max_depth:{{rel_cur}}")
+        dirs[:] = []
+    else:
+        kept_dirs = []
+        for d in sorted(dirs):
+            if d in SKIP_DIRS:
+                continue
+            dpath = os.path.join(cur, d)
+            rel_p = os.path.relpath(dpath, pwd).replace("\\\\", "/")
+            if _is_forbidden_path(dpath, rel_p):
+                continue
+            if os.path.islink(dpath):
+                if len(entries) >= MAX_FILES:
+                    truncated = True
+                    coverage_gaps.append("max_files_limit")
+                    break
+                try:
+                    target = os.readlink(dpath)
+                    resolved = os.path.realpath(dpath)
+                except OSError:
+                    read_errors += 1
+                    continue
+                if not (resolved == root_real or resolved.startswith(root_real + os.sep)):
+                    external_symlinks.append(rel_p)
+                    coverage_gaps.append(f"external_symlink:{{rel_p}}")
+                entries[rel_p] = ["symlink", 0, hashlib.sha256(target.encode("utf-8", "surrogateescape")).hexdigest(), False]
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+
+    for name in sorted(files):
+        if time.monotonic() - started > MAX_SECONDS:
+            truncated = True
+            coverage_gaps.append("time_budget_exceeded")
+            break
+        fpath = os.path.join(cur, name)
+        rel_p = os.path.relpath(fpath, pwd).replace("\\\\", "/")
+        if _is_forbidden_path(fpath, rel_p):
+            continue
+        if _is_aux(rel_p, name):
+            continue
+        if len(entries) >= MAX_FILES:
+            truncated = True
+            coverage_gaps.append("max_files_limit")
+            break
+        try:
+            st = os.lstat(fpath)
+        except OSError:
+            read_errors += 1
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                target = os.readlink(fpath)
+                resolved = os.path.realpath(fpath)
+            except OSError:
+                read_errors += 1
+                continue
+            if not (resolved == root_real or resolved.startswith(root_real + os.sep)):
+                external_symlinks.append(rel_p)
+                coverage_gaps.append(f"external_symlink:{{rel_p}}")
+            entries[rel_p] = ["symlink", 0, hashlib.sha256(target.encode("utf-8", "surrogateescape")).hexdigest(), False]
+        elif stat.S_ISREG(st.st_mode):
+            digest_hex = _stream_sha256_safe(fpath, rel_p, st)
+            is_exec = bool(st.st_mode & 0o111)
+            entries[rel_p] = ["file", st.st_size, digest_hex, is_exec]
+        else:
+            coverage_gaps.append(f"special_file:{{rel_p}}")
+    if truncated:
+        break
+
+def _scan_authorized_target(raw_target, *, allow_inside_pwd=False):
+    global truncated, read_errors
+    if truncated or time.monotonic() - started > MAX_SECONDS:
+        return
+    if not isinstance(raw_target, str) or not os.path.isabs(raw_target):
+        return
+    abs_target = os.path.abspath(raw_target)
+    if _is_forbidden_path(abs_target):
+        return
+    if not allow_inside_pwd and (abs_target == pwd or abs_target.startswith(pwd + os.sep)):
+        return
+    if ALLOWED_EXTERNAL_ROOTS:
+        nt = _norm_slash(abs_target)
+        if not any(nt == _norm_slash(r) or nt.startswith(_norm_slash(r) + "/") for r in ALLOWED_EXTERNAL_ROOTS):
+            coverage_gaps.append("target_outside_allowed_roots")
+            return
+    norm_target = _norm_slash(abs_target)
+    if _parent_has_symlink(abs_target):
+        coverage_gaps.append(f"symlink_parent:{{norm_target}}")
+        return
+    if not os.path.lexists(abs_target):
+        return
+    if abs_target not in roots:
+        roots.append(abs_target)
+    try:
+        st = os.lstat(abs_target)
+    except OSError as exc:
+        read_errors += 1
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            coverage_gaps.append(f"permission_denied:{{norm_target}}")
+        return
+    key = norm_target
+    if stat.S_ISLNK(st.st_mode):
+        if len(entries) >= MAX_FILES:
+            truncated = True
+            coverage_gaps.append("max_files_limit")
+            return
+        try:
+            target = os.readlink(abs_target)
+        except OSError:
+            read_errors += 1
+            return
+        external_symlinks.append(key)
+        coverage_gaps.append(f"external_symlink:{{key}}")
+        entries[key] = ["symlink", 0, hashlib.sha256(target.encode("utf-8", "surrogateescape")).hexdigest(), False]
+    elif stat.S_ISREG(st.st_mode):
+        if len(entries) >= MAX_FILES:
+            truncated = True
+            coverage_gaps.append("max_files_limit")
+            return
+        digest_hex = _stream_sha256_safe(abs_target, key, st)
+        is_exec = bool(st.st_mode & 0o111)
+        entries[key] = ["file", st.st_size, digest_hex, is_exec]
+    elif stat.S_ISDIR(st.st_mode):
+        target_real = os.path.realpath(abs_target)
+        for cur, dirs, files in os.walk(abs_target, topdown=True, followlinks=False, onerror=_on_err):
+            if time.monotonic() - started > MAX_SECONDS:
+                truncated = True
+                coverage_gaps.append("time_budget_exceeded")
+                break
+            rel_cur = os.path.relpath(cur, abs_target)
+            depth = 0 if rel_cur == "." else rel_cur.count(os.sep) + 1
+            if depth >= MAX_DEPTH:
+                if dirs:
+                    truncated = True
+                    coverage_gaps.append(f"max_depth:{{key}}/{{rel_cur}}")
+                dirs[:] = []
+            else:
+                kept_dirs = []
+                for d in sorted(dirs):
+                    if d in SKIP_DIRS:
+                        continue
+                    dpath = os.path.join(cur, d)
+                    if _is_forbidden_path(dpath):
+                        continue
+                    if os.path.islink(dpath):
+                        if len(entries) >= MAX_FILES:
+                            truncated = True
+                            coverage_gaps.append("max_files_limit")
+                            break
+                        try:
+                            target_l = os.readlink(dpath)
+                            resolved_l = os.path.realpath(dpath)
+                        except OSError:
+                            read_errors += 1
+                            continue
+                        dkey = dpath.replace("\\\\", "/")
+                        if not (resolved_l == target_real or resolved_l.startswith(target_real + os.sep)):
+                            external_symlinks.append(dkey)
+                            coverage_gaps.append(f"external_symlink:{{dkey}}")
+                        entries[dkey] = ["symlink", 0, hashlib.sha256(target_l.encode("utf-8", "surrogateescape")).hexdigest(), False]
+                        continue
+                    kept_dirs.append(d)
+                dirs[:] = kept_dirs
+            for name in sorted(files):
+                if time.monotonic() - started > MAX_SECONDS:
+                    truncated = True
+                    coverage_gaps.append("time_budget_exceeded")
+                    break
+                fpath = os.path.join(cur, name)
+                if _is_forbidden_path(fpath):
+                    continue
+                if len(entries) >= MAX_FILES:
+                    truncated = True
+                    coverage_gaps.append("max_files_limit")
+                    break
+                fkey = fpath.replace("\\\\", "/")
+                try:
+                    fst = os.lstat(fpath)
+                except OSError:
+                    read_errors += 1
+                    continue
+                if stat.S_ISLNK(fst.st_mode):
+                    try:
+                        target_l = os.readlink(fpath)
+                        resolved_l = os.path.realpath(fpath)
+                    except OSError:
+                        read_errors += 1
+                        continue
+                    if not (resolved_l == target_real or resolved_l.startswith(target_real + os.sep)):
+                        external_symlinks.append(fkey)
+                        coverage_gaps.append(f"external_symlink:{{fkey}}")
+                    entries[fkey] = ["symlink", 0, hashlib.sha256(target_l.encode("utf-8", "surrogateescape")).hexdigest(), False]
+                elif stat.S_ISREG(fst.st_mode):
+                    digest_hex = _stream_sha256_safe(fpath, fkey, fst)
+                    is_exec = bool(fst.st_mode & 0o111)
+                    entries[fkey] = ["file", fst.st_size, digest_hex, is_exec]
+                else:
+                    coverage_gaps.append(f"special_file:{{fkey}}")
+            if truncated:
+                break
+    else:
+        coverage_gaps.append(f"special_file:{{key}}")
+
+for _raw_target in EXTRA_TARGET_PATHS:
+    _scan_authorized_target(_raw_target, allow_inside_pwd=False)
+for _raw_inst in INSTALLED_TARGET_PATHS:
+    _scan_authorized_target(_raw_inst, allow_inside_pwd=True)
+
+complete = (
+    (not truncated)
+    and read_errors == 0
+    and len(external_symlinks) == 0
+    and len(coverage_gaps) == 0
+)
+out = {{
+    "roots": roots,
+    "entries": entries,
+    "static_signatures": static_signatures,
+    "complete": complete,
+    "truncated": truncated,
+    "read_errors": read_errors,
+    "coverage_gaps": coverage_gaps[:50],
+    "external_symlinks": external_symlinks[:50],
+}}
+print("{separator}")
+print(json.dumps(out, sort_keys=True, ensure_ascii=False))
+PY"""
+
+
+def build_candidate_manifest_probe_script_v1(
     *,
     explicit_paths: Sequence[str] = (),
     explicit_basenames: Sequence[str] = (),
     extra_target_paths: Sequence[str] = (),
 ) -> str:
-    return _CANDIDATE_MANIFEST_PROBE_TEMPLATE.format(
+    """Exact frozen v1 candidate manifest probe script (`066ae5c`) for always_report_v1 parity (P0.1)."""
+    return _CANDIDATE_MANIFEST_PROBE_V1_TEMPLATE.format(
         explicit_paths_json=json.dumps(list(dict.fromkeys(explicit_paths)), ensure_ascii=False),
         explicit_basenames_json=json.dumps(
             list(dict.fromkeys(explicit_basenames)), ensure_ascii=False
@@ -2319,7 +3604,83 @@ def build_candidate_manifest_probe_script(
     )
 
 
-_CANDIDATE_MANIFEST_PROBE_SCRIPT = build_candidate_manifest_probe_script()
+def build_candidate_manifest_probe_script_v2(
+    *,
+    explicit_paths: Sequence[str] = (),
+    explicit_basenames: Sequence[str] = (),
+    extra_target_paths: Sequence[str] = (),
+    explicit_deliverable_dirs: Sequence[str] = (),
+    forbidden_paths: Sequence[str] = (),
+    installed_target_paths: Sequence[str] = (),
+    allowed_external_roots: Sequence[str] = (),
+) -> str:
+    """Evidence-v2 candidate manifest probe script with L1/L2 pre-pruning and P1.4 static signatures."""
+    return _CANDIDATE_MANIFEST_PROBE_TEMPLATE.format(
+        explicit_paths_json=json.dumps(list(dict.fromkeys(explicit_paths)), ensure_ascii=False),
+        explicit_basenames_json=json.dumps(
+            list(dict.fromkeys(explicit_basenames)), ensure_ascii=False
+        ),
+        explicit_deliverable_dirs_json=json.dumps(
+            list(dict.fromkeys(explicit_deliverable_dirs)), ensure_ascii=False
+        ),
+        extra_target_paths_json=json.dumps(
+            list(dict.fromkeys(extra_target_paths)), ensure_ascii=False
+        ),
+        installed_target_paths_json=json.dumps(
+            list(dict.fromkeys(installed_target_paths)), ensure_ascii=False
+        ),
+        forbidden_paths_json=json.dumps(
+            list(dict.fromkeys(forbidden_paths)), ensure_ascii=False
+        ),
+        allowed_external_roots_json=json.dumps(
+            list(dict.fromkeys(allowed_external_roots)), ensure_ascii=False
+        ),
+        max_files=CANDIDATE_MAX_FILES,
+        max_depth=CANDIDATE_MAX_DEPTH,
+        max_total_bytes=CANDIDATE_MAX_TOTAL_HASH_BYTES,
+        max_single_bytes=CANDIDATE_MAX_SINGLE_FILE_BYTES,
+        max_seconds=CANDIDATE_MAX_PROBE_SECONDS,
+        separator=CANDIDATE_PROBE_SEPARATOR,
+    )
+
+
+def build_candidate_manifest_probe_script(
+    *,
+    explicit_paths: Sequence[str] = (),
+    explicit_basenames: Sequence[str] = (),
+    extra_target_paths: Sequence[str] = (),
+    explicit_deliverable_dirs: Sequence[str] = (),
+    forbidden_paths: Sequence[str] = (),
+    installed_target_paths: Sequence[str] = (),
+    allowed_external_roots: Sequence[str] = (),
+    review_profile: CriticReviewProfile | None = None,
+) -> str:
+    """Profile-dispatched candidate probe builder: v1 default stays byte-identical to `066ae5c` (P0.1)."""
+    if (
+        review_profile == "evidence_v2"
+        or explicit_deliverable_dirs
+        or forbidden_paths
+        or installed_target_paths
+        or allowed_external_roots
+    ):
+        return build_candidate_manifest_probe_script_v2(
+            explicit_paths=explicit_paths,
+            explicit_basenames=explicit_basenames,
+            extra_target_paths=extra_target_paths,
+            explicit_deliverable_dirs=explicit_deliverable_dirs,
+            forbidden_paths=forbidden_paths,
+            installed_target_paths=installed_target_paths,
+            allowed_external_roots=allowed_external_roots,
+        )
+    return build_candidate_manifest_probe_script_v1(
+        explicit_paths=explicit_paths,
+        explicit_basenames=explicit_basenames,
+        extra_target_paths=extra_target_paths,
+    )
+
+
+_CANDIDATE_MANIFEST_PROBE_SCRIPT = build_candidate_manifest_probe_script_v1()
+_CANDIDATE_MANIFEST_PROBE_V2_SCRIPT = build_candidate_manifest_probe_script_v2()
 
 
 @dataclass(frozen=True)
@@ -2348,6 +3709,7 @@ class CandidateManifest:
     digest_complete: bool = False
     coverage_complete: bool = False
     invalid_entries: int = 0
+    static_signatures: dict[str, JSONDict] = field(default_factory=dict)
 
     def summary_dict(self) -> JSONDict:
         return {
@@ -2515,6 +3877,13 @@ def parse_candidate_manifest_output(stdout: str, *, return_code: int | None) -> 
             reason = gaps[0]
         else:
             reason = "candidate_probe_incomplete"
+    raw_sigs = parsed.get("static_signatures")
+    parsed_sigs: dict[str, JSONDict] = {}
+    if isinstance(raw_sigs, dict):
+        for sk, sv in raw_sigs.items():
+            if isinstance(sk, str) and isinstance(sv, dict):
+                parsed_sigs[sk] = dict(sv)
+
     digest_val = compute_candidate_digest(entries, roots=roots) if complete else None
     return CandidateManifest(
         roots=roots,
@@ -2529,12 +3898,13 @@ def parse_candidate_manifest_output(stdout: str, *, return_code: int | None) -> 
         digest_complete=digest_complete,
         coverage_complete=coverage_complete,
         invalid_entries=invalid_entries,
+        static_signatures=parsed_sigs,
     )
 
 
 @dataclass(frozen=True)
 class CandidateScopeClassification:
-    """P0.1/P0.2/P0.3 deliverable vs auxiliary vs unknown classification for R2 change detection."""
+    """P0.1/P0.2/P0.3/L1/L2 deliverable vs auxiliary vs readonly vs unknown classification."""
 
     candidate_scope_status: CandidateScopeStatus
     candidate_scope_reason: str | None
@@ -2544,9 +3914,11 @@ class CandidateScopeClassification:
     deliverable_sha256: str | None
     unknown_sha256: str | None
     auxiliary_sha256: str | None = None
+    readonly_input_paths: tuple[str, ...] = ()
+    roots: tuple[str, ...] = ()
 
     def to_dict(self) -> JSONDict:
-        return {
+        data: JSONDict = {
             "candidate_scope_status": self.candidate_scope_status,
             "candidate_scope_reason": (
                 sanitize_public_path(self.candidate_scope_reason)
@@ -2559,6 +3931,11 @@ class CandidateScopeClassification:
             "deliverable_sha256": self.deliverable_sha256,
             "unknown_sha256": self.unknown_sha256,
         }
+        if self.readonly_input_paths:
+            data["readonly_input_paths"] = [
+                sanitize_public_path(p) for p in self.readonly_input_paths[:80]
+            ]
+        return data
 
 
 @dataclass(frozen=True)
@@ -2617,6 +3994,20 @@ def compare_candidate_scope(
             candidate_changed=None,
             final_reviewed_if_stopped="unknown",
         )
+
+    # L2: Detect mid-run scope root expansion/drift when there is no prior evidence for new roots.
+    if previous.roots and current.roots and set(previous.roots) != set(current.roots):
+        # Allow a newly created authorized deliverable root ONLY if it was already absent in previous
+        # and current scope is strictly determined with deliverables inside it; otherwise conservative AMBIGUOUS.
+        added_roots = set(current.roots) - set(previous.roots)
+        removed_roots = set(previous.roots) - set(current.roots)
+        if removed_roots or (added_roots and current.deliverable_sha256 == previous.deliverable_sha256):
+            return CandidateComparisonResult(
+                outcome="AMBIGUOUS",
+                reason="candidate_scope_roots_changed",
+                candidate_changed=None,
+                final_reviewed_if_stopped="unknown",
+            )
 
     # Both previous and current are strictly `determined`.
     if current.deliverable_sha256 != previous.deliverable_sha256:
@@ -2687,13 +4078,12 @@ def _looks_like_auxiliary_file(rel_path: str) -> bool:
     return any(pat.match(base) for pat in _AUX_FILE_BASENAME_PATTERNS)
 
 
-def classify_candidate_scope(
+def classify_candidate_scope_v1(
     t0: CandidateManifest | None,
     candidate: CandidateManifest | None,
     task_scope: TaskCandidateScope,
 ) -> CandidateScopeClassification:
-    """Classify candidate files with priority: exact deliverable > exact aux > bare deliverable >
-    bare aux > T0 initial files > heuristic aux > closed-scope unknown (P0.2 / P0.3)."""
+    """Exact frozen v1 candidate scope classifier (`066ae5c`) for always_report_v1 parity (P0.1)."""
     if candidate is None or not candidate.complete:
         reason = candidate.reason if candidate is not None else "candidate_manifest_missing"
         return CandidateScopeClassification(
@@ -2713,6 +4103,98 @@ def classify_candidate_scope(
     unknowns: list[str] = []
 
     for rel_path in sorted(candidate.entries):
+        if _matches_exact_path(rel_path, task_scope.conflicting_paths) or _matches_bare_filename(
+            rel_path, task_scope.conflicting_paths
+        ):
+            unknowns.append(rel_path)
+            continue
+        if _matches_exact_path(rel_path, task_scope.explicit_paths):
+            deliverables.append(rel_path)
+            continue
+        if _matches_exact_path(rel_path, task_scope.explicit_auxiliary_paths):
+            auxiliaries.append(rel_path)
+            continue
+        if _matches_bare_filename(rel_path, task_scope.explicit_paths):
+            deliverables.append(rel_path)
+            continue
+        if _matches_bare_filename(rel_path, task_scope.explicit_auxiliary_paths):
+            auxiliaries.append(rel_path)
+            continue
+        if rel_path in t0_entries:
+            deliverables.append(rel_path)
+            continue
+        if _looks_like_auxiliary_file(rel_path):
+            auxiliaries.append(rel_path)
+            continue
+        if task_scope.closed_deliverable_scope:
+            unknowns.append(rel_path)
+        else:
+            deliverables.append(rel_path)
+
+    deliv_entries = {p: candidate.entries[p] for p in deliverables}
+    aux_entries = {p: candidate.entries[p] for p in auxiliaries}
+    unk_entries = {p: candidate.entries[p] for p in unknowns}
+    deliv_sha = compute_candidate_digest(deliv_entries, roots=candidate.roots)
+    aux_sha = compute_candidate_digest(aux_entries, roots=candidate.roots) if auxiliaries else None
+    unk_sha = compute_candidate_digest(unk_entries, roots=candidate.roots) if unknowns else None
+
+    if task_scope.scope_parse_conflict:
+        status: CandidateScopeStatus = "ambiguous"
+        scope_reason: str | None = "conflicting_task_scope_declarations"
+    elif unknowns:
+        status = "ambiguous"
+        scope_reason = "unclassified_parent_created_files"
+    elif task_scope.closed_deliverable_scope and not deliverables:
+        status = "ambiguous"
+        scope_reason = "closed_scope_empty_deliverables"
+    else:
+        status = "determined"
+        scope_reason = None
+
+    return CandidateScopeClassification(
+        candidate_scope_status=status,
+        candidate_scope_reason=scope_reason,
+        deliverable_paths=tuple(deliverables),
+        auxiliary_paths=tuple(auxiliaries),
+        unknown_paths=tuple(unknowns),
+        deliverable_sha256=deliv_sha,
+        unknown_sha256=unk_sha,
+        auxiliary_sha256=aux_sha,
+        roots=candidate.roots,
+    )
+
+
+def classify_candidate_scope_v2(
+    t0: CandidateManifest | None,
+    candidate: CandidateManifest | None,
+    task_scope: TaskCandidateScope,
+) -> CandidateScopeClassification:
+    """Evidence-v2 candidate scope classifier honoring L1/L2 roles, forbidden paths, and external/installed gaps."""
+    if candidate is None or not candidate.complete:
+        reason = candidate.reason if candidate is not None else "candidate_manifest_missing"
+        return CandidateScopeClassification(
+            candidate_scope_status="incomplete",
+            candidate_scope_reason=reason,
+            deliverable_paths=(),
+            auxiliary_paths=(),
+            unknown_paths=(),
+            deliverable_sha256=None,
+            unknown_sha256=None,
+            auxiliary_sha256=None,
+        )
+
+    t0_entries = t0.entries if (t0 is not None and t0.complete) else {}
+    deliverables: list[str] = []
+    auxiliaries: list[str] = []
+    readonly_inputs: list[str] = []
+    unknowns: list[str] = []
+
+    for rel_path in sorted(candidate.entries):
+        # -1) Explicitly forbidden paths are never classified as deliverables.
+        if task_scope.explicit_forbidden_paths and _matches_exact_path(
+            rel_path, task_scope.explicit_forbidden_paths
+        ):
+            continue
         # 0) Conflicting declarations on this path -> unknown (never deterministically exclude!).
         if _matches_exact_path(rel_path, task_scope.conflicting_paths) or _matches_bare_filename(
             rel_path, task_scope.conflicting_paths
@@ -2720,8 +4202,17 @@ def classify_candidate_scope(
             unknowns.append(rel_path)
             continue
         # 1) Exact explicit deliverable path / directory prefix wins over everything!
-        if _matches_exact_path(rel_path, task_scope.explicit_paths):
+        if _matches_exact_path(rel_path, task_scope.explicit_paths) or _matches_exact_path(
+            rel_path, task_scope.explicit_deliverable_dirs
+        ):
             deliverables.append(rel_path)
+            continue
+        # 1.5) Explicit read-only input path -> tracked for provenance, does NOT trigger R2 alone (L1).
+        if task_scope.explicit_readonly_inputs and (
+            _matches_exact_path(rel_path, task_scope.explicit_readonly_inputs)
+            or _matches_bare_filename(rel_path, task_scope.explicit_readonly_inputs)
+        ):
+            readonly_inputs.append(rel_path)
             continue
         # 2) Exact explicit auxiliary path.
         if _matches_exact_path(rel_path, task_scope.explicit_auxiliary_paths):
@@ -2759,6 +4250,12 @@ def classify_candidate_scope(
     if task_scope.scope_parse_conflict:
         status: CandidateScopeStatus = "ambiguous"
         scope_reason: str | None = "conflicting_task_scope_declarations"
+    elif task_scope.unlocated_installed_targets:
+        status = "ambiguous"
+        scope_reason = "unlocated_installed_target"
+    elif task_scope.untrusted_external_targets:
+        status = "ambiguous"
+        scope_reason = "unauthorized_external_target"
     elif unknowns:
         status = "ambiguous"
         scope_reason = "unclassified_parent_created_files"
@@ -2779,7 +4276,29 @@ def classify_candidate_scope(
         deliverable_sha256=deliv_sha,
         unknown_sha256=unk_sha,
         auxiliary_sha256=aux_sha,
+        readonly_input_paths=tuple(readonly_inputs),
+        roots=candidate.roots,
     )
+
+
+def classify_candidate_scope(
+    t0: CandidateManifest | None,
+    candidate: CandidateManifest | None,
+    task_scope: TaskCandidateScope,
+    *,
+    review_profile: CriticReviewProfile | None = None,
+) -> CandidateScopeClassification:
+    """Profile-dispatched candidate scope classifier (v1 frozen vs v2 L1/L2; P0.1)."""
+    has_v2_scope_fields = bool(
+        task_scope.explicit_deliverable_dirs
+        or task_scope.explicit_readonly_inputs
+        or task_scope.explicit_forbidden_paths
+        or task_scope.unlocated_installed_targets
+        or task_scope.untrusted_external_targets
+    )
+    if review_profile == "evidence_v2" or has_v2_scope_fields:
+        return classify_candidate_scope_v2(t0, candidate, task_scope)
+    return classify_candidate_scope_v1(t0, candidate, task_scope)
 
 
 @dataclass(frozen=True)
@@ -2892,6 +4411,7 @@ class TrialCriticState:
     config_sha256: str
     report_dir: Path
     task_scope: TaskCandidateScope = field(default_factory=TaskCandidateScope)
+    target_plan: TargetProbePlan | None = None
     t0_manifest: CandidateManifest | None = None
     t0_probe_count: int = 0
     t0_probe_wall_seconds: float = 0.0
@@ -2903,9 +4423,23 @@ class TrialCriticState:
     last_reviewed_candidate_sha256: str | None = None
     last_reviewed_unknown_sha256: str | None = None
     last_valid_scope_classification: CandidateScopeClassification | None = None
+    last_valid_manifest: CandidateManifest | None = None
+    cached_post_handoff_capture: tuple[int, CandidateManifest, CandidateScopeClassification] | None = None
     last_scope_classification: JSONDict | None = None
     r1_admission_wall_seconds: float = 0.0
     r2_admission_wall_seconds: float = 0.0
+    r1_evidence_usage: JSONDict | None = None
+    r1_verdict_status: str | None = None
+    r1_blocking_count: int = 0
+    r1_critical_gap_count: int = 0
+    r2_change_classification: JSONDict | None = None
+    r2_budget_plan: JSONDict | None = None
+    final_candidate_change_classification: JSONDict | None = None
+    parent_dispositions: list[JSONDict] = field(default_factory=list)
+    dispute_followup_count: int = 0
+    last_round_findings: list[JSONDict] = field(default_factory=list)
+    last_round_report_id: str | None = None
+    last_round_handoff_injected_tool_count: int = 0
     last_reviewed_round: int = 0
     last_round_completed: bool = False
     last_round_comparison_valid: bool = False
