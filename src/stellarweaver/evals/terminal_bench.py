@@ -15,6 +15,7 @@ import importlib.metadata
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,14 +55,19 @@ from stellarweaver.runtime.critic import (
 from stellarweaver.runtime.critic_always_report import (
     ALWAYS_REPORT_PROTOCOL_VERSION,
     ALWAYS_REPORT_SCHEMA_VERSION,
+    ALWAYS_REPORT_SUPPORTED_PROTOCOLS,
+    ALWAYS_REPORT_V2_PROTOCOL_VERSION,
+    ALWAYS_REPORT_V2_SCHEMA_VERSION,
     AlwaysReportCriticOptions,
+    CriticReviewProfile,
     CriticSourceIsolation,
     TrialCriticState,
     atomic_write_json,
     classify_candidate_scope,
     compare_candidate_scope,
-    extract_task_candidate_scope,
+    freeze_target_plan_and_scope,
 )
+from stellarweaver.runtime.critic_evidence_v2 import classify_candidate_change
 from stellarweaver.runtime.loop import (
     COMPLETION_EVIDENCE_REMINDERS,
     Agent,
@@ -335,6 +341,16 @@ def _parse_critic_source_isolation(value: str) -> CriticSourceIsolation:
             "(expected 'off' or 'provenance')"
         )
     return cast(CriticSourceIsolation, normalized)
+
+
+def _parse_critic_review_profile(value: str) -> CriticReviewProfile:
+    normalized = value.strip().lower()
+    if normalized != "evidence_v2":
+        raise ValueError(
+            f"Invalid fresh_context_critic_review_profile: {value!r} "
+            "(expected 'evidence_v2')"
+        )
+    return "evidence_v2"
 
 
 def _parse_reminder_version(value: str) -> CompletionEvidenceReminderVersion:
@@ -639,6 +655,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
         fresh_context_critic_require_candidate_change: bool | str | None = None,
         fresh_context_critic_source_isolation: str | None = None,
         fresh_context_critic_independent_verification: bool | str | None = None,
+        fresh_context_critic_review_profile: str | None = None,
         fresh_context_critic_max_rounds: int | str | None = None,
         fresh_context_critic_max_model_calls: int | str | None = None,
         fresh_context_critic_max_tool_calls: int | str | None = None,
@@ -754,6 +771,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                 fresh_context_critic_require_candidate_change,
                 fresh_context_critic_source_isolation,
                 fresh_context_critic_independent_verification,
+                fresh_context_critic_review_profile,
             )
         )
         effective_harness = base_config.harness
@@ -798,21 +816,48 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                 if fresh_context_critic_independent_verification is None
                 else _parse_bool_flag(fresh_context_critic_independent_verification)
             )
+            review_prof: CriticReviewProfile | None = (
+                None
+                if fresh_context_critic_review_profile is None
+                else _parse_critic_review_profile(fresh_context_critic_review_profile)
+            )
             if effective_harness.fresh_context_critic_max_rounds >= 2 and not req_change:
                 raise ValueError(
                     "fresh_context_critic_require_candidate_change=False is forbidden when "
                     "fresh_context_critic_max_rounds >= 2"
                 )
+            if review_prof == "evidence_v2":
+                if source_iso != "provenance":
+                    raise ValueError(
+                        "fresh_context_critic_review_profile='evidence_v2' requires "
+                        "fresh_context_critic_source_isolation='provenance'"
+                    )
+                if not indep_verify:
+                    raise ValueError(
+                        "fresh_context_critic_review_profile='evidence_v2' requires "
+                        "fresh_context_critic_independent_verification=True"
+                    )
+                if not req_change:
+                    raise ValueError(
+                        "fresh_context_critic_review_profile='evidence_v2' requires "
+                        "fresh_context_critic_require_candidate_change=True"
+                    )
+                if not (1 <= effective_harness.fresh_context_critic_max_rounds <= 2):
+                    raise ValueError(
+                        "fresh_context_critic_review_profile='evidence_v2' requires "
+                        "1 <= fresh_context_critic_max_rounds <= 2"
+                    )
             self._always_report_options = AlwaysReportCriticOptions(
                 require_candidate_change=req_change,
                 source_isolation=source_iso,
                 independent_verification=indep_verify,
+                review_profile=review_prof,
             )
         elif any_always_opt_passed:
             raise ValueError(
                 "fresh_context_critic_require_candidate_change, fresh_context_critic_source_isolation, "
-                "and fresh_context_critic_independent_verification are only valid when "
-                "fresh_context_critic_handoff_policy='always_report'"
+                "fresh_context_critic_independent_verification, and fresh_context_critic_review_profile "
+                "are only valid when fresh_context_critic_handoff_policy='always_report'"
             )
         self.config = base_config
 
@@ -1175,9 +1220,24 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             ]
             pre_critic_usage = _summarize_usage_events(pre_critic_model, source="events")
 
-            round_started_by_num = {
-                int(e.payload.get("critic_round", 0) or 0): e for e in critic_started_events
-            }
+            round_started_by_num: dict[int, AgentEvent] = {}
+            duplicate_round_events: list[str] = []
+            for e in critic_started_events:
+                rk = int(e.payload.get("critic_round", 0) or 0)
+                if rk in round_started_by_num:
+                    duplicate_round_events.append(f"duplicate_critic_started:r{rk}")
+                else:
+                    round_started_by_num[rk] = e
+            round_not_started_by_num: dict[int, AgentEvent] = {}
+            for e in run_events:
+                if e.type == "critic.round_not_started":
+                    rk = int(e.payload.get("critic_round", 0) or 0)
+                    if rk in round_not_started_by_num:
+                        duplicate_round_events.append(f"duplicate_round_not_started:r{rk}")
+                    elif rk in round_started_by_num:
+                        duplicate_round_events.append(f"conflicting_started_and_not_started:r{rk}")
+                    else:
+                        round_not_started_by_num[rk] = e
             round_completed_by_num = {
                 int(e.payload.get("critic_round", 0) or 0): e for e in critic_completed_events
             }
@@ -1192,6 +1252,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
 
             delivery_rounds: list[JSONDict] = []
             round_ledgers: list[JSONDict] = []
+            interval_bounds_ns: list[tuple[str, int, int]] = []
             accounted_parent_model_seqs = {e.seq for e in pre_critic_model}
             accounted_critic_model_seqs: set[int] = set()
             sorted_rounds = sorted(
@@ -1206,8 +1267,19 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     if later_r in round_started_by_num:
                         next_r_start_event = round_started_by_num[later_r]
                         break
+                next_not_started_event: AgentEvent | None = None
+                for later_r in sorted(round_not_started_by_num):
+                    if later_r > r_num:
+                        next_not_started_event = round_not_started_by_num[later_r]
+                        break
+                # Pick whichever next admission boundary occurred earliest (started OR declined; L4!).
+                next_boundary_event: AgentEvent | None = next_r_start_event
+                if next_not_started_event is not None and (
+                    next_boundary_event is None or next_not_started_event.seq < next_boundary_event.seq
+                ):
+                    next_boundary_event = next_not_started_event
                 next_r_start_seq = (
-                    next_r_start_event.seq if next_r_start_event is not None else None
+                    next_boundary_event.seq if next_boundary_event is not None else None
                 )
                 r_critic_models = [
                     e
@@ -1251,12 +1323,12 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     ]
                     accounted_parent_model_seqs.update(e.seq for e in post_models)
                     post_usage = _summarize_usage_events(post_models, source="events")
-                    # P1.2: Exact disjoint monotonic window [R_k.injected_ns, R_{k+1}.admission_started_ns]
-                    # (so R2 candidate probe / admission time is NEVER double-counted in R1 post-parent!).
+                    # L4 / P1.2: Exact disjoint monotonic window [R_k.injected_ns, next_admission_started_ns]
+                    # covering BOTH started next rounds AND declined R2 admissions!
                     inj_ns = int(r_inj.payload["monotonic_ns"])
-                    if next_r_start_event is not None:
-                        next_adm_ns = next_r_start_event.payload.get("admission_started_ns")
-                        next_start_ns = next_r_start_event.payload.get("monotonic_ns")
+                    if next_boundary_event is not None:
+                        next_adm_ns = next_boundary_event.payload.get("admission_started_ns")
+                        next_start_ns = next_boundary_event.payload.get("monotonic_ns")
                         if isinstance(next_adm_ns, int):
                             window_end_ns = next_adm_ns
                         elif isinstance(next_start_ns, int):
@@ -1265,6 +1337,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                             window_end_ns = ended_ns
                     else:
                         window_end_ns = ended_ns
+                    interval_bounds_ns.append((f"r{r_num}_post_handoff_parent", inj_ns, window_end_ns))
                     post_wall_s = round(max(0.0, (window_end_ns - inj_ns) / 1_000_000_000), 3)
                 else:
                     post_models = []
@@ -1413,11 +1486,20 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                 )
             )
 
-            # Wall-time reconciliation across disjoint monotonic intervals (P1.2 / P1.5).
+            # Wall-time reconciliation across disjoint monotonic intervals (L4 / P1.2 / P1.5).
+            wall_recon_errors: list[str] = list(duplicate_round_events)
             first_critic_boundary_ns: int | None = None
+            first_boundary_candidates: list[AgentEvent] = []
             if critic_started_events:
-                fc_adm = critic_started_events[0].payload.get("admission_started_ns")
-                fc_st = critic_started_events[0].payload.get("monotonic_ns")
+                first_boundary_candidates.append(critic_started_events[0])
+            if round_not_started_by_num:
+                first_boundary_candidates.append(
+                    min(round_not_started_by_num.values(), key=lambda ev: ev.seq)
+                )
+            if first_boundary_candidates:
+                fc_evt = min(first_boundary_candidates, key=lambda ev: ev.seq)
+                fc_adm = fc_evt.payload.get("admission_started_ns")
+                fc_st = fc_evt.payload.get("monotonic_ns")
                 if isinstance(fc_adm, int):
                     first_critic_boundary_ns = fc_adm
                 elif isinstance(fc_st, int):
@@ -1425,18 +1507,83 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             if started_ns is not None:
                 total_trial_wall_s = round(max(0.0, (ended_ns - started_ns) / 1_000_000_000), 3)
                 pre_end_ns = first_critic_boundary_ns if first_critic_boundary_ns is not None else ended_ns
+                if pre_end_ns < started_ns:
+                    wall_recon_errors.append("inverted_pre_critic_window")
+                interval_bounds_ns.append(("pre_critic_parent", started_ns, pre_end_ns))
                 pre_critic_wall_s = round(max(0.0, (pre_end_ns - started_ns) / 1_000_000_000), 3)
             else:
                 total_trial_wall_s = round(max(0.0, time.monotonic() - started), 3)
                 pre_critic_wall_s = 0.0
-            sum_round_wall_s = pre_critic_wall_s + sum(
-                float(rl.get("admission_wall_seconds", 0.0) or 0.0)
-                + float(rl["critic"]["wall_seconds"])
-                + float(rl["post_handoff_parent"]["wall_seconds"])
-                for rl in round_ledgers
+
+            for r_num in sorted_rounds:
+                rs = round_started_by_num.get(r_num)
+                if rs is not None:
+                    a_s = rs.payload.get("admission_started_ns")
+                    r_s = rs.payload.get("monotonic_ns")
+                    if isinstance(a_s, int) and isinstance(r_s, int):
+                        interval_bounds_ns.append((f"r{r_num}_admission", a_s, r_s))
+
+            declined_admissions: list[JSONDict] = []
+            for r_num in sorted(round_not_started_by_num):
+                ev = round_not_started_by_num[r_num]
+                a_s = ev.payload.get("admission_started_ns")
+                a_e = ev.payload.get("admission_ended_ns")
+                adm_s = round(max(0.0, float(ev.payload.get("admission_wall_seconds", 0.0) or 0.0)), 3)
+                if isinstance(a_s, int) and isinstance(a_e, int):
+                    if a_e < a_s:
+                        wall_recon_errors.append(f"inverted_declined_admission:r{r_num}")
+                    interval_bounds_ns.append((f"r{r_num}_declined_admission", a_s, a_e))
+                    adm_s = round(max(0.0, (a_e - a_s) / 1_000_000_000), 3)
+                declined_admissions.append(
+                    {
+                        "round": r_num,
+                        "reason": ev.payload.get("reason"),
+                        "outcome": ev.payload.get("outcome") or "declined",
+                        "admission_started_ns": a_s if isinstance(a_s, int) else None,
+                        "admission_ended_ns": a_e if isinstance(a_e, int) else None,
+                        "admission_wall_seconds": adm_s,
+                    }
+                )
+
+            # Verify nanosecond monotonicity, non-negativity, and mutual exclusion (L4).
+            for lbl, b_start, b_end in interval_bounds_ns:
+                if b_end < b_start:
+                    wall_recon_errors.append(f"negative_interval:{lbl}")
+            ordered_bounds = sorted(interval_bounds_ns, key=lambda x: (x[1], x[2]))
+            for prev_b, next_b in zip(ordered_bounds, ordered_bounds[1:], strict=False):
+                if next_b[1] < prev_b[2]:
+                    wall_recon_errors.append(f"overlapping_intervals:{prev_b[0]}:{next_b[0]}")
+
+            declined_wall_s = sum(
+                float(da["admission_wall_seconds"]) for da in declined_admissions
             )
+            sum_round_wall_s = round(
+                pre_critic_wall_s
+                + declined_wall_s
+                + sum(
+                    float(rl.get("admission_wall_seconds", 0.0) or 0.0)
+                    + float(rl["critic"]["wall_seconds"])
+                    + float(rl["post_handoff_parent"]["wall_seconds"])
+                    for rl in round_ledgers
+                ),
+                3,
+            )
+            unattributed_wall_s = round(total_trial_wall_s - sum_round_wall_s, 3)
+            if sum_round_wall_s > total_trial_wall_s + 0.5:
+                wall_recon_errors.append(
+                    f"accounted_exceeds_total:{sum_round_wall_s:.3f}>{total_trial_wall_s:.3f}"
+                )
+            if unattributed_wall_s < -0.5:
+                wall_recon_errors.append(
+                    f"negative_unattributed_wall:{unattributed_wall_s:.3f}"
+                )
+            # P1.5: Strict absolute cap on unexplained wall-time gap (NO loose 15% loophole!).
+            if started_ns is not None and interval_bounds_ns and unattributed_wall_s > 5.0:
+                wall_recon_errors.append(
+                    f"unattributed_gap_exceeded:{unattributed_wall_s:.3f}s"
+                )
             wall_seconds_reconciliation_ok = (
-                sum_round_wall_s <= total_trial_wall_s + 0.5
+                len(wall_recon_errors) == 0
                 and all(
                     float(rl.get("admission_wall_seconds", 0.0) or 0.0) >= 0.0
                     and float(rl["critic"]["wall_seconds"]) >= 0.0
@@ -1452,11 +1599,27 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
             )
 
             # Persist unified trial critic index atomically (`critic/index.json`).
+            active_proto_ver = always_report_state.options.protocol_version
+            active_schema_ver = always_report_state.options.schema_version
+            if always_report_state.options.is_evidence_v2:
+                always_report_state.dispute_followup_count = int(
+                    getattr(agent, "_critic_dispute_followup_count", 0) or 0
+                )
+                raw_disp_by_round = getattr(agent, "_critic_parent_dispositions_by_round", {})
+                if isinstance(raw_disp_by_round, dict):
+                    flat_disps: list[JSONDict] = []
+                    for r_k in sorted(raw_disp_by_round):
+                        items_r = raw_disp_by_round.get(r_k)
+                        if isinstance(items_r, list):
+                            for d_item in items_r:
+                                if isinstance(d_item, dict):
+                                    flat_disps.append({"round": r_k, **d_item})
+                    always_report_state.parent_dispositions = flat_disps
             index_relpath = "critic/index.json"
             index_sha256: str | None = None
             index_payload: JSONDict = {
-                "schema_version": ALWAYS_REPORT_SCHEMA_VERSION,
-                "protocol_version": ALWAYS_REPORT_PROTOCOL_VERSION,
+                "schema_version": active_schema_ver,
+                "protocol_version": active_proto_ver,
                 "session_id": store.session_id,
                 "run_id": run_id,
                 "config_sha256": config_sha256,
@@ -1487,9 +1650,29 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     "r2_not_started_reason": always_report_state.r2_not_started_reason,
                     "r2_candidate_changed": always_report_state.r2_candidate_changed,
                     "candidate_scope": always_report_state.last_scope_classification,
+                    **(
+                        {
+                            "r2_change_classification": always_report_state.r2_change_classification,
+                            "final_candidate_change_classification": (
+                                always_report_state.final_candidate_change_classification
+                            ),
+                        }
+                        if always_report_state.options.is_evidence_v2
+                        else {}
+                    ),
                 },
                 "reports": list(always_report_state.persisted_reports),
                 "delivery": delivery_rounds,
+                **(
+                    {
+                        "parent_dispositions": list(always_report_state.parent_dispositions),
+                        "dispute_followup_count": always_report_state.dispute_followup_count,
+                        "r2_budget_plan": always_report_state.r2_budget_plan,
+                        "r1_evidence_usage": always_report_state.r1_evidence_usage,
+                    }
+                    if always_report_state.options.is_evidence_v2
+                    else {}
+                ),
                 "persistence_errors": list(always_report_state.persistence_errors),
                 "reconciliation_ok": reconciliation_ok,
                 "wall_seconds_reconciliation_ok": wall_seconds_reconciliation_ok,
@@ -1519,7 +1702,7 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
 
             last_scope = always_report_state.last_scope_classification or {}
             always_report_fields = {
-                "critic_report_protocol_version": ALWAYS_REPORT_PROTOCOL_VERSION,
+                "critic_report_protocol_version": active_proto_ver,
                 "critic_always_report_options": always_report_state.options.to_dict(),
                 "critic_ablation_source_isolation_off": (
                     always_report_state.options.source_isolation == "off"
@@ -1612,12 +1795,38 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                         "wall_seconds": pre_critic_wall_s,
                     },
                     "rounds": round_ledgers,
+                    "r1_admission_wall_seconds": always_report_state.r1_admission_wall_seconds,
                     "r2_admission_wall_seconds": always_report_state.r2_admission_wall_seconds,
+                    "declined_admissions": declined_admissions,
+                    "accounted_wall_seconds": sum_round_wall_s,
+                    "unattributed_wall_seconds": unattributed_wall_s,
                     "total_trial_wall_seconds": total_trial_wall_s,
                     "reconciliation_ok": reconciliation_ok,
                     "wall_seconds_reconciliation_ok": wall_seconds_reconciliation_ok,
+                    "wall_seconds_reconciliation_errors": wall_recon_errors,
                 },
+                **(
+                    {
+                        "critic_parent_dispositions": list(always_report_state.parent_dispositions),
+                        "critic_dispute_followup_count": always_report_state.dispute_followup_count,
+                        "critic_r2_change_classification": (
+                            always_report_state.r2_change_classification
+                        ),
+                        "critic_r2_budget_plan": always_report_state.r2_budget_plan,
+                        "critic_final_candidate_change_classification": (
+                            always_report_state.final_candidate_change_classification
+                        ),
+                    }
+                    if always_report_state.options.is_evidence_v2
+                    else {}
+                ),
             }
+            pr_sec, pr_basis, adm_sec = _compute_disjoint_parent_review_wall_seconds(
+                {**critic_usage_fields, **always_report_fields, "wall_seconds": total_trial_wall_s}
+            )
+            always_report_fields["post_critic_parent_review_wall_seconds"] = pr_sec
+            always_report_fields["post_critic_parent_review_wall_seconds_basis"] = pr_basis
+            always_report_fields["critic_admission_wall_seconds"] = adm_sec
 
         report: JSONDict = {
             "agent": self.name(),
@@ -1804,21 +2013,67 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                 save(self.logs_dir / "manifest.json", manifest)
 
                 if self._always_report_options is not None:
-                    task_scope = extract_task_candidate_scope(instruction)
+                    task_scope, target_plan = freeze_target_plan_and_scope(
+                        instruction,
+                        review_profile=self._always_report_options.review_profile,
+                    )
                     ar_state = TrialCriticState(
                         options=self._always_report_options,
                         config_sha256=config_sha256,
                         report_dir=self.logs_dir / "critic",
                         task_scope=task_scope,
+                        target_plan=target_plan,
                     )
                     if self._always_report_options.source_isolation == "provenance":
                         t0_manifest, t0_elapsed = await capture_candidate_manifest(
-                            environment, task_scope=task_scope
+                            environment,
+                            task_scope=task_scope,
+                            target_plan=target_plan,
+                            review_profile=self._always_report_options.review_profile,
                         )
                         ar_state.t0_manifest = t0_manifest
                         ar_state.t0_probe_count = 1
                         ar_state.t0_probe_wall_seconds = t0_elapsed
                     always_report_state_box[0] = ar_state
+                    if self._always_report_options.is_evidence_v2:
+
+                        async def _classify_post_handoff_change() -> str | None:
+                            st = always_report_state_box[0]
+                            if st is None or st.last_valid_manifest is None:
+                                return None
+                            cur_tools = len(agent.results)
+                            cached = st.cached_post_handoff_capture
+                            if cached is not None and cached[0] == cur_tools:
+                                cap_m, cap_s = cached[1], cached[2]
+                            else:
+                                cap_m, cap_elapsed = await capture_candidate_manifest(
+                                    environment,
+                                    task_scope=st.task_scope,
+                                    target_plan=st.target_plan,
+                                    review_profile=st.options.review_profile,
+                                )
+                                st.candidate_probe_count += 1
+                                st.candidate_probe_wall_seconds = round(
+                                    st.candidate_probe_wall_seconds + cap_elapsed, 3
+                                )
+                                cap_s = classify_candidate_scope(
+                                    st.t0_manifest,
+                                    cap_m,
+                                    st.task_scope,
+                                    review_profile=st.options.review_profile,
+                                )
+                                st.cached_post_handoff_capture = (cur_tools, cap_m, cap_s)
+                            return classify_candidate_change(
+                                st.last_valid_manifest,
+                                cap_m,
+                                st.last_valid_scope_classification,
+                                cap_s,
+                                before_signatures=st.last_valid_manifest.static_signatures,
+                                after_signatures=cap_m.static_signatures,
+                                explicit_doc_deliverables=st.task_scope.explicit_paths,
+                            ).category
+
+                        agent._v2_candidate_change_classifier = _classify_post_handoff_change
 
                 try:
                     outcome = await agent.run(instruction)
@@ -1851,14 +2106,20 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                         # P1.2: Never inherit an invalid-audit round as final_candidate_reviewed=True!
                         if len(agent.results) > ar_done.last_round_parent_tool_count_at_end:
                             final_manifest, final_elapsed = await capture_candidate_manifest(
-                                environment, task_scope=ar_done.task_scope
+                                environment,
+                                task_scope=ar_done.task_scope,
+                                target_plan=ar_done.target_plan,
+                                review_profile=ar_done.options.review_profile,
                             )
                             ar_done.candidate_probe_count += 1
                             ar_done.candidate_probe_wall_seconds = round(
                                 ar_done.candidate_probe_wall_seconds + final_elapsed, 3
                             )
                             final_scope = classify_candidate_scope(
-                                ar_done.t0_manifest, final_manifest, ar_done.task_scope
+                                ar_done.t0_manifest,
+                                final_manifest,
+                                ar_done.task_scope,
+                                review_profile=ar_done.options.review_profile,
                             )
                             ar_done.last_scope_classification = final_scope.to_dict()
                             if (
@@ -1881,16 +2142,31 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                             ar_done.final_candidate_sha256 = None
                             ar_done.final_candidate_reviewed = "unknown"
                     elif len(agent.results) > ar_done.last_round_parent_tool_count_at_end:
-                        final_manifest, final_elapsed = await capture_candidate_manifest(
-                            environment, task_scope=ar_done.task_scope
-                        )
-                        ar_done.candidate_probe_count += 1
-                        ar_done.candidate_probe_wall_seconds = round(
-                            ar_done.candidate_probe_wall_seconds + final_elapsed, 3
-                        )
-                        final_scope = classify_candidate_scope(
-                            ar_done.t0_manifest, final_manifest, ar_done.task_scope
-                        )
+                        cached_fin = ar_done.cached_post_handoff_capture
+                        if (
+                            cached_fin is not None
+                            and cached_fin[0] == len(agent.results)
+                            and ar_done.options.is_evidence_v2
+                        ):
+                            final_manifest, final_scope = cached_fin[1], cached_fin[2]
+                            ar_done.cached_post_handoff_capture = None
+                        else:
+                            final_manifest, final_elapsed = await capture_candidate_manifest(
+                                environment,
+                                task_scope=ar_done.task_scope,
+                                target_plan=ar_done.target_plan,
+                                review_profile=ar_done.options.review_profile,
+                            )
+                            ar_done.candidate_probe_count += 1
+                            ar_done.candidate_probe_wall_seconds = round(
+                                ar_done.candidate_probe_wall_seconds + final_elapsed, 3
+                            )
+                            final_scope = classify_candidate_scope(
+                                ar_done.t0_manifest,
+                                final_manifest,
+                                ar_done.task_scope,
+                                review_profile=ar_done.options.review_profile,
+                            )
                         ar_done.last_scope_classification = final_scope.to_dict()
                         # P0.3: Unified comparator shared with R2 admission!
                         cmp_final = compare_candidate_scope(
@@ -1905,6 +2181,20 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                         else:
                             ar_done.final_candidate_sha256 = final_scope.deliverable_sha256
                             ar_done.final_candidate_reviewed = True
+                        if ar_done.options.is_evidence_v2:
+                            ar_done.final_candidate_change_classification = classify_candidate_change(
+                                ar_done.last_valid_manifest,
+                                final_manifest,
+                                ar_done.last_valid_scope_classification,
+                                final_scope,
+                                before_signatures=(
+                                    ar_done.last_valid_manifest.static_signatures
+                                    if ar_done.last_valid_manifest is not None
+                                    else None
+                                ),
+                                after_signatures=final_manifest.static_signatures,
+                                explicit_doc_deliverables=ar_done.task_scope.explicit_paths,
+                            ).to_dict()
                     elif (
                         ar_done.last_valid_scope_classification is not None
                         and ar_done.last_valid_scope_classification.candidate_scope_status == "determined"
@@ -1912,8 +2202,40 @@ class StellarWeaverHarborAgent(_HarborBaseAgent):
                     ):
                         ar_done.final_candidate_sha256 = ar_done.last_valid_reviewed_candidate_sha256
                         ar_done.final_candidate_reviewed = True
+                        if ar_done.options.is_evidence_v2:
+                            ar_done.final_candidate_change_classification = classify_candidate_change(
+                                ar_done.last_valid_manifest,
+                                ar_done.last_valid_manifest,
+                                ar_done.last_valid_scope_classification,
+                                ar_done.last_valid_scope_classification,
+                            ).to_dict()
                     else:
                         ar_done.final_candidate_reviewed = "unknown"
+                        if ar_done.options.is_evidence_v2:
+                            ar_done.final_candidate_change_classification = classify_candidate_change(
+                                None, None, None, None
+                            ).to_dict()
+                elif (
+                    ar_done is not None
+                    and ar_done.options.is_evidence_v2
+                    and ar_done.last_round_completed
+                    and ar_done.final_candidate_change_classification is None
+                ):
+                    if ar_done.r2_change_classification is not None:
+                        ar_done.final_candidate_change_classification = dict(
+                            ar_done.r2_change_classification
+                        )
+                    elif ar_done.final_candidate_reviewed is True:
+                        ar_done.final_candidate_change_classification = classify_candidate_change(
+                            ar_done.last_valid_manifest,
+                            ar_done.last_valid_manifest,
+                            ar_done.last_valid_scope_classification,
+                            ar_done.last_valid_scope_classification,
+                        ).to_dict()
+                    else:
+                        ar_done.final_candidate_change_classification = classify_candidate_change(
+                            None, None, None, None
+                        ).to_dict()
 
                 report = self._persist_report_and_context(
                     store=store,
@@ -2122,6 +2444,29 @@ def _read_json_dict(path: Path) -> JSONDict:
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _read_json_object_strict(path: Path) -> tuple[JSONDict, str | None]:
+    """Strict JSON object reader distinguishing missing, empty, invalid, non-object, empty-object (L3)."""
+    if not path.exists():
+        return {}, "missing_file"
+    if not path.is_file():
+        return {}, "not_a_file"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {}, "unreadable_file"
+    if not raw.strip():
+        return {}, "empty_file"
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}, "invalid_json"
+    if not isinstance(loaded, dict):
+        return {}, "not_json_object"
+    if len(loaded) == 0:
+        return {}, "empty_object"
+    return loaded, None
 
 
 def _as_dict(value: Any) -> JSONDict:
@@ -2337,8 +2682,16 @@ class _CriticSettings:
     require_candidate_change: bool | None = None
     source_isolation: CriticSourceIsolation | None = None
     independent_verification: bool | None = None
+    review_profile: Literal["legacy_v1", "evidence_v2"] | None = None
+    review_profile_invalid: bool = False
+    protocol_version: str | None = None
+    protocol_conflict: bool = False
 
     def conflicts_with(self, other: _CriticSettings) -> bool:
+        if self.review_profile_invalid or other.review_profile_invalid:
+            return True
+        if self.protocol_conflict or other.protocol_conflict:
+            return True
         if self.enabled is None or other.enabled is None:
             return False
         if self.enabled != other.enabled or not self.enabled:
@@ -2356,6 +2709,8 @@ class _CriticSettings:
                 (self.require_candidate_change, other.require_candidate_change),
                 (self.source_isolation, other.source_isolation),
                 (self.independent_verification, other.independent_verification),
+                (self.review_profile, other.review_profile),
+                (self.protocol_version, other.protocol_version),
             )
             if any(
                 left is not None and right is not None and left != right
@@ -2375,6 +2730,10 @@ def _critic_settings(
     require_candidate_change: Any = None,
     source_isolation: Any = None,
     independent_verification: Any = None,
+    review_profile: Any = None,
+    review_profile_present: bool = False,
+    protocol_version: Any = None,
+    protocol_version_present: bool = False,
 ) -> _CriticSettings:
     if not isinstance(enabled, (bool, str)):
         return _CriticSettings(None)
@@ -2391,6 +2750,10 @@ def _critic_settings(
     parsed_req_change: bool | None = None
     parsed_source_iso: CriticSourceIsolation | None = None
     parsed_indep: bool | None = None
+    parsed_profile: Literal["legacy_v1", "evidence_v2"] | None = None
+    profile_invalid = False
+    parsed_proto: str | None = None
+    proto_conflict = False
     if isinstance(mode, str) and mode.strip().lower() in {"active", "shadow"}:
         parsed_mode = _parse_critic_mode(mode)
     if isinstance(budget_mode, str) and budget_mode.strip().lower() in {"limited", "shared"}:
@@ -2419,6 +2782,43 @@ def _critic_settings(
             parsed_indep = _parse_bool_flag(independent_verification)
         except ValueError:
             pass
+
+    if parsed_handoff == "always_report":
+        if review_profile is None:
+            parsed_profile = "legacy_v1"
+        elif isinstance(review_profile, str):
+            norm_prof = review_profile.strip().lower()
+            if not norm_prof:
+                parsed_profile = "legacy_v1"
+            elif norm_prof == "evidence_v2":
+                parsed_profile = "evidence_v2"
+            else:
+                profile_invalid = True
+        else:
+            profile_invalid = True
+
+        if protocol_version_present:
+            if (
+                isinstance(protocol_version, str)
+                and protocol_version in ALWAYS_REPORT_SUPPORTED_PROTOCOLS
+            ):
+                parsed_proto = protocol_version
+            else:
+                proto_conflict = True
+        if parsed_proto == ALWAYS_REPORT_V2_PROTOCOL_VERSION and parsed_profile == "legacy_v1":
+            proto_conflict = True
+        elif parsed_proto == ALWAYS_REPORT_PROTOCOL_VERSION and parsed_profile == "evidence_v2":
+            proto_conflict = True
+        elif parsed_proto is None and not protocol_version_present and parsed_profile is not None:
+            parsed_proto = (
+                ALWAYS_REPORT_V2_PROTOCOL_VERSION
+                if parsed_profile == "evidence_v2"
+                else ALWAYS_REPORT_PROTOCOL_VERSION
+            )
+    elif review_profile_present and review_profile is not None:
+        # Setting review_profile on non-always_report policy is invalid!
+        profile_invalid = True
+
     return _CriticSettings(
         True,
         parsed_mode,
@@ -2428,6 +2828,10 @@ def _critic_settings(
         require_candidate_change=parsed_req_change,
         source_isolation=parsed_source_iso,
         independent_verification=parsed_indep,
+        review_profile=parsed_profile,
+        review_profile_invalid=profile_invalid,
+        protocol_version=parsed_proto,
+        protocol_conflict=proto_conflict,
     )
 
 
@@ -2435,6 +2839,8 @@ def _locked_critic_settings(entry: JSONDict) -> _CriticSettings:
     kwargs = _as_dict(_as_dict(entry.get("agent")).get("kwargs"))
     policy_raw = kwargs.get("fresh_context_critic_handoff_policy", "blocking_only")
     is_ar = isinstance(policy_raw, str) and policy_raw.strip().lower() == "always_report"
+    has_profile_key = "fresh_context_critic_review_profile" in kwargs
+    raw_profile = kwargs.get("fresh_context_critic_review_profile")
     return _critic_settings(
         kwargs.get("fresh_context_critic", False),
         kwargs.get("fresh_context_critic_mode", HarnessConfig().fresh_context_critic_mode),
@@ -2452,22 +2858,56 @@ def _locked_critic_settings(entry: JSONDict) -> _CriticSettings:
         independent_verification=(
             kwargs.get("fresh_context_critic_independent_verification", True) if is_ar else None
         ),
+        review_profile=raw_profile if (is_ar or has_profile_key) else None,
+        review_profile_present=has_profile_key,
     )
+
+
+_HEX64_RE_TB = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 def _verify_always_report_artifacts(
     agent_dir: Path,
     agent_report: JSONDict,
     agent_manifest: JSONDict,
+    *,
+    manifest_load_error: str | None = None,
 ) -> tuple[bool, list[str]]:
-    """Verify persisted always_report per-round JSON files, digests, identity, and index consistency (P1.4)."""
+    """Verify persisted always_report per-round JSON files, digests, identity, and index consistency (L3)."""
     errors: list[str] = []
     proto_ver = agent_report.get("critic_report_protocol_version")
-    manifest_proto = agent_manifest.get("fresh_context_critic_protocol_version")
-    if proto_ver != ALWAYS_REPORT_PROTOCOL_VERSION:
+    if not isinstance(proto_ver, str) or proto_ver not in ALWAYS_REPORT_SUPPORTED_PROTOCOLS:
         errors.append(f"invalid_report_protocol_version:{proto_ver!r}")
-    if agent_manifest and manifest_proto != ALWAYS_REPORT_PROTOCOL_VERSION:
-        errors.append(f"invalid_manifest_protocol_version:{manifest_proto!r}")
+        expected_proto = ALWAYS_REPORT_PROTOCOL_VERSION
+    else:
+        expected_proto = proto_ver
+    expected_schema = (
+        ALWAYS_REPORT_V2_SCHEMA_VERSION
+        if expected_proto == ALWAYS_REPORT_V2_PROTOCOL_VERSION
+        else ALWAYS_REPORT_SCHEMA_VERSION
+    )
+    is_v2_proto = expected_proto == ALWAYS_REPORT_V2_PROTOCOL_VERSION
+
+    # L3: Strictly verify manifest presence, non-emptiness, protocol, session_id, and config_sha256.
+    manifest_usable = False
+    if manifest_load_error is not None:
+        errors.append(f"manifest_{manifest_load_error}")
+    elif not isinstance(agent_manifest, dict):
+        errors.append("manifest_not_json_object")
+    elif len(agent_manifest) == 0:
+        errors.append("manifest_empty_object")
+    else:
+        manifest_usable = True
+        manifest_proto = agent_manifest.get("fresh_context_critic_protocol_version")
+        if manifest_proto != expected_proto:
+            errors.append(f"invalid_manifest_protocol_version:{manifest_proto!r}")
+        manifest_ar_opts_chk = _as_dict(agent_manifest.get("fresh_context_critic_always_report_options"))
+        manifest_prof = manifest_ar_opts_chk.get("review_profile")
+        if is_v2_proto and manifest_prof != "evidence_v2":
+            errors.append(f"invalid_manifest_review_profile:{manifest_prof!r}")
+        elif not is_v2_proto and manifest_prof is not None:
+            errors.append(f"unexpected_v1_manifest_review_profile:{manifest_prof!r}")
+
     if agent_report.get("critic_report_persistence_ok") is False:
         errors.append("report_persistence_failed")
 
@@ -2480,29 +2920,55 @@ def _verify_always_report_artifacts(
     elif len(raw_files) != expected_rounds:
         errors.append(f"round_report_count_mismatch:{len(raw_files)}!={expected_rounds}")
 
-    # P2.2: Always-report protocol strictly requires non-empty `session_id` and `config_sha256`.
+    # L3: Always-report protocol strictly requires non-empty `session_id` and `config_sha256` on BOTH report & manifest.
     expected_session_id = agent_report.get("session_id")
     expected_config_sha = agent_report.get("config_sha256")
-    if not isinstance(expected_session_id, str) or not expected_session_id.strip():
+    if "session_id" not in agent_report or expected_session_id is None:
         errors.append("missing_report_session_id")
         expected_session_id = None
-    if not isinstance(expected_config_sha, str) or not expected_config_sha.strip():
+    elif not isinstance(expected_session_id, str):
+        errors.append("invalid_report_session_id_type")
+        expected_session_id = None
+    elif not expected_session_id.strip():
+        errors.append("missing_report_session_id")
+        expected_session_id = None
+
+    if "config_sha256" not in agent_report or expected_config_sha is None:
         errors.append("missing_report_config_sha256")
         expected_config_sha = None
-    if agent_manifest:
+    elif not isinstance(expected_config_sha, str):
+        errors.append("invalid_report_config_sha256_type")
+        expected_config_sha = None
+    elif not expected_config_sha.strip():
+        errors.append("missing_report_config_sha256")
+        expected_config_sha = None
+    elif is_v2_proto and not _HEX64_RE_TB.match(expected_config_sha):
+        errors.append("invalid_report_config_sha256_format")
+
+    if manifest_usable:
         manifest_config_sha = agent_manifest.get("config_sha256")
-        if not isinstance(manifest_config_sha, str) or not manifest_config_sha.strip():
+        if "config_sha256" not in agent_manifest or manifest_config_sha is None:
             errors.append("missing_manifest_config_sha256")
+        elif not isinstance(manifest_config_sha, str):
+            errors.append("invalid_manifest_config_sha256_type")
+        elif not manifest_config_sha.strip():
+            errors.append("missing_manifest_config_sha256")
+        elif is_v2_proto and not _HEX64_RE_TB.match(manifest_config_sha):
+            errors.append("invalid_manifest_config_sha256_format")
         elif expected_config_sha is not None and expected_config_sha != manifest_config_sha:
             errors.append("manifest_report_config_sha256_mismatch")
+
         manifest_session_id = agent_manifest.get("session_id")
-        if (
-            isinstance(manifest_session_id, str)
-            and manifest_session_id
-            and expected_session_id is not None
-            and manifest_session_id != expected_session_id
-        ):
+        if "session_id" not in agent_manifest or manifest_session_id is None:
+            errors.append("missing_manifest_session_id")
+        elif not isinstance(manifest_session_id, str):
+            errors.append("invalid_manifest_session_id_type")
+        elif not manifest_session_id.strip():
+            errors.append("blank_manifest_session_id")
+        elif expected_session_id is not None and manifest_session_id != expected_session_id:
             errors.append("manifest_report_session_id_mismatch")
+
+    expected_run_id = agent_report.get("run_id") if isinstance(agent_report.get("run_id"), str) else None
 
     seen_rounds: set[int] = set()
     seen_report_ids: set[str] = set()
@@ -2566,8 +3032,11 @@ def _verify_always_report_artifacts(
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             errors.append(f"unreadable_report_json:{relpath}")
             continue
-        if not isinstance(parsed, dict) or parsed.get("schema_version") != ALWAYS_REPORT_SCHEMA_VERSION:
+        if not isinstance(parsed, dict) or parsed.get("schema_version") != expected_schema:
             errors.append(f"schema_version_mismatch:{relpath}")
+            continue
+        if is_v2_proto and "protocol_version" in parsed and parsed.get("protocol_version") != expected_proto:
+            errors.append(f"protocol_version_mismatch:{relpath}")
             continue
 
         identity = parsed.get("identity")
@@ -2643,10 +3112,28 @@ def _verify_always_report_artifacts(
                     idx_obj = json.loads(raw_idx.decode("utf-8"))
                     if (
                         not isinstance(idx_obj, dict)
-                        or idx_obj.get("schema_version") != ALWAYS_REPORT_SCHEMA_VERSION
+                        or idx_obj.get("schema_version") != expected_schema
+                        or (
+                            "protocol_version" in idx_obj
+                            and idx_obj.get("protocol_version") != expected_proto
+                        )
                     ):
                         errors.append("index_schema_version_mismatch")
                     else:
+                        if is_v2_proto:
+                            idx_opts = _as_dict(idx_obj.get("options"))
+                            if idx_opts.get("review_profile") != "evidence_v2":
+                                errors.append("index_review_profile_mismatch")
+                            if idx_obj.get("protocol_version") != expected_proto:
+                                errors.append("index_protocol_version_mismatch")
+                        else:
+                            idx_opts = _as_dict(idx_obj.get("options"))
+                            if idx_opts.get("review_profile") is not None:
+                                errors.append("index_unexpected_v1_review_profile")
+                        if is_v2_proto and expected_run_id:
+                            idx_run_id = idx_obj.get("run_id")
+                            if not isinstance(idx_run_id, str) or idx_run_id != expected_run_id:
+                                errors.append("index_run_id_mismatch")
                         idx_session_id = idx_obj.get("session_id")
                         if not isinstance(idx_session_id, str) or not idx_session_id.strip():
                             errors.append("missing_index_session_id")
@@ -2703,7 +3190,7 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
 
     result_data = _read_json_dict(result_path)
     agent_report = _read_json_dict(agent_report_path)
-    agent_manifest = _read_json_dict(agent_manifest_path)
+    agent_manifest, agent_manifest_load_error = _read_json_object_strict(agent_manifest_path)
     trial_lock = _read_json_dict(trial_lock_path)
     if agent_report and agent_report.get("usage_accounting_version") != 2:
         agent_report = _enrich_legacy_agent_report(
@@ -2733,6 +3220,10 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
         require_candidate_change=manifest_ar_opts.get("require_candidate_change"),
         source_isolation=manifest_ar_opts.get("source_isolation"),
         independent_verification=manifest_ar_opts.get("independent_verification"),
+        review_profile=manifest_ar_opts.get("review_profile"),
+        review_profile_present="review_profile" in manifest_ar_opts,
+        protocol_version=agent_manifest.get("fresh_context_critic_protocol_version"),
+        protocol_version_present="fresh_context_critic_protocol_version" in agent_manifest,
     )
     report_critic = _critic_settings(
         agent_report.get("critic_enabled"),
@@ -2743,6 +3234,10 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
         require_candidate_change=report_ar_opts.get("require_candidate_change"),
         source_isolation=report_ar_opts.get("source_isolation"),
         independent_verification=report_ar_opts.get("independent_verification"),
+        review_profile=report_ar_opts.get("review_profile"),
+        review_profile_present="review_profile" in report_ar_opts,
+        protocol_version=agent_report.get("critic_report_protocol_version"),
+        protocol_version_present="critic_report_protocol_version" in agent_report,
     )
     actual_enabled = (
         report_critic.enabled if report_critic.enabled is not None else manifest_critic.enabled
@@ -2797,6 +3292,24 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
     if actual_enabled and actual_handoff is None and not invalid_handoff:
         # Both artifacts predate the setting, so the only historical policy was blocking_only.
         actual_handoff = "blocking_only"
+    actual_review_profile = (
+        (
+            report_critic.review_profile
+            if report_critic.review_profile is not None
+            else manifest_critic.review_profile
+        )
+        if actual_enabled and actual_handoff == "always_report"
+        else None
+    )
+    actual_protocol_version = (
+        (
+            report_critic.protocol_version
+            if report_critic.protocol_version is not None
+            else manifest_critic.protocol_version
+        )
+        if actual_enabled and actual_handoff == "always_report"
+        else None
+    )
     observed_critic = _CriticSettings(
         actual_enabled,
         actual_mode,
@@ -2806,6 +3319,14 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
         require_candidate_change=actual_req_change,
         source_isolation=actual_source_iso,
         independent_verification=actual_indep,
+        review_profile=actual_review_profile,
+        review_profile_invalid=(
+            report_critic.review_profile_invalid or manifest_critic.review_profile_invalid
+        ),
+        protocol_version=actual_protocol_version,
+        protocol_conflict=(
+            report_critic.protocol_conflict or manifest_critic.protocol_conflict
+        ),
     )
     result_config = _as_dict(result_data.get("config"))
     result_critic = (
@@ -2819,7 +3340,10 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
     ar_missing_options = False
     if is_always_report_trial:
         ar_artifacts_valid, ar_artifact_errors = _verify_always_report_artifacts(
-            trial_path / "agent", agent_report, agent_manifest
+            trial_path / "agent",
+            agent_report,
+            agent_manifest,
+            manifest_load_error=agent_manifest_load_error,
         )
         if None in (actual_max_rounds, actual_req_change, actual_source_iso, actual_indep):
             ar_missing_options = True
@@ -2829,6 +3353,9 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
         manifest_critic.conflicts_with(report_critic)
         or result_critic.conflicts_with(observed_critic)
         or trial_critic.conflicts_with(observed_critic)
+        or result_critic.conflicts_with(trial_critic)
+        or observed_critic.review_profile_invalid
+        or observed_critic.protocol_conflict
     )
     config_unverified = invalid_budget or invalid_handoff or ar_missing_options
     ar_protocol_valid: bool | None = (
@@ -2848,8 +3375,25 @@ def merge_harbor_trial(trial_dir: Path) -> JSONDict:
         if is_always_report_trial and _int_or_zero(agent_report.get("critic_rounds")) > 0
         else None
     )
+    pr_review_sec, pr_review_basis, critic_adm_sec = _compute_disjoint_parent_review_wall_seconds(
+        agent_report
+    )
+    final_change_obj = _as_dict(agent_report.get("critic_final_candidate_change_classification"))
+    final_change_cat = (
+        str(final_change_obj["category"])
+        if isinstance(final_change_obj.get("category"), str) and final_change_obj["category"].strip()
+        else None
+    )
     merged: JSONDict = {
         **agent_report,
+        "post_critic_parent_review_wall_seconds": pr_review_sec,
+        "post_critic_parent_review_wall_seconds_basis": pr_review_basis,
+        "critic_admission_wall_seconds": critic_adm_sec,
+        **(
+            {"critic_final_candidate_change_category": final_change_cat}
+            if final_change_cat is not None
+            else {}
+        ),
         "trial_dir": trial_path.name,
         "trial_id": result_data.get("id"),
         "trial_name": result_data.get("trial_name") or trial_path.name,
@@ -2968,6 +3512,146 @@ def _build_missing_planned_report(
         "cached_input_tokens": None,
         "estimated_cost_usd": 0.0,
     }
+
+
+def _nonneg_float_strict(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    if not math.isfinite(fval) or fval < 0.0:
+        return None
+    return fval
+
+
+def _compute_disjoint_parent_review_wall_seconds(
+    agent_report: Mapping[str, Any],
+) -> tuple[float | None, str, float | None]:
+    """Compute disjoint parent-review wall seconds strictly from reconciled round ledgers (P1.3).
+
+    Returns `(review_wall_seconds, basis, admission_wall_seconds)` while leaving legacy
+    `post_critic_parent_wall_seconds` completely untouched.
+    """
+    ledgers = _as_dict(agent_report.get("critic_round_ledgers"))
+    legacy_post = _nonneg_float_strict(agent_report.get("post_critic_parent_wall_seconds"))
+    r2_attempted = agent_report.get("critic_r2_attempted") is True
+    r2_started = agent_report.get("critic_r2_started") is True
+
+    if ledgers:
+        # P1.5: Strictly require EXPLICIT True on both reconciliation flags (never trust missing flags!).
+        if (
+            ledgers.get("reconciliation_ok") is not True
+            or ledgers.get("wall_seconds_reconciliation_ok") is not True
+        ):
+            return None, "unreconciled", None
+
+        if r2_attempted and not r2_started and "declined_admissions" not in ledgers:
+            return None, "legacy_skipped_r2_boundary_unknown", None
+
+        report_wall = _nonneg_float_strict(agent_report.get("wall_seconds"))
+        ledger_total_wall = _nonneg_float_strict(ledgers.get("total_trial_wall_seconds"))
+        outcome_dur_ms = _nonneg_float_strict(_as_dict(agent_report.get("outcome")).get("duration_ms"))
+        outcome_wall = round(outcome_dur_ms / 1000.0, 3) if outcome_dur_ms is not None else None
+        if (
+            report_wall is not None
+            and ledger_total_wall is not None
+            and abs(report_wall - ledger_total_wall) > 1.5
+        ):
+            return None, "unreconciled", None
+        total_wall = (
+            report_wall
+            if report_wall is not None
+            else (ledger_total_wall if ledger_total_wall is not None else outcome_wall)
+        )
+        if total_wall is None:
+            return None, "unreconciled", None
+
+        # Older ledgers lack these totals. For newer records verify the split
+        # against its component windows, even if both stored flags are True.
+        accounted = _nonneg_float_strict(ledgers.get("accounted_wall_seconds"))
+        if "accounted_wall_seconds" in ledgers or "unattributed_wall_seconds" in ledgers:
+            gap = ledgers.get("unattributed_wall_seconds")
+            if (
+                accounted is None or ledger_total_wall is None
+                or isinstance(gap, bool) or not isinstance(gap, (int, float))
+                or not -0.5 <= gap <= 5.0
+                or abs(accounted + gap - ledger_total_wall) > 0.002
+            ):
+                return None, "unreconciled", None
+
+        adm_parts: list[float] = []
+        r1_adm = _nonneg_float_strict(ledgers.get("r1_admission_wall_seconds"))
+        if r1_adm is not None:
+            adm_parts.append(r1_adm)
+        r2_adm = _nonneg_float_strict(ledgers.get("r2_admission_wall_seconds"))
+        if r2_adm is not None and (
+            r2_started
+            or isinstance(ledgers.get("declined_admissions"), list)
+            or r2_adm > 0.0
+        ):
+            adm_parts.append(r2_adm)
+        admission_wall = round(sum(adm_parts), 3) if adm_parts else None
+
+        rounds = ledgers.get("rounds")
+        if isinstance(rounds, list) and len(rounds) > 0:
+            vals: list[float] = []
+            critic_vals: list[float] = []
+            seen_round_nums: set[int] = set()
+            for rl in rounds:
+                if not isinstance(rl, dict):
+                    return None, "unreconciled", admission_wall
+                r_num = rl.get("round")
+                if isinstance(r_num, int) and not isinstance(r_num, bool):
+                    if r_num in seen_round_nums:
+                        return None, "unreconciled", admission_wall
+                    seen_round_nums.add(r_num)
+                if "admission_wall_seconds" in rl and rl.get("admission_wall_seconds") is not None:
+                    if _nonneg_float_strict(rl.get("admission_wall_seconds")) is None:
+                        return None, "unreconciled", admission_wall
+                crit_b = _as_dict(rl.get("critic"))
+                cw = _nonneg_float_strict(crit_b.get("wall_seconds"))
+                if cw is not None:
+                    critic_vals.append(cw)
+                elif "wall_seconds" in crit_b:
+                    return None, "unreconciled", admission_wall
+                post_b = _as_dict(rl.get("post_handoff_parent"))
+                w = _nonneg_float_strict(post_b.get("wall_seconds"))
+                if w is None:
+                    return None, "unreconciled", admission_wall
+                vals.append(w)
+
+            review_sum = round(sum(vals), 3)
+            critic_sum = round(sum(critic_vals), 3)
+            adm_sum = admission_wall or 0.0
+            pre_b = _as_dict(ledgers.get("pre_critic_parent"))
+            pre_wall = _nonneg_float_strict(pre_b.get("wall_seconds")) or 0.0
+            if accounted is not None:
+                declined = ledgers.get("declined_admissions")
+                if (
+                    not isinstance(declined, list) or len(critic_vals) != len(rounds)
+                    or _nonneg_float_strict(pre_b.get("wall_seconds")) is None
+                ):
+                    return None, "unreconciled", None
+                window_admission = 0.0
+                for window in [*rounds, *declined]:
+                    seconds = _nonneg_float_strict(_as_dict(window).get("admission_wall_seconds"))
+                    if seconds is None:
+                        return None, "unreconciled", None
+                    window_admission += seconds
+                if abs(pre_wall + review_sum + critic_sum + window_admission - accounted) > 0.005:
+                    return None, "unreconciled", None
+            # P1.5: Cross-check ledger totals against trial total wall_seconds!
+            if review_sum > total_wall + 0.5:
+                return None, "unreconciled", admission_wall
+            if review_sum + critic_sum + adm_sum > total_wall + 1.0:
+                return None, "unreconciled", admission_wall
+            if pre_wall + review_sum + critic_sum + adm_sum > total_wall + 1.5:
+                return None, "unreconciled", admission_wall
+            return review_sum, "ledger_disjoint", admission_wall
+        return None, "no_handoff", admission_wall
+
+    if legacy_post is not None:
+        return None, "legacy_first_handoff_to_end", None
+    return None, "unavailable", None
 
 
 def _task_slug(task_name: str) -> str:
@@ -3230,9 +3914,20 @@ def collect_harbor_job_reports(job_dir: Path) -> list[JSONDict]:
                 require_candidate_change=report_opts.get("require_candidate_change"),
                 source_isolation=report_opts.get("source_isolation"),
                 independent_verification=report_opts.get("independent_verification"),
+                review_profile=report_opts.get("review_profile"),
+                review_profile_present="review_profile" in report_opts,
+                protocol_version=report.get("critic_report_protocol_version"),
+                protocol_version_present="critic_report_protocol_version" in report,
+            )
+            report["critic_expected_review_profile"] = (
+                "evidence_v2" if critic_plan.review_profile == "evidence_v2" else None
             )
             report["critic_config_mismatch"] = (
-                report.get("critic_config_mismatch") is True or critic_plan.conflicts_with(observed)
+                report.get("critic_config_mismatch") is True
+                or critic_plan.conflicts_with(observed)
+                or critic_plan.review_profile_invalid
+                or observed.review_profile_invalid
+                or observed.protocol_conflict
             )
             missing_config = observed.enabled is None or (
                 observed.enabled is True
@@ -3571,6 +4266,15 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
     critic_missing_agent_report_trials = (
         raw_critic_missing_agent_report_trials if is_critic_batch else 0
     )
+    observed_ar_protocols = sorted(
+        {
+            str(item.get("critic_report_protocol_version"))
+            for item in always_report_trials
+            if isinstance(item.get("critic_report_protocol_version"), str)
+            and item.get("critic_report_protocol_version")
+        }
+    )
+    mixed_ar_protocols = len(observed_ar_protocols) > 1
     critic_batch_comparison_valid: bool | None
     if not is_critic_batch:
         critic_batch_comparison_valid = None
@@ -3592,6 +4296,7 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
             and critic_skipped_trials == 0
             and critic_not_run_trials == 0
             and critic_missing_agent_report_trials == 0
+            and not mixed_ar_protocols
         )
 
     always_report_metrics: JSONDict | None = None
@@ -3685,6 +4390,7 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
         r2_critic_acc = _empty_usage_bucket()
         r2_parent_acc = _empty_usage_bucket()
         all_reconciled = True
+        final_change_categories: dict[str, int] = {}
 
         for item in always_report_trials:
             deliv = item.get("critic_delivery_rounds")
@@ -3756,6 +4462,10 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
                 cand_unknown += 1
             if item.get("critic_final_candidate_reviewed") is False:
                 final_unreviewed += 1
+            fc_cls = _as_dict(item.get("critic_final_candidate_change_classification"))
+            fc_cat = fc_cls.get("category") or item.get("critic_final_candidate_change_category")
+            if isinstance(fc_cat, str) and fc_cat.strip():
+                final_change_categories[fc_cat] = final_change_categories.get(fc_cat, 0) + 1
 
             ledgers = _as_dict(item.get("critic_round_ledgers"))
             if ledgers:
@@ -3804,6 +4514,11 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
                 "denominator": cand_den,
                 "unknown_count": cand_unknown,
                 "final_candidate_unreviewed_count": final_unreviewed,
+                **(
+                    {"final_candidate_change_categories": final_change_categories}
+                    if final_change_categories
+                    else {}
+                ),
             },
             "per_round_usage": {
                 "pre_critic_parent": _finalize_bucket(pre_parent_acc),
@@ -3815,6 +4530,42 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
             },
             "adoption_assessment": "unknown",
         }
+
+    disjoint_review_vals: list[float] = []
+    legacy_post_vals: list[float] = []
+    admission_vals: list[float] = []
+    review_basis_counts: dict[str, int] = {}
+    for item in planned_reports:
+        pr_val = _nonneg_float_strict(item.get("post_critic_parent_review_wall_seconds"))
+        pr_basis = item.get("post_critic_parent_review_wall_seconds_basis")
+        if pr_basis is None:
+            pr_val, pr_basis, adm_val = _compute_disjoint_parent_review_wall_seconds(item)
+        else:
+            adm_val = _nonneg_float_strict(item.get("critic_admission_wall_seconds"))
+        if isinstance(pr_basis, str) and pr_basis:
+            review_basis_counts[pr_basis] = review_basis_counts.get(pr_basis, 0) + 1
+        if pr_basis == "ledger_disjoint" and pr_val is not None:
+            disjoint_review_vals.append(pr_val)
+        lp_val = _nonneg_float_strict(item.get("post_critic_parent_wall_seconds"))
+        if lp_val is not None:
+            legacy_post_vals.append(lp_val)
+        if adm_val is not None:
+            admission_vals.append(adm_val)
+
+    has_non_disjoint_parent_window = any(
+        review_basis_counts.get(k, 0) > 0
+        for k in (
+            "legacy_first_handoff_to_end",
+            "legacy_skipped_r2_boundary_unknown",
+            "unreconciled",
+        )
+    )
+    if disjoint_review_vals:
+        batch_review_basis = "mixed" if has_non_disjoint_parent_window else "ledger_disjoint"
+    elif legacy_post_vals:
+        batch_review_basis = "legacy_only"
+    else:
+        batch_review_basis = "unavailable"
 
     return {
         "tasks": total_planned,
@@ -3877,6 +4628,19 @@ def aggregate_trial_reports(reports: Sequence[JSONDict]) -> JSONDict:
         "critic_mutated_trials": critic_mutated_trials,
         "critic_unverified_audit_trials": critic_unverified_audit_trials,
         "critic_cleanup_failed_trials": critic_cleanup_failed_trials,
+        "post_critic_parent_wall_seconds": (
+            round(sum(legacy_post_vals), 3) if legacy_post_vals else None
+        ),
+        "post_critic_parent_review_wall_seconds": (
+            round(sum(disjoint_review_vals), 3) if disjoint_review_vals else None
+        ),
+        "post_critic_parent_review_wall_seconds_basis": batch_review_basis,
+        "post_critic_parent_review_wall_seconds_covered_trials": len(disjoint_review_vals),
+        "post_critic_parent_review_wall_seconds_basis_counts": review_basis_counts,
+        "critic_admission_wall_seconds": (
+            round(sum(admission_vals), 3) if admission_vals else None
+        ),
+        "critic_admission_wall_seconds_covered_trials": len(admission_vals),
         **(
             {"critic_always_report_metrics": always_report_metrics}
             if always_report_metrics is not None
@@ -4314,6 +5078,38 @@ def _extract_selected_tasks(job_cfg: JSONDict) -> list[tuple[str, str | None]]:
     return selected
 
 
+def validate_harbor_job_config(job_cfg: Mapping[str, Any]) -> list[str]:
+    """Validate StellarWeaverHarborAgent kwargs locally before creating models or containers."""
+    errors: list[str] = []
+    agents = job_cfg.get("agents")
+    if not isinstance(agents, list):
+        return errors
+    for idx, entry in enumerate(agents):
+        if not isinstance(entry, Mapping):
+            continue
+        name = str(entry.get("name") or "")
+        if "StellarWeaverHarborAgent" not in name:
+            continue
+        raw_kwargs = entry.get("kwargs")
+        if raw_kwargs is None:
+            kwargs_dict: dict[str, Any] = {}
+        elif isinstance(raw_kwargs, Mapping):
+            kwargs_dict = dict(raw_kwargs)
+        else:
+            errors.append(f"agents[{idx}].kwargs must be a mapping")
+            continue
+        model_name = entry.get("model_name")
+        try:
+            StellarWeaverHarborAgent(
+                logs_dir=Path("."),
+                model_name=str(model_name) if model_name is not None else None,
+                **kwargs_dict,
+            )
+        except Exception as exc:
+            errors.append(f"agents[{idx}]: {exc}")
+    return errors
+
+
 def run_docker_memory_preflight(
     config_path: Path,
     *,
@@ -4323,13 +5119,31 @@ def run_docker_memory_preflight(
     task_digests: Mapping[str, str] | None = None,
     headroom_warning_mb: int = 1024,
 ) -> JSONDict:
-    """Validate Docker VM MemTotal against every selected task's Agent & Verifier memory requirements."""
+    """Validate Harbor agent config & Docker VM MemTotal against selected task specs."""
     cfg_path = Path(config_path)
     job_cfg = _load_yaml_dict(cfg_path)
+    config_errors = validate_harbor_job_config(job_cfg)
     env_cfg = _as_dict(job_cfg.get("environment"))
     env_type = str(env_cfg.get("type") or "docker")
     n_concurrent = int(job_cfg.get("n_concurrent_trials") or 1)
     selected_tasks = _extract_selected_tasks(job_cfg)
+
+    if config_errors:
+        return {
+            "ok": False,
+            "skipped": False,
+            "config_path": str(cfg_path),
+            "tasks_checked": len(selected_tasks),
+            "docker_reachable": None,
+            "docker_mem_bytes": None,
+            "docker_mem_gib": None,
+            "n_concurrent_trials": n_concurrent,
+            "exceeded": [],
+            "unverified": [],
+            "warnings": [],
+            "config_errors": config_errors,
+            "error": "; ".join(config_errors),
+        }
 
     if env_type != "docker":
         return {
@@ -4449,6 +5263,12 @@ def run_docker_memory_preflight(
 
 
 def format_preflight_report(report: JSONDict) -> str:
+    config_errors = report.get("config_errors") or []
+    if config_errors:
+        lines = ["PREFLIGHT FAILED: invalid Harbor agent configuration:"]
+        for err in config_errors:
+            lines.append(f"  - {err}")
+        return "\n".join(lines)
     if report.get("skipped"):
         return f"Preflight skipped: {report.get('reason')}"
     if not report.get("docker_reachable"):

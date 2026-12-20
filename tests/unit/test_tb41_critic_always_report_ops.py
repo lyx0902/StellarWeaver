@@ -927,6 +927,7 @@ def test_c18_duplicate_r1_report_and_identity_index_mismatches_rejected(tmp_path
     idx_sha = ar_mod.atomic_write_json(critic_dir / "index.json", idx_obj)
 
     base_manifest = {
+        "session_id": "sess_1",
         "fresh_context_critic_protocol_version": "always_report_v1",
         "config_sha256": "c" * 64,
     }
