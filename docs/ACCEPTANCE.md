@@ -8,7 +8,7 @@
 
 ## 当前实现进度核对
 
-截至 **2026-12-20**，Terminal-Bench 4.1 已完成三题小试（`2/3` 通过，`fin-saccr-rwa` 再次达到 `24/24`）并落地试跑后证据化二版（`fresh_context_critic_review_profile=evidence_v2` / `always_report_v2`）离线实现与验收；评测专项回归 **158 passed, 1 skipped**，全量离线单测 **863 passed, 6 skipped**，原有 11 份冻结基线零改动且 **11/11 PASS**。本轮未重建 Docker，尚未启动正式 19 题评测，真实模型收益待验证。详细验证结果与限制见[本期验收](#新周期实施与验收记录2026-12-20-起)。
+截至 **2026-12-21**，Terminal-Bench 4.1 已完成三题小试（`2/3` 通过，`fin-saccr-rwa` 再次达到 `24/24`）、证据化二版（`fresh_context_critic_review_profile=evidence_v2` / `always_report_v2`）离线加固与验收（评测专项回归 **158 passed, 1 skipped**，全量离线单测 **863 passed, 6 skipped**，原有 11 份冻结基线零改动且 **11/11 PASS**），并完成基于 **`DeepSeek-V4.1-Flash-1214`** 的 Fullpower + `evidence_v2` **全量 19 题正式实测（`13 / 19 = 68.4%`、`0` 异常、`0` 前缀偏移、`98.05%` 缓存命中、`19/19` 账本全量对账，高出同版本官方 Claude Code `1214 (5×)` 期望 `12.0/19 = 63.2%`，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）**。详细验证结果与限制见[本期验收](#新周期实施与验收记录2026-12-20-起)。
 
 | 架构层 | 当前已落地能力 | 当前边界与后续入口 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 | 共享 Runtime 与上下文 | 实测 Token 动态校准、粘性压缩前缀检查点、最新 2 轮工具原文保护、双流头尾截断、`protect_initial_user`；`long_horizon`（512k/64k、3h/2000 次/300M/3M）、`length` 安全续写、3/6 级重复失败引导、流式复读检测；4 路保序只读并发、3 路滑动探索子 Agent；`requirement_completion_gate` 交卷需求复核（共享 `verification_receipts.py`）。 | 基于证据重要性的混合上下文召回（A4）与生命周期 Hook 扩展（B5）见 [ROADMAP.md](ROADMAP.md)。 |
 | 编辑、LSP 与隔离验证 | 多处原子 `edit_file`（LF/CRLF 兼容）、跨文件事务 `apply_patch` 与成组撤销、`stage_patch` 与选块复验、写后 Python 语法检查；Python（`basedpyright`）/ TS（`typescript-language-server`）stdio LSP 写后增量基线差分诊断（落盘与取消解耦、6s 共享预算、5 文件/15 条上限）；断网 Docker 执行器与 `SnapshotCache` 增量快照、作用域测试授权复用、统一终态交付校准 `reconcile_final_verification()`。 | LSP 独立受限隔离容器（C1）留作 P2 独立专项；全套配置开关见 [USAGE.md](USAGE.md#harness-增强开关速查)。 |
 | 安全边界与联合恢复 | P0.1 隐式工作区 `stellarweaver.toml` 默认隔离（`--config`/`--trust-workspace`）、精确控制路径保护、四入口能力快照、17 对离线安全矩阵（`0/17` 未授权副作用、`11/11` 拦截、`17/17` 合法通过）；P0.2 五类中断恢复判定、旧审批与失效授权回收、独立 PG17 + 状态卷联合备份演练（17 表强制 RLS，跨租户 0 行）。 | 外部安全套件（`CodeIPI`/`RepoGuardBench`）处于准入评估阶段（C4）；联合演练规程见 [DATABASE.md](DATABASE.md#独立联合恢复演练)。 |
-| 评测体系与防漂移门禁 | SWE-bench Lite `dev` 23 题收官归档（原始 `9/23`，有效 `9/15 = 60.0%`）；TB 4.1 Harbor `0.25.0` 原生 `terminal-minimal` 单 `bash` 适配、严格 `TrialLock`、`ctrf.json`、v2 用量溯源、`PrefixCacheAuditor`、Critic Phase 1、`verified_warnings`、`always_report`（含三题小试 `2/3`、`fin-saccr-rwa` 再次达到 `24/24`）与试跑后证据化二版 `evidence_v2`（单次基线 `5/19`，跨迭代累计 主集 `9/19`，计入补充集历次通过后 `12/23`）；跨版本离线回归 `@pytest.mark.eval_regression` 经真实 `Harbor.run()` 与 `swebench.solve_task()` 冻结 11 份三层旧基线（零改写）+ 3 份独立 `eval_regression_v2` 脱敏快照，累计覆盖 C01–C20、G01–G10、独立冻结合成变体及 F01–F15 故障注入。 | `fast19` 新单次基线刷新与留出集（A1）、Harbor 重评小试（A2）及 Critic Phase 2 实测扩跑（A3）见 [ROADMAP.md](ROADMAP.md#主线-a评测基准与-agent-研究)；复现命令见 [EVALUATION.md](EVALUATION.md#复现入口)。 |
+| 评测体系与防漂移门禁 | SWE-bench Lite `dev` 23 题收官归档（原始 `9/23`，有效 `9/15 = 60.0%`）；TB 4.1 Harbor `0.25.0` 原生 `terminal-minimal` 单 `bash` 适配、严格 `TrialLock`、`ctrf.json`、v2 用量溯源、`PrefixCacheAuditor`、Critic Phase 1、`verified_warnings`、`always_report`（含三题小试 `2/3`、`fin-saccr-rwa` 再次达到 `24/24`）与 `evidence_v2`（1017 首轮单次 `5/19`，**2026-12-20–21 `1214` Fullpower + `evidence_v2` 全量 19 题单次 `13/19 = 68.4%`**，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）；跨版本离线回归 `@pytest.mark.eval_regression` 经真实 `Harbor.run()` 与 `swebench.solve_task()` 冻结 11 份三层旧基线（零改写）+ 3 份独立 `eval_regression_v2` 脱敏快照，累计覆盖 C01–C20、G01–G10、独立冻结合成变体及 F01–F15 故障注入。 | `1214` 无 Critic 纯主线基线与留出集（A1）、Harbor 重评小试（A2）及 Critic 降本与探针修复（A3）见 [ROADMAP.md](ROADMAP.md#主线-a评测基准与-agent-研究)；复现命令见 [EVALUATION.md](EVALUATION.md#复现入口)。 |
 
 ---
 
@@ -113,3 +113,14 @@
 - **范围与顺序**。全量单测通过后，进一步收紧组合命令退出状态与 G07 准入断言，复跑 `eval_regression` 和静态检查。同步更新独立 v2 提示与回传模板指纹，原 11 份冻结基线、旧版 YAML 和历史作业保持原样。看板使用隔离 Vite 和 Playwright 拦截的模拟接口，未验证在用数据库或部署。
 
 下一步建议先冻结代码、配置和留出题单，做小规模跨类型实测。三题历史成绩属于 v1，离线证据不足以推断 v2 提分或直接扩大到 19 题。
+
+### Terminal-Bench 4.1 V2（`DeepSeek-V4.1-Flash-1214`）全量 19 题实测验收（2026-12-20–21）
+
+- **实测批次**：配置 [harbor-tb41-fast19-v2.yaml](../deploy/harbor-tb41-fast19-v2.yaml)（Fullpower 父增强 + `evidence_v2` Critic，代码提交 `7c9f373`，`config_sha256=bf3b73d7498a...`），Job ID `0866ab70-ca38-48bb-947c-95582d1cec96`，归档于 `.validation/tb41-fast19-v2/2026-12-20__16-16-13`，总壁钟 `15h 01m 19s`，完整报告见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)。
+- **核心成绩与同版本官方对照**：
+  - 官方 `TrialLock` 分母校验全绿（`lock_status=valid`、`observed_receipts=19/19`、`batch_complete=true`、`exceptions=0`、`timeout=0`）；
+  - 本次 `1×` 实测通过 **`13 / 19（68.4%）`**（原 1017 首轮 5 题 `5/5` 零回退，净新增 8 题，其中 `hof-topology-interpenetration`、`production-planning`、`vba-userform-port` 由 Critic R1/R2 实锤抓出缺陷并由父修复翻盘，0 误修）；
+  - 对照 Harbor Hub 官方 **DeepSeek V4.1 Flash 1214** 榜单（`claude-code@2.1.346`, `max`：66 题总榜 **`57.0% ± 3.6%`**，同 19 题子集 **`60 / 95 = 63.2%`**、期望 `12.0 / 19`），本次高出同版本官方期望 **`+1.0` 题（`+5.2 pp`）**。
+- **遥测、对账与暴露出的后续工程优化项**：
+  - 全批 `unexpected_prefix_divergences=0`、缓存命中 **`98.05%`**（`633.33M / 645.92M`）、标准价总费 **`$18.5745`**（Pre-Critic 父 `$8.2347` / Critic R1+R2 `$9.0920` / Post-Critic 父 `$1.2478`）、`reconciliation_ok=19/19`、`wall_seconds_reconciliation_ok=19/19`、`persistence_ok=19/19`、`workspace_mutated=0/19`；新互斥父复核耗时 `3,004.452s`（`basis=ledger_disjoint`、`covered=19/19`，对比旧兼容口径 `8,967.282s`），回传注入率与父响应率均为 **`26/26（100%）`**。
+  - 本批实测暴露 4 项后续降本与覆盖率优化点：① `shared` 模式下给单轮 Critic 增加软收敛与硬上限（控 `cad-model` / `hof` 长尾费用）；② 压降 `submit_critique` 校验重试（R1 总尝试 122 次，含 `satb` 32 次）；③ 增加无 `python3` 镜像（`react-lead-form` `exit 127` 致 `unverified`）的 `sh`/`node` 探针兜底与大文件/大仓库元数据指纹过滤（恢复 `provenance` 与 R2 覆盖率）；④ 优化 `python - <<'EOF' ... | tail` 只读验证命令识别与多 blocking 摘录压缩。

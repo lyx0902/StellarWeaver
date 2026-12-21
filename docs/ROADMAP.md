@@ -1,6 +1,6 @@
 # StellarWeaver 演进路线图
 
-> **当前基线（截至 2026-12-20）**：CLI M0–M5、Web 工作台 G0–G16（含多模型切换 DeepSeek Flash / Gemini 4 Neon / Gemini Helium、退役模型保护、双引擎网页搜索、运行中补充与排队追问、LSP 写后诊断、交卷需求复核、实时计划与 1.5s 有界实时 Diff）、安全与联合恢复 P0.1–P0.2、Terminal-Bench 4.1 Harbor 适配与 Critic Phase 1、Fullpower 与 `always_report` 三题小试（`2/3`、`fin-saccr-rwa` 再次达到 `24/24`）及试跑后 `evidence_v2` 离线实现、SWE-bench Lite `dev` 23 题收官，以及跨版本评测行为一致性离线回归体系（`@pytest.mark.eval_regression` 158 passed / 11 份旧基线零改动 / 3 份 `always_report` 样本 / 3 份 `eval_regression_v2` 脱敏快照）均已完成。上周期已落地记录见 [07_SUMMARY.md](archive/07_SUMMARY.md)，新周期验收记录见 [ACCEPTANCE.md](ACCEPTANCE.md)。
+> **当前基线（截至 2026-12-21）**：CLI M0–M5、Web 工作台 G0–G16（含多模型切换 DeepSeek Flash / Gemini 4 Neon / Gemini Helium、退役模型保护、双引擎网页搜索、运行中补充与排队追问、LSP 写后诊断、交卷需求复核、实时计划与 1.5s 有界实时 Diff）、安全与联合恢复 P0.1–P0.2、Terminal-Bench 4.1 Harbor 适配与 Critic Phase 1、Fullpower 与 `always_report` 三题小试（`2/3`、`fin-saccr-rwa` 再次达到 `24/24`）及 **`DeepSeek-V4.1-Flash-1214` Fullpower + `evidence_v2` 全量 19 题正式实测（`13 / 19 = 68.4%`，高于同版本官方 Claude Code `1214` 期望 `12.0/19 = 63.2%`，见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）**、SWE-bench Lite `dev` 23 题收官，以及跨版本评测行为一致性离线回归体系（`@pytest.mark.eval_regression` 158 passed / 11 份旧基线零改动 / 3 份 `always_report` 样本 / 3 份 `eval_regression_v2` 脱敏快照）均已完成。上周期已落地记录见 [07_SUMMARY.md](archive/07_SUMMARY.md)，新周期验收记录见 [ACCEPTANCE.md](ACCEPTANCE.md)。
 
 本文只维护**尚未完成且在当前推进序列中的事项**，采用 `A / B / C` 三条清晰主线编号（不再复用历史文档中的重叠 `P0/P1/P2` 编号）。明确跳过或暂不列入当前路线图的事项收于文末。
 
@@ -10,14 +10,14 @@
 
 | 编号 | 优先级 | 任务内容 | 当前起点与验收门槛 |
 | --- | --- | --- | --- |
-| **A1** | **P0** | **TB 4.1 `fast19` 新单次基线刷新与独立留出集冻结** | 38 个本地镜像与 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 已就绪，当前历史单次 `pass@1` 为 `5/19`（跨迭代累计 `9/19` 不替代单次分母）。<br>**目标**：① 固定当前主线提交、关闭 Critic、在谷期跑完完整 19 题得到可复现的新单次 `x/19`；② 在未参与项目调参/回归的题库中预先冻结 **8–12 题独立留出集**（记录选题规则、分层依据、随机种子与清单摘要），供后续单变量改进做防过拟合验证。 |
+| **A1** | **P0** | **TB 4.1 `1214` 无 Critic 纯主线 `fast19` 基线与独立留出集冻结** | 已完成 `1214` Fullpower + `evidence_v2` 全量 19 题实测 **`13/19 (68.4%)`**（见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)，1017 历史无 Critic 基线为 `5/19`）。<br>**目标**：① 固定当前主线提交、关闭 Critic、在同款 `DeepSeek-V4.1-Flash-1214` 下跑完 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml) 得到同基座纯主线 `pass@1` 对照基线；② 在未参与项目调参/回归的题库中预先冻结 **8–12 题独立留出集**（记录选题规则、分层依据、随机种子与清单摘要），供后续单变量改进做防过拟合验证。 |
 | **A2** | **P1** | **Harbor 历史制品重评分小试** | Harbor `0.25.0` 已支持原生重评分，SWE-bench 侧已有 `evaluate --rescore`。<br>**目标**：从既有 TB 4.1 归档选取 **1 过 + 1 未过**、制品完整的 2 个试次，先用原 verifier 同版复评核对稳定性，再在遇到兼容新版 verifier 时定位变化原因；严格验证候选摘要一致且新增模型请求为 `0`。 |
-| **A3** | **P1** | **Fresh-Context Critic Phase 2** | `always_report` 已完成[三题小试（2/3）](TB4.1_EVAL.md#54-always_report-三题小试2026-12-20)，并已按[试跑后方案](TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md)完成 `evidence_v2` 离线实施与 L1–L5/P0/P1 验收（见 [ACCEPTANCE.md](ACCEPTANCE.md#terminal-bench-41-试跑后证据化二版evidence_v2离线实现与验收2026-12-20)），下一步在冻结配置后单独授权小规模真机验证。<br>**2A** 复审放行后按独立冻结清单做小规模跨类型实测（含未参与改进设计的任务与安装目录源码场景），分开报告官方得分、关键需求有据率、争议未决率、最终版本覆盖、提交重试、互斥父复核时间与总费用。<br>**2B** 按允许清单挂载只读候选视图，降低父工作区对判断的影响。<br>**2C** 对比同模型与 Gemini 4 Neon / Helium 异构审查。<br>**2D** 在等总预算下比较 active 与关闭 Critic 的官方得分，确认收益可复现且回退可控后扩量。 |
+| **A3** | **P1** | **Fresh-Context Critic Phase 2（降本增效与异构探索）** | `evidence_v2` 已完成 **`1214` 全量 19 题正式实测（`13/19 = 68.4%`，0 误修，Critic 实锤救活 `hof`/`production-planning`/`vba`，见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）**，同时暴露出 Critic 占费 48.9%（`$9.09/$18.57`）、无 `python3` 容器探针 `exit 127`、大仓库/大二进制清单截断与 `submit_critique` 高频重试。<br>**2A（降本与覆盖修复）** 为 `shared` 模式单轮 Critic 设软收敛与硬上限、压降 `submit_critique` 重试摩擦、补齐无 `python3` 镜像的 `sh`/`node` 探针兜底及大文件元数据指纹过滤、修复只读验证管道识别与多 blocking 摘要压缩。<br>**2B** 按允许清单挂载只读候选视图，降低父工作区对判断的影响。<br>**2C** 对比同模型与 Gemini 4 Neon / Helium 异构审查（及视觉读图辅助 `cad-model` 等图纸题）。<br>**2D** 在独立留出集与等总预算下比较 active 与关闭 Critic 的官方得分。 |
 | **A4** | **P1** | **基于证据重要性的混合上下文管理** | 现有上下文管线已含实报校准、粘性检查点、最新 2 轮保护与 Web `read_archived_output`。<br>**目标**：建立结构化 `TaskState` 与显式证据优先级（永久目标/约束 → 失败测试/反例 → 当前补丁/有效检查 → 可归档普通输出）；先实现确定性归档召回（`recall_evidence` / `search_task_history`），再在 32k/64k 紧窗口下三组对照（基线压缩 vs 确定性召回 vs 召回 + 模型重排），确保选择器异常或超窗时确定性回退。 |
 | **A5** | **P2** | **基于运行轨迹的受控 Harness 优化** | 依托现有运行收据、评测归档与离线回归门禁。<br>**目标**：建立标准失败分类账本（提前交卷、无效循环、上下文证据缺失、工具失败、权限不一致、中断、基础设施/verifier 异常），按「同题成败对照 → 可证伪单因素假设 → 可关停小变更 → 离线门禁 + 开发/留出双验证 → 人工合入」闭环运作。 |
 | **A6** | **可选** | **Terminal-Bench 4.1 63 题无 GPU 全量复核** | 待 A1 的 19 题新基线稳态且预算批准后再按需执行。 |
 
-相关基准手册与 23 题档案：[EVALUATION.md](EVALUATION.md) · [TB4.1_SUBSET.md](TB4.1_SUBSET.md) · [TB4.1_EVAL.md](TB4.1_EVAL.md)。
+相关基准手册与 23 题档案：[EVALUATION.md](EVALUATION.md) · [TB4.1_SUBSET.md](TB4.1_SUBSET.md) · [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md) · [TB4.1_EVAL.md](TB4.1_EVAL.md)。
 
 ---
 

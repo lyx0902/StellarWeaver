@@ -3,7 +3,7 @@
 本文档是 StellarWeaver 双评测体系的工程技术参考，系统说明核心回归复现入口、**Terminal-Bench 4.1（Harbor 原生评测器）** 的执行链路与全部冻结参数，以及 **SWE-bench Lite（批量评测器与契约校验）** 的流水线设计。
 
 > **相关文档**：
-> - Terminal-Bench 4.1 实测冒烟与 A/B 报告：[TB4.1_EVAL.md](TB4.1_EVAL.md) · 23 题基准档案与同模型标杆：[TB4.1_SUBSET.md](TB4.1_SUBSET.md)
+> - Terminal-Bench 4.1 实测报告：[V2 全量 19 题报告（1214，`13/19`）](TB4.1_EVAL-V2.md) · [V1 历史实测报告](TB4.1_EVAL.md) · [23 题基准档案与同模型标杆](TB4.1_SUBSET.md)
 > - SWE-bench Lite `dev` 23 题报告与历史归档：[SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)
 > - Harness 新周期验收：[ACCEPTANCE.md](ACCEPTANCE.md) · 截至 2026-12-19 改进总账：[07_SUMMARY.md](archive/07_SUMMARY.md) · 后续路线图：[ROADMAP.md](ROADMAP.md)
 
@@ -105,6 +105,7 @@ flowchart LR
 | [Fullpower](../deploy/harbor-tb41-fullpower.yaml) | 启用 `task_plan_tool`、`terminal_verification_gate` 和 `wall_clock_convergence_reminder`，剩余时间提醒阈值由 `wall_clock_convergence_ratio=0.80` 指定，按已用时间占比计算 | `verified_warnings`，启用 `fresh_context_critic_anti_anchoring`，最多两轮 | `.validation/tb41-fullpower` |
 | [Always Report v1](../deploy/harbor-tb41-fast19-always-report.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder` | `always_report`（省略 `fresh_context_critic_review_profile`），启用来源标注、独立验证和按交付物变化复审 | `.validation/tb41-fast19-always-report` |
 | [Always Report v2](../deploy/harbor-tb41-fast19-always-report-v2.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder`（与 v1 同题单/同预算/同并发） | `always_report` + `fresh_context_critic_review_profile=evidence_v2`（协议 `always_report_v2`：需求覆盖清单、R2 延迟线索门、短收据 `R{k}-E###`、6400 字符回传、父逐条处置与最多 1 次有界争议追问、5 维 R2 风险分层预算） | `.validation/tb41-fast19-always-report-v2` |
+| [Fast19 V2（联合正式配置）](../deploy/harbor-tb41-fast19-v2.yaml) | 合并 Fullpower 父增强（`update_plan`、`terminal_verification_gate`、`wall_clock_convergence_reminder`、`max_wall_seconds=28800`） | `always_report` + `fresh_context_critic_review_profile=evidence_v2`（2026-12-20–21 `DeepSeek-V4.1-Flash-1214` 实跑 `13/19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)） | `.validation/tb41-fast19-v2` |
 
 各配置改变的变量不同，不能用分数差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)。
 

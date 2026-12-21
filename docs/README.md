@@ -36,8 +36,9 @@ uv run --offline python -m stellarweaver.demo
 | [数据库](DATABASE.md) | PostgreSQL、SQLite、表关系、连接参数、迁移与恢复。 |
 | [工具安全、授权与评测](SECURITY.md) | 信任边界、L0–L3 风险分级、作用域授权复用、审批与 Hook、本地安全夹具。 |
 | [评测体系与运行器技术指南](EVALUATION.md) | 复现入口、跨版本评测行为一致性离线回归、Terminal-Bench 4.1（Harbor 原生评测器）全参数与溯源契约、SWE-bench Lite 批量评测参考。 |
-| [TB 4.1 23 题基准档案](TB4.1_SUBSET.md) | `fast-agent` 19 题公开标准子集原理 + 4 题多容器/专项补充（共 23 题）逐题档案，与 Claude Code / Ante 同模型对照。 |
-| [Terminal-Bench 4.1 评测记录](TB4.1_EVAL.md) | Harbor 0.25.0 5 题冒烟、4-trial A/B、`fast19` 首轮基线（`5/19`）、Batch 1 7+1 回归（`3/8`、缓存 `98.90%`）与 Critic Phase 1 实测归档。 |
+| [TB 4.1 23 题基准档案](TB4.1_SUBSET.md) | `fast-agent` 19 题公开标准子集原理 + 4 题多容器/专项补充（共 23 题）逐题档案，与 Claude Code（1017 / 1214）/ Ante 同模型对照。 |
+| [Terminal-Bench 4.1 评测记录 V2（1214）](TB4.1_EVAL-V2.md) | DeepSeek V4.1 Flash 1214 官方总榜标杆（`57.0% ± 3.6%`，19 题 `60/95`）与 Fullpower + `evidence_v2` 全量 19 题实测报告（`13/19 = 68.4%`）。 |
+| [Terminal-Bench 4.1 评测记录（V1 历史）](TB4.1_EVAL.md) | Harbor 0.25.0 5 题冒烟、4-trial A/B、`fast19` 1017 首轮基线（`5/19`）、Batch 1 7+1 回归（`3/8`、缓存 `98.90%`）、Critic Phase 1 与 3 题小试归档。 |
 | [SWE-bench Lite dev 23 题报告（已归档）](SWEBENCH_EVAL.md) | `dev` 23 题逐题明细、上游镜像故障归因、6 道失败题归因、改进行动核对及历史试跑归档。 |
 | [Harness 实施与验收（新周期）](ACCEPTANCE.md) | 当前实现基线核对表与 2026-12-20 起的新周期验收台账。 |
 | [演进路线图](ROADMAP.md) | 尚未推进的评测研究（A）、工作台与 CLI 产品（B）、P2 独立专项（C）及暂缓/不列入事项清单。 |
