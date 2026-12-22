@@ -1,0 +1,12 @@
+.soft-budget { margin: 5px 12px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.soft-budget summary, .acceptance summary { cursor: pointer; padding: 4px 0; }
+.soft-budget strong { color: var(--accent); }
+.soft-budget fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(112px,1fr)); }
+.soft-budget fieldset div { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 5px; }
+.soft-budget input { display: block; width: 100%; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
+.soft-budget button { font-size: inherit; padding: 4px 7px; }
+.acceptance { overflow-wrap: anywhere; padding: 0 0 12px; }
+.acceptance details { padding: 8px 0; border-top: 1px solid var(--line); }
+.acceptance small { display: block; color: var(--muted); }
+.acceptance button { margin: 6px 6px 0 0; white-space: normal; max-width: 100%; text-align: left; }
+.inspector-header nav { flex-wrap: wrap; }

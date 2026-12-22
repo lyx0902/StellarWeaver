@@ -1,19 +1,23 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError, downloadRun, receive, type Approval, type ApprovalDecision, type AuthOptions, type Continuation, type Delivery, type Mode, type PatchPreflight, type ReviewFeedback, type Run, type RunEvent, type SkillSelection, type Thread, type UndoTarget, type Workspace, type Workspaces } from './api'
 import { InputQueue } from './input-queue'
 import type { RunInput } from './api'
-import { AdminPanel } from './admin'
+import { ErrorBoundary } from './error-boundary'
 import { ApprovalCard, ContextMeter, Turn, runLabel } from './conversation'
+import { BudgetEditor, type Targets } from './acceptance'
 import { Inspector, type InspectorTab } from './inspector'
 import { extractLiveDiff } from './plan'
 import { DeleteThreadDialog, ProjectAliasDialog, ProjectPicker, WorkspaceGroup } from './projects'
-import { ComposerSkills, SkillsPage } from './skills'
-import { CliRecordPreview } from './handoff'
+import { ComposerSkills } from './skills'
 import { ArchiveOutput, ForkDialog } from './run-actions'
-import { ExperimentPage } from './experiment'
 import { ModelPicker, useModelSelection, type ModelTarget } from './model-selection'
 import './style.css'
+
+const AdminPanel = lazy(() => import('./admin').then(m => ({ default: m.AdminPanel })))
+const SkillsPage = lazy(() => import('./skills').then(m => ({ default: m.SkillsPage })))
+const CliRecordPreview = lazy(() => import('./handoff').then(m => ({ default: m.CliRecordPreview })))
+const ExperimentPage = lazy(() => import('./experiment').then(m => ({ default: m.ExperimentPage })))
 
 const tokenKey = 'stellarweaver.local-token'
 const widthKey = 'stellarweaver.inspector-width'
@@ -43,6 +47,8 @@ function App() {
   const [threads, setThreads] = useState<Thread[]>([])
   const [turns, setTurns] = useState<Run[]>([])
   const [draft, setDraft] = useState('')
+  const [targets, setTargets] = useState<Targets>({})
+
   const [skillDraft, setSkillDraft] = useState<{ key: string; items: SkillSelection[] } | null>(null)
   const [undoTarget, setUndoTarget] = useState<UndoTarget | null>(null)
   const [selectedMode, setMode] = useState<Mode | null>(null)
@@ -171,8 +177,12 @@ function App() {
   useEffect(() => {
     if (!signedIn || !listing) return
     const abort = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
     async function refresh() {
+      if (document.hidden) {
+        if (!abort.signal.aborted) timer = setTimeout(refresh, 5000)
+        return
+      }
       try {
         const rows = await api<Thread[]>(token, 'threads', { signal: abort.signal })
         if (!abort.signal.aborted) setThreads(rows.filter(thread => !deletedSessions.current.has(thread.session_id)))
@@ -181,8 +191,19 @@ function App() {
       }
       if (!abort.signal.aborted) timer = setTimeout(refresh, 5000)
     }
+    const onVisibility = () => {
+      if (!document.hidden && !abort.signal.aborted) {
+        if (timer) clearTimeout(timer)
+        void refresh()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     void refresh()
-    return () => { abort.abort(); clearTimeout(timer) }
+    return () => {
+      abort.abort()
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [token, signedIn, listing, runId, run?.status, approval?.id])
 
   useEffect(() => {
@@ -199,6 +220,24 @@ function App() {
     const abort = new AbortController()
     let cursor = 0
     let followSuccessor = false
+    let pendingBatch: RunEvent[] = []
+    let flushFrame = 0
+    function flushEvents() {
+      flushFrame = 0
+      if (!pendingBatch.length || abort.signal.aborted) return
+      const chunk = pendingBatch
+      pendingBatch = []
+      setEvents(prior => [...prior, ...chunk])
+    }
+    function enqueueEvent(event: RunEvent) {
+      pendingBatch.push(event)
+      if (event.type !== 'assistant.delta') {
+        if (flushFrame) cancelAnimationFrame(flushFrame)
+        flushEvents()
+      } else if (!flushFrame) {
+        flushFrame = requestAnimationFrame(flushEvents)
+      }
+    }
     async function follow() {
       while (!abort.signal.aborted) {
         try {
@@ -210,9 +249,18 @@ function App() {
           setStopping(Boolean(initial.cancel_requested))
           setReconnecting(false)
           await receive(token, runId, cursor, abort.signal, event => {
-            if (abort.signal.aborted || event.seq <= cursor) return
+            if (abort.signal.aborted) return
+            if (event.seq <= cursor) {
+              if (['budget.updated','budget.progress','acceptance.finalized','run.receipt'].includes(event.type)) {
+                if (flushFrame) cancelAnimationFrame(flushFrame)
+                flushEvents()
+                setEvents(prior => prior.some(row => row.seq === event.seq) ? prior :
+                  [...prior,event].sort((a,b) => a.seq - b.seq))
+              }
+              return
+            }
             cursor = event.seq
-            setEvents(prior => [...prior, event])
+            enqueueEvent(event)
             if (event.seq <= (initial.through_seq ?? 0)) return
             if (event.type === 'run.claimed') setSnapshot(prior =>
               prior?.run_id === runId ? { ...prior, job_state: 'running' } : prior)
@@ -234,6 +282,8 @@ function App() {
               setStopping(true)
             }
           })
+          if (flushFrame) cancelAnimationFrame(flushFrame)
+          flushEvents()
           const current = await api<Run>(token, 'runs/' + runId, { signal: abort.signal })
           if (abort.signal.aborted) return
           setSnapshot(current)
@@ -456,11 +506,14 @@ function App() {
     }
   }
 
+  useEffect(() => setTargets({}), [runId, selectedWorkspace])
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (accepting) return sendInput('steer')
     if (!canSend || !selection.target || !draft.trim()) return
     const payload = {
+      ...(Object.keys(targets).length ? {soft_budget: targets} : {}),
       workspace_id: selectedWorkspace, prompt: draft.trim(), mode: chatting ? 'read-only' : mode,
       ...selection.target,
       ...(pickedSkills.length || skillDraft?.key === skillKey ? {
@@ -665,7 +718,7 @@ function App() {
   return <main className={'workbench' + (panel && showingConversation ? ' panel-open' : '') + (showNavigation ? ' nav-open' : '')}
     style={{ '--inspector-width': width + 'px' } as React.CSSProperties}
     onKeyDown={event => { if (event.key === 'Escape') { setPanel(null); setShowNavigation(false) } }}>
-    {showNavigation && <button className="nav-scrim" aria-label="关闭线程导航" onClick={() => setShowNavigation(false)} />}
+    {showNavigation && <button type="button" className="nav-scrim" aria-label="关闭线程导航" onClick={() => setShowNavigation(false)} />}
     <aside className="sidebar" aria-label="线程导航">
       <div className="brand"><span className="brand-mark" aria-hidden="true">✦</span><span>StellarWeaver</span></div>
       {writable ? <div className="sidebar-actions">
@@ -699,8 +752,8 @@ function App() {
       </div>
     </aside>
 
-    {inExperiments ? <ExperimentPage token={token} onOpenNavigation={() => setShowNavigation(true)}
-      onReturn={() => navigateView('conversation')} /> : inSkills ? <SkillsPage
+    {inExperiments ? <Suspense fallback={<section className="conversation"><p className="muted" style={{ padding: 24 }}>正在加载实验记录…</p></section>}><ExperimentPage token={token} onOpenNavigation={() => setShowNavigation(true)}
+      onReturn={() => navigateView('conversation')} /></Suspense> : inSkills ? <Suspense fallback={<section className="conversation"><p className="muted" style={{ padding: 24 }}>正在加载 Skills 库…</p></section>}><SkillsPage
         key={loaded ? selectedWorkspace : undefined} token={token} workspace={loaded ? selectedWorkspace : undefined}
         workspaceLabel={workspaceName} waitingForWorkspace={!loaded && !error} picks={pickedSkills}
         onPick={canPickSkills ? chooseSkill : undefined}
@@ -708,7 +761,7 @@ function App() {
           if (!enabled) setSkillDraft(previous => previous && previous.key !== skillKey ? previous : {
             key: skillKey, items: (previous?.items ?? pickedSkills).filter(skill => skill.source !== '项目'),
           })
-        }} onOpenNavigation={() => setShowNavigation(true)} onReturn={() => navigateView('conversation')} />
+        }} onOpenNavigation={() => setShowNavigation(true)} onReturn={() => navigateView('conversation')} /></Suspense>
       : <section className="conversation" aria-label="当前对话">
       <header className="topbar">
         <button className="icon-btn nav-toggle" type="button" aria-label="打开线程导航" onClick={() => setShowNavigation(true)}>☰</button>
@@ -751,6 +804,7 @@ function App() {
             onOpen={() => openRun(turn.run_id)}
             onLogs={() => openRun(turn.run_id, 'logs')}
             onReview={() => openRun(turn.run_id, 'changes')}
+            onAcceptance={() => openRun(turn.run_id, 'acceptance')}
             onChecks={() => openRun(turn.run_id, 'checks')} />)}
         </div>
       </div>
@@ -780,6 +834,9 @@ function App() {
             editable={Boolean(accepting)} onRefresh={() => setInputRefresh(n => n + 1)}
             onRestore={body => { setDraft(previous => previous ? previous + '\n' + body : body); composer.current?.focus() }}
             onOpen={id => openRun(id)} />}
+          {writable && (!active || accepting) && !run?.is_review && <BudgetEditor
+            key={runId + String(accepting)} runId={runId} events={visibleEvents} live={Boolean(accepting)}
+            token={token} value={targets} change={setTargets} />}
           <label className="sr-only" htmlFor="prompt">任务说明</label>
           <textarea id="prompt" ref={composer} value={draft} maxLength={8000} rows={2} disabled={!writable}
             onChange={event => setDraft(event.target.value)}
@@ -851,6 +908,12 @@ function App() {
         }} />
       <button className="panel-scrim" type="button" aria-label="收起运行详情" onClick={() => setPanel(null)} />
       <Inspector key={runId} active={panel} onSelect={setPanel} onClose={() => setPanel(null)}
+        runId={runId} running={run?.status === 'active'}
+        onDraft={writable && canContinue && !active && latestIsKnown && !activeThread?.archived ? body => {
+          setDraft(previous => previous ? previous + '\n' + body : body)
+          setPanel(null)
+          composer.current?.focus()
+        } : undefined}
         delivery={currentReport} events={visibleEvents}
         canApply={run?.status === 'completed' && Boolean(listing.isolated && listing.repair_enabled)}
         feedbackModel={selection}
@@ -863,8 +926,8 @@ function App() {
         isReview={Boolean(run?.is_review)} targetLabel={currentProject?.path ?? currentProject?.label}
         onReview={submitReview} onFeedback={submitFeedback} onPreflight={preflightReview} />
     </>}
-    {showAdmin && <AdminPanel token={token} onClose={() => setShowAdmin(false)} />}
-    {showCliRecord && <CliRecordPreview onClose={() => setShowCliRecord(false)} />}
+    {showAdmin && <Suspense fallback={null}><AdminPanel token={token} onClose={() => setShowAdmin(false)} /></Suspense>}
+    {showCliRecord && <Suspense fallback={null}><CliRecordPreview onClose={() => setShowCliRecord(false)} /></Suspense>}
     {forkTarget && <ForkDialog listing={listing} run={forkTarget} allowRepair={listing.repair_enabled}
       onClose={() => setForkTarget(null)} onFork={(prompt, mode, target) => forkRun(forkTarget, prompt, mode, target)} />}
     {showPicker && <ProjectPicker onClose={() => setShowPicker(false)} onCreate={createProject} />}
@@ -875,4 +938,8 @@ function App() {
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+)

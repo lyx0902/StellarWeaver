@@ -1,3 +1,4 @@
+import { AcceptanceLink } from './acceptance'
 import { modelIdentity } from './model-selection'
 import { useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
@@ -242,8 +243,9 @@ export function ApprovalCard({ item, busy, onDecision }: {
   </section>
 }
 
-export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs, onReview, onChecks }: {
+export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs, onReview, onChecks, onAcceptance }: {
   run: Run; events?: RunEvent[]; focused: boolean; approval?: React.ReactNode; hasReport: boolean
+  onAcceptance: () => void
   onOpen: () => void; onLogs: () => void; onReview: () => void; onChecks: () => void
 }) {
   const updates = run.inputs?.filter(i => i.kind === 'steer' && ['injected', 'requested'].includes(i.state)) ?? []
@@ -301,7 +303,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         settled={Boolean(final) || run.status !== 'active'} onLogs={onLogs} />}
       {approval}
       {result && <Answer text={result} />}
-      {live && <div className="live-answer" aria-label="实时回复"><Answer text={live} /></div>}
+      {live && <div className="live-answer" aria-label="实时回复" aria-live="polite"><Answer text={live} /></div>}
       {focused && !result && !live && run.status === 'active' && !approval &&
         <p className="wait-state" role="status">{run.job_state === 'queued' ? '已排队，等待执行' : '正在处理任务…'}</p>}
       {focused && run.outcome?.error_code && <p className="run-warning">
@@ -331,6 +333,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         </ul>}
       </section>}
       <div className="turn-actions">
+        {focused && events && <AcceptanceLink events={events} runId={run.run_id} open={onAcceptance} />}
         {!focused && <button type="button" className="quiet" onClick={onOpen}>查看本轮过程</button>}
         {hasReport && <button type="button" onClick={onReview}>查看改动</button>}
         {hasReport && <button type="button" className="quiet" onClick={onChecks}>查看验证</button>}

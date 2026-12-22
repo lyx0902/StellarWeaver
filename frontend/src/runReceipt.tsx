@@ -1,3 +1,4 @@
+import { UsageLine, type Progress } from './acceptance'
 import type { RunEvent } from './api'
 import { runLabel } from './conversation'
 import './runReceipt.css'
@@ -27,6 +28,9 @@ type TokenAmount = {
 }
 
 type Receipt = {
+  budget?: Progress
+  details?: {plans: number; tools: number; denied: number; cancelled: number; approvals: number; explorations: number
+    last_edit_at?: string; response_model?: string; system_fingerprint?: string}
   settings: Settings
   events_truncated: boolean
   inputs?: { injected: number; requested: number; scheduled: number; expired: number; paused: number }
@@ -119,6 +123,13 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
         <span>{receipt.activity.cache_prefix_divergences} 次缓存前缀变化</span>
       </div>
       <Usage usage={receipt.usage} />
+      {receipt.details && <details><summary>执行与预算明细</summary>
+        <p>计划更新 {receipt.details.plans} 次 · 工具 {receipt.details.tools} 次 · 审批请求 {receipt.details.approvals} 次
+          · 拒绝 {receipt.details.denied} 次 · 取消 {receipt.details.cancelled} 次 · 探索请求 {receipt.details.explorations} 次</p>
+        {receipt.details.last_edit_at && <p>末次编辑 {new Date(receipt.details.last_edit_at).toLocaleString()}</p>}
+        <p>响应模型 {receipt.details.response_model ?? '未采集'} · 指纹 {receipt.details.system_fingerprint ?? '未采集'}</p>
+        {receipt.budget && <UsageLine value={receipt.budget} />}
+      </details>}
     </>}
     {receipt?.events_truncated && <p className="muted">记录超出收据的汇总范围，用量与计数只覆盖已纳入的部分。</p>}
     <details className="receipt-config">

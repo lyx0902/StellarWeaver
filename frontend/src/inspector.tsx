@@ -1,3 +1,4 @@
+import { AcceptanceView } from './acceptance'
 import { ModelPicker, type useModelSelection } from './model-selection'
 import { useState, type ReactNode } from 'react'
 import type { Delivery, LiveDiff, LiveDiffFile, PatchPreflight, ReviewFeedback, RunEvent, UndoTarget } from './api'
@@ -71,9 +72,9 @@ const fileStatusLabels: Record<'added' | 'modified' | 'deleted', string> = {
   added: '新增', modified: '修改', deleted: '删除',
 }
 
-export type InspectorTab = 'changes' | 'checks' | 'logs'
+export type InspectorTab = 'changes' | 'checks' | 'acceptance' | 'logs'
 const tabs: { id: InspectorTab; label: string }[] = [
-  { id: 'changes', label: '改动' }, { id: 'checks', label: '验证' }, { id: 'logs', label: '日志' },
+  { id: 'changes', label: '改动' }, { id: 'checks', label: '验证' }, { id: 'acceptance', label: '验收' }, { id: 'logs', label: '日志' },
 ]
 
 function download(content: string, name: string, type: string) {
@@ -142,8 +143,9 @@ function PreflightResult({ result, targetLabel, onDownload }: {
   </section>
 }
 
-export function Inspector({ active, onSelect, onClose, delivery, events, canApply, canFeedback, feedbackModel, isReview,
+export function Inspector({ runId, running, onDraft, active, onSelect, onClose, delivery, events, canApply, canFeedback, feedbackModel, isReview,
   targetLabel, onReview, onFeedback, onPreflight, exportRun, renderArchive, undoTarget, onUndo }: {
+  runId: string; running: boolean; onDraft?: (body: string) => void
   active: InspectorTab; onSelect: (tab: InspectorTab) => void; onClose: () => void
   delivery: Delivery | null; events: RunEvent[]; canApply: boolean; canFeedback: boolean
   isReview: boolean; targetLabel?: string
@@ -259,7 +261,18 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
         </> : <button type="button" disabled={busy}
           onClick={() => setConfirmUndo(undoTarget.operation_id)}>撤销最近一次文件修改</button>}
       </section>}
-      {active === 'logs' ? <>
+      {active === 'acceptance' ? <>
+        <AcceptanceView events={events} runId={runId} delivery={delivery} running={running} draft={onDraft}
+          changes={() => onSelect('changes')} locate={id => {
+            onSelect('checks')
+            requestAnimationFrame(() => {
+              const row = document.getElementById('check-' + id) as HTMLDetailsElement | null
+              if (row) { row.open = true; row.querySelector('summary')?.focus(); row.scrollIntoView({block: 'nearest'}) }
+            })
+          }} />
+        {canApply && !isReview && all.length > 0 && <button type="button" className="primary" disabled={busy}
+          onClick={() => void act(() => onReview(all))}>在独立工作区复验完整补丁</button>}
+      </> : active === 'logs' ? <>
         <h2>运行日志</h2>
         <RunReceipt events={events} />
         {exportRun && <div className="actions">
@@ -359,7 +372,7 @@ export function Inspector({ active, onSelect, onClose, delivery, events, canAppl
           {!delivery.checks.length && <p className="muted">本轮没有运行验证命令。</p>}
           {delivery.checks.map(check => {
             const logged = events.find(event => event.payload.operation_id === check.operation_id && event.payload.archive_streams?.length)
-            return <details className="check" key={check.operation_id}>
+            return <details className="check" id={'check-' + check.operation_id} key={check.operation_id}>
               <summary>{check.tool && check.tool !== 'run_command' && check.tool + ' · '}退出码 {check.exit_code ?? '无'} · {check.state}
                 {check.state === 'stale' && '（原始结果 ' + check.observed + '）'}</summary>
               {check.input_sha256 && <p className="muted">测试快照 <code title={check.input_sha256}>{check.input_sha256.slice(0, 12)}</code></p>}

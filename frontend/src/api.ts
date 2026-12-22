@@ -187,13 +187,32 @@ export type RunEvent = {
   }
 }
 
+async function parseErrorMessage(response: Response, fallback: string): Promise<string> {
+  const ct = response.headers.get('content-type') ?? ''
+  if (ct.includes('application/json')) {
+    try {
+      const data = await response.json() as { detail?: unknown }
+      if (typeof data?.detail === 'string' && data.detail.trim()) return data.detail
+    } catch {
+      // Fall through to text fallback.
+    }
+  } else {
+    try {
+      const text = (await response.text()).trim()
+      if (text && !text.startsWith('<')) return text.slice(0, 300)
+    } catch {
+      // Ignore body read failures.
+    }
+  }
+  return fallback
+}
+
 export async function downloadRun(token: string, id: string, format: 'json' | 'html') {
   const headers = new Headers()
   if (token) headers.set('Authorization', 'Bearer ' + token)
   const response = await fetch('/api/v1/runs/' + id + '/export?format=' + format, { headers })
   if (!response.ok) {
-    const data = await response.json()
-    throw new Error(typeof data.detail === 'string' ? data.detail : '导出失败：' + response.status)
+    throw new Error(await parseErrorMessage(response, '导出失败：' + response.status))
   }
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')
@@ -214,11 +233,14 @@ export async function api<T>(token: string, resource: string, options?: RequestI
   if (options?.body) headers.set('Content-Type', 'application/json')
   const response = await fetch('/api/v1/' + resource, { ...options, headers })
   if (response.status === 204) return undefined as T
-  const data = await response.json()
   if (!response.ok) {
-    throw new ApiError(response.status, typeof data.detail === 'string' ? data.detail : '请求失败：' + response.status)
+    throw new ApiError(response.status, await parseErrorMessage(response, '请求失败：' + response.status))
   }
-  return data as T
+  const ct = response.headers.get('content-type') ?? ''
+  if (!ct.includes('application/json')) {
+    throw new ApiError(response.status, '服务端返回了非 JSON 响应：' + response.status)
+  }
+  return await response.json() as T
 }
 
 export async function receive(
@@ -245,8 +267,14 @@ export async function receive(
         const data = lines.filter(line => line.startsWith('data:'))
           .map(line => line.slice(5).trimStart()).join('\n')
         if (data) {
-          const event = JSON.parse(data) as RunEvent
-          if (event.run_id === runId && event.schema_version === 1 && Number.isSafeInteger(event.seq)) {
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(data)
+          } catch {
+            continue
+          }
+          const event = parsed as RunEvent
+          if (event && event.run_id === runId && event.schema_version === 1 && Number.isSafeInteger(event.seq)) {
             onEvent(event)
           }
         }
