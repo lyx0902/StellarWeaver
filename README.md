@@ -302,8 +302,7 @@ StellarWeaver/
 ├── .github/workflows/          # GitHub Actions 离线 CI 与 Pages 发布流水线
 ├── tests/                      # Python 单元、评测回归与集成测试
 ├── docs/                       # 使用、架构、数据库及评测记录
-├── LICENSE                     # MIT 开源许可证
-└── CONTRIBUTING.md             # 贡献指南与提交流程
+└── LICENSE                     # MIT 开源许可证
 ```
 
 ## 模块文档

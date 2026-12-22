@@ -64,7 +64,7 @@ exclude = [
 include = [
   "/src", "/tests", "/docs",
   "/frontend", "/deploy",
-  "/README.md", "/LICENSE", "/CONTRIBUTING.md", "/pyproject.toml",
+  "/README.md", "/LICENSE", "/pyproject.toml",
   "/uv.lock", "/stellarweaver.example.toml", "/.env.example", "/.gitignore", "/.dockerignore",
 ]
 exclude = [
