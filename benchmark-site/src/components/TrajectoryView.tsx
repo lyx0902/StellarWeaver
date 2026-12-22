@@ -163,7 +163,9 @@ function StepCard({
         </div>
         <div className="step-body">
           <div className="prose-block">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayContent}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={["img"]}>
+              {displayContent}
+            </ReactMarkdown>
           </div>
           {isLong && !forceExpanded && (
             <div>
@@ -232,7 +234,9 @@ function StepCard({
 
         {step.assistant_text && (
           <div className="prose-block">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{step.assistant_text}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={["img"]}>
+              {step.assistant_text}
+            </ReactMarkdown>
           </div>
         )}
 

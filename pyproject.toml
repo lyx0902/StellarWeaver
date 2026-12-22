@@ -7,6 +7,7 @@ name = "stellarweaver"
 version = "0.1.0"
 description = "An explicit, verifiable command-line coding agent"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.10,<3",
@@ -62,7 +63,7 @@ exclude = [
 include = [
   "/src", "/tests", "/docs",
   "/frontend", "/deploy",
-  "/README.md", "/CONTRIBUTING.md", "/pyproject.toml",
+  "/README.md", "/LICENSE", "/CONTRIBUTING.md", "/pyproject.toml",
   "/uv.lock", "/stellarweaver.example.toml", "/.env.example", "/.gitignore", "/.dockerignore",
 ]
 exclude = [

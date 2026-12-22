@@ -15,7 +15,8 @@ import base64
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -120,19 +121,32 @@ EXTERNAL_BASELINES: dict[str, Any] = {
     },
 }
 
-_PATH_PATTERNS = [
-    (re.compile(r"[A-Za-z]:\\+PycharmProjects\\+StellarWeaver", re.IGNORECASE), "<repo>"),
-    (re.compile(r"[A-Za-z]:/PycharmProjects/StellarWeaver", re.IGNORECASE), "<repo>"),
-    (re.compile(r"[A-Za-z]:\\+Users\\+[^\\/\s\"']+", re.IGNORECASE), "<home>"),
-    (re.compile(r"[A-Za-z]:/Users/[^\\/\s\"']+", re.IGNORECASE), "<home>"),
-    (re.compile(r"file:///+[A-Za-z]:/PycharmProjects/StellarWeaver", re.IGNORECASE), "file://<repo>"),
-]
+def _build_path_patterns() -> list[tuple[re.Pattern[str], str]]:
+    repo_posix = REPO_ROOT.as_posix()
+    repo_win = str(REPO_ROOT)
+    home_posix = Path.home().as_posix()
+    home_win = str(Path.home())
+    patterns: list[tuple[re.Pattern[str], str]] = [
+        (re.compile(re.escape(f"file:///{repo_posix}"), re.IGNORECASE), "file://<repo>"),
+        (re.compile(re.escape(repo_posix), re.IGNORECASE), "<repo>"),
+        (re.compile(re.escape(repo_win).replace(r"\\", r"\\+"), re.IGNORECASE), "<repo>"),
+        (re.compile(re.escape(home_posix), re.IGNORECASE), "<home>"),
+        (re.compile(re.escape(home_win).replace(r"\\", r"\\+"), re.IGNORECASE), "<home>"),
+        (re.compile(r"[A-Za-z]:\\+Users\\+[^\\/\s\"']+", re.IGNORECASE), "<home>"),
+        (re.compile(r"[A-Za-z]:/Users/[^\\/\s\"']+", re.IGNORECASE), "<home>"),
+    ]
+    return patterns
+
+
+_PATH_PATTERNS = _build_path_patterns()
 
 _SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{18,}\b"), "<redacted-api-key>"),
     (re.compile(r"\bAIza[A-Za-z0-9_-]{24,}\b"), "<redacted-google-key>"),
     (re.compile(r"\btvly-[A-Za-z0-9_-]{18,}\b"), "<redacted-tavily-key>"),
-    (re.compile(r"\bghp_[A-Za-z0-9]{24,}\b"), "<redacted-github-token>"),
+    (re.compile(r"\bgh[po]_[A-Za-z0-9]{24,}\b"), "<redacted-github-token>"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{24,}\b"), "<redacted-github-token>"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._-]{24,}\b"), "Bearer <redacted-token>"),
 ]
 
 
@@ -1281,7 +1295,7 @@ def main() -> None:
 
     index_payload = {
         "schema_version": 1,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "project": {
             "name": "StellarWeaver",
             "subtitle": "Terminal-Bench 4.1 Fast19 Evaluation Archive",
@@ -1303,13 +1317,16 @@ def main() -> None:
     print("Largest files:", [(f"{sz / 1e6:.2f} MB", rel) for sz, rel in largest])
 
     # Verify zero leaked secrets or host paths
+    leak_patterns = [pat for pat, _ in _PATH_PATTERNS] + [pat for pat, _ in _SECRET_PATTERNS]
     leak_hits = 0
     for f in all_files:
         txt = f.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"D:\\+PycharmProjects|C:\\+Users\\+13683|sk-[A-Za-z0-9]{18,}|AIza[A-Za-z0-9_-]{24,}", txt, re.IGNORECASE):
+        if any(pat.search(txt) for pat in leak_patterns):
             leak_hits += 1
             print(f"WARNING: potential leak in {f}")
     print(f"Privacy & host-path redaction check: {'PASS (0 hits)' if leak_hits == 0 else f'FAIL ({leak_hits} files)'}")
+    if leak_hits > 0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,18 @@ import { TopNav } from "./components/TopNav";
 import { JobOverviewPage } from "./components/JobOverviewPage";
 import { ComparePage } from "./components/ComparePage";
 import { TrialDetailPage, type TrialTab } from "./components/TrialDetailPage";
+import { ErrorBoundary } from "./ErrorBoundary";
+
+const VALID_TABS: ReadonlySet<TrialTab> = new Set([
+  "trajectory",
+  "critic",
+  "verifier",
+  "logs",
+  "artifacts",
+  "agent",
+  "configuration",
+]);
+const MAX_TRIAL_CACHE = 12;
 
 type Route =
   | { view: "compare" }
@@ -19,7 +31,8 @@ function parseHash(hash: string, defaultRunId: string): Route {
     const runId = decodeURIComponent(parts[1]);
     if (parts[2] === "trials" && parts[3]) {
       const taskName = decodeURIComponent(parts[3]);
-      const tab = (parts[4] || "trajectory") as TrialTab;
+      const rawTab = parts[4] || "trajectory";
+      const tab: TrialTab = VALID_TABS.has(rawTab as TrialTab) ? (rawTab as TrialTab) : "trajectory";
       return { view: "trial", runId, taskName, tab };
     }
     return { view: "job", runId };
@@ -79,27 +92,35 @@ export function App() {
       setTrialError(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setTrialLoading(true);
     setTrialError(null);
-    fetch(`./data/trials/${encodeURIComponent(route.runId)}/${encodeURIComponent(route.taskName)}.json`)
+    fetch(
+      `./data/trials/${encodeURIComponent(route.runId)}/${encodeURIComponent(route.taskName)}.json`,
+      { signal: controller.signal }
+    )
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status} loading trial data`);
         return res.json() as Promise<TrialDetail>;
       })
       .then((detail) => {
-        if (cancelled) return;
-        trialCache.current.set(cacheKey, detail);
+        if (controller.signal.aborted) return;
+        const cache = trialCache.current;
+        if (cache.size >= MAX_TRIAL_CACHE) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey !== undefined) cache.delete(oldestKey);
+        }
+        cache.set(cacheKey, detail);
         setTrialDetail(detail);
         setTrialLoading(false);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setTrialError(String(err));
         setTrialLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [indexData, route.view, route.view === "trial" ? route.runId : "", route.view === "trial" ? route.taskName : ""]);
 
@@ -131,7 +152,7 @@ export function App() {
     indexData.runs.find((r) => r.run_id === activeRunId) || indexData.runs[0];
 
   return (
-    <>
+    <ErrorBoundary>
       <TopNav
         data={indexData}
         activeView={route.view}
@@ -174,6 +195,6 @@ export function App() {
           )}
         </>
       )}
-    </>
+    </ErrorBoundary>
   );
 }

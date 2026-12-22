@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python Lint, Typecheck & Offline Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Setup Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync dependencies
+        run: uv sync --locked --extra web --group dev
+
+      - name: Ruff check
+        run: uv run ruff check src tests benchmark-site/scripts
+
+      - name: Mypy strict check
+        run: uv run mypy src
+
+      - name: Offline unit tests
+        run: uv run pytest -q tests/unit
+
+      - name: Evaluation behavior regression gate
+        run: uv run pytest -q -m eval_regression
+
+  frontend:
+    name: Frontend & Benchmark Site Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Web Workbench frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Benchmark static hub
+        working-directory: benchmark-site
+        run: |
+          npm ci
+          npm run build
