@@ -287,4 +287,4 @@ uv run --locked python scripts/swebench_eval_helper.py prune-images `
   --recipes $swRecipes --report .validation/workbench-experiment/reports/dev-full-marshmallow.json
 ```
 
-> 单题复现闸门脚本 `stellarweaver.evals.swebench_pilot` 保留用于历史 `marshmallow-1359` 复现对照；23 题 `dev` 实测汇总、3 题冒烟及 Phase 2 历史基线均已完整归档至 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md#附录历史试跑与阶段基线归档迁移自-evaluationmd)。
+> 单题复现闸门脚本 `stellarweaver.evals.swebench_pilot` 保留用于历史 `marshmallow-1359` 复现对照；23 题 `dev` 实测汇总与 6 批次合同报告索引已完整归档至 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md#附录6-批次全量合同报告索引)。
