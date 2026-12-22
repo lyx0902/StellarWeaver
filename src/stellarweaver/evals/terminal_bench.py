@@ -41,6 +41,12 @@ from stellarweaver.config import (
 )
 from stellarweaver.context import estimate_tokens
 from stellarweaver.domain import AgentEvent, JSONDict
+from stellarweaver.evals.harbor_pricing import (
+    estimate_deepseek_cost_usd as _estimate_deepseek_cost_usd,
+)
+from stellarweaver.evals.harbor_pricing import (
+    is_deepseek_model_set,
+)
 from stellarweaver.evals.provenance import canonical_json
 from stellarweaver.evals.swebench import execution_fingerprint, save
 from stellarweaver.evals.swebench_pilot import digest
@@ -176,24 +182,6 @@ def _package_version(name: str = "stellarweaver") -> str | None:
 
 def _strip_provider_prefix(model_name: str) -> str:
     return model_name.split("/", 1)[1] if "/" in model_name else model_name
-
-
-def _estimate_deepseek_cost_usd(
-    *,
-    input_tokens: int,
-    cached_input_tokens: int | None,
-    output_tokens: int,
-    off_peak: bool = False,
-) -> float:
-    """Estimate USD cost using published DeepSeek API rates (standard or 50% off-peak)."""
-    hit = cached_input_tokens if cached_input_tokens is not None else 0
-    miss = max(0, input_tokens - hit)
-    # Standard rates: $0.006/1M cache hit, $0.30/1M cache miss, $1.20/1M output (off-peak: 50%).
-    factor = 0.5 if off_peak else 1.0
-    return round(
-        factor * (hit * 0.006 + miss * 0.30 + output_tokens * 1.20) / 1_000_000,
-        6,
-    )
 
 
 def build_terminal_agent(
@@ -563,19 +551,27 @@ def _summarize_usage_events(
         else None
     )
     cache_consistent_for_cost = reported_cache_requests in {0, reported_input_requests}
+    pricing_is_deepseek = is_deepseek_model_set(response_models)
     reported_cost_usd: float | None = (
         _estimate_deepseek_cost_usd(
             input_tokens=reported_input_tokens,
             cached_input_tokens=(reported_cached_input_tokens if cache_usage_complete else 0),
             output_tokens=reported_output_tokens,
         )
-        if input_usage_complete and output_usage_complete and cache_consistent_for_cost
+        if pricing_is_deepseek
+        and input_usage_complete
+        and output_usage_complete
+        and cache_consistent_for_cost
         else None
     )
-    failed_estimated_cost_usd = _estimate_deepseek_cost_usd(
-        input_tokens=failed_estimated_input_tokens,
-        cached_input_tokens=0,
-        output_tokens=failed_estimated_output_tokens,
+    failed_estimated_cost_usd: float | None = (
+        _estimate_deepseek_cost_usd(
+            input_tokens=failed_estimated_input_tokens,
+            cached_input_tokens=0,
+            output_tokens=failed_estimated_output_tokens,
+        )
+        if pricing_is_deepseek
+        else (0.0 if failed_estimated_input_tokens == 0 and failed_estimated_output_tokens == 0 else None)
     )
     return {
         "usage_accounting_version": 2,

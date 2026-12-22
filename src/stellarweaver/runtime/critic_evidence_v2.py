@@ -54,6 +54,7 @@ from stellarweaver.runtime.critic_always_report import (
     sanitize_public_path,
     sanitize_untrusted_text,
 )
+from stellarweaver.runtime.shell_ast import has_explicit_pipefail
 
 L5_CLASSIFIER_VERSION = "l5_v2"
 
@@ -462,10 +463,11 @@ def assess_receipt_evidence_v2(result: ToolResult) -> ReceiptExecutionAssessment
         if _ASSERTION_OR_FAIL_SIGNAL_RE.search(searchable):
             return ReceiptExecutionAssessment(ev_intent, "assertion_or_counterexample", ev_intent)
         last_op, last_unit = op_units[-1]
+        has_pipefail = has_explicit_pipefail(cmd)
         if (
             last_op == "||"
             or (last_op == ";" and _unit_head_cmd(last_unit) in _TRIVIAL_SUCCESS_CMDS)
-            or len(_split_unquoted(last_unit, "|")) > 1
+            or (len(_split_unquoted(last_unit, "|")) > 1 and not has_pipefail)
         ):
             return ReceiptExecutionAssessment(ev_intent, "masked_exit", "env_exploration")
         if last_op == ";" and not _heredocs and _unit_head_cmd(last_unit) not in {"done", "fi", "esac"}:
@@ -1523,7 +1525,8 @@ def validate_evidence_v2_submission(
             if item.kind != plan_item.kind or _normalize_ws(item.requirement) != _normalize_ws(plan_item.requirement):
                 return (
                     False, "policy_or_coverage_error",
-                    f"Final requirement {rid!r} diverged from registered plan. Copy the original text and kind.",
+                    f"Final requirement {rid!r} diverged from registered plan. "
+                    f"Expected kind={plan_item.kind!r}, requirement={plan_item.requirement!r}.",
                     usable, {}, {}, empty_cov, (), (),
                 )
         else:

@@ -599,7 +599,7 @@ def _build_always_report_pre_probe_script(
     if review_profile != "evidence_v2" and not extra_targets and not forbidden_paths:
         return _CONTAINER_PRE_PROBE_SCRIPT
     return (
-        "python3 - <<'__SW_PROBE__'\nimport hashlib, json, os, site, subprocess\n"
+        "$(command -v python3 || command -v python || echo python3) - <<'__SW_PROBE__'\nimport hashlib, json, os, site, subprocess\n"
         + _WALK_TREE_HELPER
         + _EXTRA_AUDIT_TARGETS_HELPER
         + f"\nextra_targets = {json.dumps(list(dict.fromkeys(extra_targets)), ensure_ascii=False)}\n"
@@ -715,7 +715,7 @@ def _build_always_report_post_probe_script(
     if review_profile != "evidence_v2" and not extra_targets and not forbidden_paths:
         return _build_post_probe_script(roots, summary_roots)
     return (
-        "python3 - <<'__SW_POST__'\nimport hashlib, json, os\n"
+        "$(command -v python3 || command -v python || echo python3) - <<'__SW_POST__'\nimport hashlib, json, os\n"
         + _WALK_TREE_HELPER
         + _EXTRA_AUDIT_TARGETS_HELPER
         + f"\nroots = {json.dumps(roots, ensure_ascii=False)}\n"
@@ -1156,7 +1156,8 @@ def _parse_probe_json(raw_json: str, *, return_code: int | None) -> _ParsedSnaps
 def _parse_pre_probe_output(stdout: str, *, return_code: int | None) -> _ParsedSnapshot:
     if _PROBE_SEPARATOR not in stdout:
         lines = [line for line in stdout.strip().splitlines() if line.strip()][:30]
-        return _ParsedSnapshot("\n".join(lines), [], {}, False, "probe_missing_separator")
+        reason = f"probe_exit_{return_code}" if return_code not in {None, 0} else "probe_missing_separator"
+        return _ParsedSnapshot("\n".join(lines), [], {}, False, reason)
     inv_part, snap_part = stdout.split(_PROBE_SEPARATOR, 1)
     parsed = _parse_probe_json(snap_part, return_code=return_code)
     lines = [line for line in inv_part.strip().splitlines() if line.strip()][:30]
@@ -1221,6 +1222,7 @@ class FreshContextCriticAgent(Agent):
         )
         self._deferred_prior_clues = tuple(deferred_prior_clues)
         self.prior_clues_injected = False
+        self._consecutive_submit_rejections = 0
         self.prior_clues_reason: str = (
             "no_prior_findings" if not self._deferred_prior_clues else "not_triggered"
         )
@@ -1700,6 +1702,7 @@ class FreshContextCriticAgent(Agent):
                 self._last_index_compaction_count = self._compaction_count
 
         if bash_calls:
+            self._consecutive_submit_rejections = 0
             signatures = {
                 json.dumps(
                     self.registry.normalized_arguments(c.name, stable_arguments(c.arguments_json)),
@@ -1713,7 +1716,11 @@ class FreshContextCriticAgent(Agent):
             self._stalled_rounds = self._stalled_rounds + 1 if repeated or infra_failed else 0
             if self._stalled_rounds >= self.parent.harness_config.fresh_context_critic_stall_rounds:
                 return "budget_exceeded", "stalled"
-        elif not self.is_evidence_v2:
+        elif self.is_evidence_v2:
+            max_submit_retries = max(4, self.parent.harness_config.fresh_context_critic_stall_rounds)
+            if self._consecutive_submit_rejections >= max_submit_retries:
+                return "budget_exceeded", "submit_retry_stalled"
+        else:
             return None
 
         if self.is_evidence_v2:
@@ -2004,6 +2011,7 @@ def _register_critic_tools(
                     plan_registered_seq=agent.plan_registered_seq,
                 )
                 if not ok:
+                    agent._consecutive_submit_rejections += 1
                     agent.submission_metrics.record_rejection(cat, is_checkpoint=True)
                     raise ToolError(
                         "INVALID_CRITIQUE",
@@ -2013,6 +2021,7 @@ def _register_critic_tools(
                     )
 
                 async def execute_checkpoint() -> JSONDict:
+                    agent._consecutive_submit_rejections = 0
                     if args.checkpoint_phase == "plan":
                         agent.planned_checks = new_plan
                         agent.ambiguity_statement = sanitize_untrusted_text(
@@ -2080,6 +2089,7 @@ def _register_critic_tools(
                 plan_registered_seq=agent.plan_registered_seq,
             )
             if not ok:
+                agent._consecutive_submit_rejections += 1
                 agent.submission_metrics.record_rejection(cat, is_checkpoint=False)
                 raise ToolError(
                     "INVALID_CRITIQUE",
@@ -2089,6 +2099,7 @@ def _register_critic_tools(
                 )
 
             async def execute_final() -> JSONDict:
+                agent._consecutive_submit_rejections = 0
                 agent.v2_submitted_args = args
                 evt = agent.store.append_event(
                     "critic.v2_final_submitted",
@@ -2936,6 +2947,7 @@ def _build_evidence_v2_verdict(
     )
     # P1.6: On degraded / retry-exhausted runtime_inconclusive exit, preserve all planned
     # requirements as omitted/unverified gaps so critical gaps NEVER vanish silently!
+    cov_records = ()
     if critic.planned_checks:
         omitted_recs: list[JSONDict] = []
         crit_ids: list[str] = []
@@ -3009,7 +3021,7 @@ def _build_evidence_v2_verdict(
         public_reason,
         diagnostic,
         cov_summary,
-        (),
+        cov_records,
     )
 
 
