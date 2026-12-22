@@ -880,7 +880,8 @@ async def run_swebench_solve_task_offline(
     args, run_cfg = build_swe_run_configuration(profile, output_dir=root, assets_dir=assets_dir)
     config_sha256 = swebench.run_config_sha256(run_cfg.settings())
 
-    files = dict(repo_files or {"mod.py": "VALUE = 1\n"})
+    # The frozen SWE repo-map and tool evidence hashes include the original CRLF bytes.
+    files = dict(repo_files or {"mod.py": "VALUE = 1\r\n"})
     cmd_runner = runner or RecordingCommandRunner()
     captured_requests: list[JSONDict] = []
     queue = list(sse_queue)
@@ -896,7 +897,7 @@ async def run_swebench_solve_task_offline(
         for rel, content in files.items():
             target = destination / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_bytes(content.encode("utf-8"))
 
     def fake_git(ws: Path, *git_args: str) -> bytes:
         del ws, git_args

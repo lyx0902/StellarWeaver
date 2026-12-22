@@ -7,9 +7,11 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import asdict
 from itertools import count
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, Literal
 from uuid import UUID
@@ -1049,11 +1051,22 @@ async def test_budget_reserves_after_retry_and_cancellation_cleanup(
         assert cancel_env.cleanup_commands
 
 
+@pytest.fixture
+def probe_root(tmp_path: Path) -> Iterator[Path]:
+    # The real probe excludes /tmp, which is also pytest's default on Linux.
+    if not str(tmp_path).startswith("/tmp"):
+        yield tmp_path
+        return
+    with TemporaryDirectory(prefix="sw-critic-", dir="/var/tmp") as directory:
+        yield Path(directory)
+
+
 def test_real_probe_ignores_caches_and_detects_workspace_and_site_packages_mutation(
+    probe_root: Path,
     tmp_path: Path,
 ) -> None:
-    app_dir = tmp_path / "workspace"
-    site_dir = tmp_path / "fake_site_packages"
+    app_dir = probe_root / "workspace"
+    site_dir = probe_root / "fake_site_packages"
     (app_dir / ".pytest_cache").mkdir(parents=True)
     (app_dir / "__pycache__").mkdir()
     (app_dir / "src").mkdir()
@@ -1063,13 +1076,18 @@ def test_real_probe_ignores_caches_and_detects_workspace_and_site_packages_mutat
     (site_dir / "megatron").mkdir()
     (site_dir / "megatron" / "core.py").write_text("m = 1\n", encoding="utf-8")
 
-    # Extract Python body from _CONTAINER_PRE_PROBE_SCRIPT and run it in tmp_path.
+    sites = [str(site_dir)]
+    if tmp_path != probe_root:
+        (tmp_path / "excluded.py").write_text("x = 0\n", encoding="utf-8")
+        sites.append(str(tmp_path))
+
+    # Extract Python body from _CONTAINER_PRE_PROBE_SCRIPT and run it in the workspace.
     # Also verify non-existent usersitepackages directory is skipped without flagging missing_roots.
-    nonexistent_user_site = tmp_path / "does_not_exist_user_site"
+    nonexistent_user_site = probe_root / "does_not_exist_user_site"
     py_body = _CONTAINER_PRE_PROBE_SCRIPT.split("<<'__SW_PROBE__'\n", 1)[1].rsplit(
         "\n__SW_PROBE__", 1
     )[0]
-    py_body = py_body.replace("site.getsitepackages()", f"[{json.dumps(str(site_dir))}]").replace(
+    py_body = py_body.replace("site.getsitepackages()", json.dumps(sites)).replace(
         "site.getusersitepackages()", json.dumps(str(nonexistent_user_site))
     )
 
@@ -1090,6 +1108,12 @@ def test_real_probe_ignores_caches_and_detects_workspace_and_site_packages_mutat
     assert pre_meta["truncated"] is False
     assert pre_meta["read_errors"] == 0
     assert str(site_dir) in pre_meta["summary_roots"]
+    snapshot_paths = {Path(path) for path in before}
+    assert app_dir / "src" / "main.py" in snapshot_paths
+    assert site_dir / "pkg_mod.py" in snapshot_paths
+    if tmp_path != probe_root:
+        assert str(tmp_path) in pre_meta["summary_roots"]
+        assert tmp_path / "excluded.py" not in snapshot_paths
 
     # Adding .pytest_cache and __pycache__ (including inside site-packages package dirs) must NOT trigger mutation
     (app_dir / ".pytest_cache" / "v" / "cache").mkdir(parents=True)

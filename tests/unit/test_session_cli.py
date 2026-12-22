@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from stellarweaver.cli import app
@@ -449,4 +450,4 @@ def test_replay_reports_malformed_sessions_as_a_controlled_error(
 def test_m3_entrypoints_have_help(command: str) -> None:
     result = runner.invoke(app, [command, "--help"])
     assert result.exit_code == 0
-    assert "--data-dir" in result.output
+    assert "--data-dir" in Text.from_ansi(result.output).plain
