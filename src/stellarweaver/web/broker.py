@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import binascii
-import os
 import re
 import secrets
 import tarfile
@@ -271,10 +270,13 @@ def main() -> None:
     isolation = Isolation.from_environment()
     if isolation is None:
         raise SystemExit("Configure an executor image")
+    from stellarweaver.web.settings import WebDeploymentSettings
+
+    dep = WebDeploymentSettings.from_env()
     app = create_broker(
         isolation,
-        os.getenv("SW_WEB_EXECUTOR_TOKEN", ""),
-        int(os.getenv("SW_WEB_EXECUTOR_SLOTS", "2")),
+        dep.executor_token,
+        dep.executor_slots,
     )
     uvicorn.run(app, host="0.0.0.0", port=8766, proxy_headers=False, timeout_graceful_shutdown=25)
 

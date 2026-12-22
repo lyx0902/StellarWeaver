@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from stellarweaver.domain import AgentEvent, JSONDict, Message, ToolResult
+from stellarweaver.runtime.acceptance import reconcile
 from stellarweaver.runtime.loop import BudgetExceeded
 from stellarweaver.session.recovery import inspect_file, recovery_classification
 from stellarweaver.session.store import SessionError, now
@@ -82,6 +83,7 @@ class PgJournal:
         self.workspace = workspace
         self.member_id, self.metered = member_id, metered
         self.chat = chat
+        self.pending_acceptance: JSONDict | None = None
         self.model_quota_exhausted = False
         self.artifacts_dir = state_dir / tenant / run_id
         self.directory = self.artifacts_dir if isolated else state_dir
@@ -130,6 +132,13 @@ class PgJournal:
     def close(self) -> None:
         # All transactions have their own connection scope; the API owns the pool.
         pass
+
+    def read_budget(self) -> JSONDict:
+        with self.execution_scope() as conn:
+            return inputs.latest_budget(conn, self.run_id)
+
+    def stage_acceptance(self, summary: JSONDict) -> None:
+        self.pending_acceptance = summary
 
     def add_event_in_transaction(
         self, conn: Connection, kind: str, payload: JSONDict
@@ -489,24 +498,25 @@ class PgJournal:
                 else "RUN_EXECUTION_FAILED",
                 "failure_phase": "model" if self.model_request_failed else "runtime",
             }
+        # Compute expensive filesystem/Git delivery reports and snapshots OUTSIDE the DB
+        # FOR UPDATE transaction so we never hold row locks or hit 5s statement_timeout.
+        delivery = self.delivery
+        report = None
+        if delivery is not None:
+            report = delivery.report(self.run_id, outcome)
+            if self.isolated:
+                try:
+                    report["review"] = candidate(self.workspace)
+                except ToolError as exc:
+                    report["review_error"] = exc.code
+            attach_candidate_proof(report, delivery)
+            outcome = {**outcome, "verification_status": report["verification"]}
+        workspace_snapshot = None
+        if self.snapshot_enabled and outcome["run_status"] == "completed" and not outcome.get("unfinished_tools"):
+            workspace_snapshot = capture_workspace(
+                self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
+            )
         with self.execution_scope() as conn:
-            delivery = self.delivery
-            report = None
-            if delivery is not None:
-                report = delivery.report(self.run_id, outcome)
-                if self.isolated:
-                    try:
-                        report["review"] = candidate(self.workspace)
-                    except ToolError as exc:
-                        report["review_error"] = exc.code
-                attach_candidate_proof(report, delivery)
-                outcome = {**outcome, "verification_status": report["verification"]}
-            # Snapshot artifacts must be written inside the same claim fence as the result.
-            workspace_snapshot = None
-            if self.snapshot_enabled and outcome["run_status"] == "completed" and not outcome.get("unfinished_tools"):
-                workspace_snapshot = capture_workspace(
-                    self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
-                )
             return self.finish_in_transaction(conn, outcome, event_type, report, workspace_snapshot)
 
     def _interrupted_operations(
@@ -696,6 +706,13 @@ class PgJournal:
             and outcome.get("verification_status") not in {"failed", "timed_out", "cancelled"}
             and verification_safe,
         )
+        summary = self.pending_acceptance
+        if summary is not None:
+            finished = event_type == "run.completed" and not (
+                outcome.get("unfinished_tools") or outcome.get("error_code")
+            )
+            reconcile(summary, str(outcome["run_status"]) if finished else "incomplete", report)
+            self.add_event_in_transaction(conn, "acceptance.finalized", summary)
         receipt = read_run_receipt(conn, self.run_id, outcome)
         if receipt is not None:
             self.add_event_in_transaction(conn, "run.receipt", receipt)

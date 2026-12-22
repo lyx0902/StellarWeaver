@@ -3,10 +3,9 @@
 import asyncio
 import json
 import logging
-import os
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
-from dataclasses import asdict, replace
+from dataclasses import asdict, is_dataclass, replace
 from pathlib import Path
 from threading import Event
 from typing import cast
@@ -16,12 +15,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from stellarweaver.config import (
     AppConfig,
-    ContextConfig,
     HarnessConfig,
     ModelConfig,
     PolicyConfig,
     RetryConfig,
 )
+from stellarweaver.context.recall import register_recall_tool
 from stellarweaver.domain import (
     AssistantReply,
     JSONDict,
@@ -40,6 +39,7 @@ from stellarweaver.providers.fake import FakeModel
 from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvider
 from stellarweaver.runtime.loop import Agent
 from stellarweaver.runtime.service import build_agent
+from stellarweaver.runtime.soft_budget import SoftBudget
 from stellarweaver.tools.web_search import configured_tavily_api_key
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db
@@ -54,6 +54,7 @@ from stellarweaver.web.output_archive import register_output_readback
 from stellarweaver.web.remote_runner import RemoteRunner
 from stellarweaver.web.review import apply_selection
 from stellarweaver.web.run_receipt import ADAPTIVE_ROUND_RETENTION, ENFORCE_RUN_BUDGET, run_settings
+from stellarweaver.web.settings import WebHarnessSettings
 from stellarweaver.web.skills import SkillLibrary, configured_skill_roots, project_skill_root
 from stellarweaver.web.undo import undo_edit
 
@@ -75,61 +76,20 @@ def web_model_config(
     )
 
 
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-
-
 def web_retry_config() -> RetryConfig:
-    return RetryConfig(max_retries=_env_int("SW_WEB_MAX_RETRIES", 2))
+    return WebHarnessSettings.from_env().to_retry_config()
 
 
-def web_harness_config(*, repair: bool, development_tools: bool) -> HarnessConfig:
-    return HarnessConfig(
+def web_harness_config(
+    *,
+    repair: bool,
+    development_tools: bool,
+    chat: bool = False,
+) -> HarnessConfig:
+    return WebHarnessSettings.from_env().to_harness_config(
+        repair=repair,
         development_tools=development_tools,
-        issue_navigation=os.getenv("SW_WEB_ISSUE_NAVIGATION") == "1",
-        patch_staging=bool(repair and os.getenv("SW_WEB_PATCH_STAGING") == "1"),
-        task_evidence=os.getenv("SW_WEB_TASK_EVIDENCE") == "1",
-        task_plan_tool=os.getenv("SW_WEB_TASK_PLAN_TOOL", "1") != "0",
-        budget_guidance=os.getenv("SW_WEB_BUDGET_GUIDANCE") == "1",
-        pipeline_metrics=os.getenv("SW_WEB_PIPELINE_METRICS") == "1",
-        multi_edit_tools=os.getenv("SW_WEB_MULTI_EDIT_TOOLS") == "1",
-        post_edit_syntax_hook=os.getenv("SW_WEB_POST_EDIT_SYNTAX_HOOK") == "1",
-        post_edit_lsp_diagnostics=bool(repair and os.getenv("SW_WEB_POST_EDIT_LSP_DIAGNOSTICS") == "1"),
-        smart_tool_truncation=os.getenv("SW_WEB_SMART_TOOL_TRUNCATION") == "1",
-        navigation_prefilter=os.getenv("SW_WEB_NAVIGATION_PREFILTER") == "1",
-        multi_file_apply=bool(repair and os.getenv("SW_WEB_MULTI_FILE_APPLY") == "1"),
-        parallel_read_tools=os.getenv("SW_WEB_PARALLEL_READ_TOOLS") == "1",
-        scoped_test_grants=bool(repair and os.getenv("SW_WEB_SCOPED_TEST_GRANTS") == "1"),
-        incremental_sandbox_snapshots=os.getenv("SW_WEB_INCREMENTAL_SANDBOX_SNAPSHOTS") == "1",
-        import_aware_repomap=os.getenv("SW_WEB_IMPORT_AWARE_REPOMAP") == "1",
-        subagent_exploration=os.getenv("SW_WEB_SUBAGENT_EXPLORATION") == "1",
-        exploration_max_model_calls=_env_int("SW_WEB_EXPLORATION_MAX_MODEL_CALLS", 20),
-        exploration_max_tool_calls=_env_int("SW_WEB_EXPLORATION_MAX_TOOL_CALLS", 60),
-        exploration_timeout_seconds=_env_int("SW_WEB_EXPLORATION_TIMEOUT_SECONDS", 300),
-        exploration_stall_rounds=_env_int("SW_WEB_EXPLORATION_STALL_ROUNDS", 2),
-        calibrated_context_budget=os.getenv("SW_WEB_CALIBRATED_CONTEXT_BUDGET") == "1",
-        sticky_context_checkpoint=os.getenv("SW_WEB_STICKY_CONTEXT_CHECKPOINT") == "1",
-        protect_fresh_tool_output=os.getenv("SW_WEB_PROTECT_FRESH_TOOL_OUTPUT") == "1",
-        include_linter=os.getenv("SW_WEB_INCLUDE_LINTER", "1") != "0",
-        soft_test_failure_reminder=os.getenv("SW_WEB_SOFT_TEST_FAILURE_REMINDER") == "1",
-        requirement_completion_gate=os.getenv("SW_WEB_REQUIREMENT_COMPLETION_GATE") == "1",
-        max_length_continuations=_env_int("SW_WEB_MAX_LENGTH_CONTINUATIONS", 0),
-        repeated_failure_soft_threshold=_env_int("SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD", 3),
-        repeated_failure_hard_threshold=_env_int("SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD", 3),
-        stream_repetition_detection=os.getenv("SW_WEB_STREAM_REPETITION_DETECTION") == "1",
-        repair_controller=(
-            "enforce"
-            if os.getenv("SW_WEB_REPAIR_CONTROLLER") == "enforce"
-            else "feedback"
-            if os.getenv("SW_WEB_REPAIR_CONTROLLER") == "feedback"
-            else "off"
-        ),
+        chat=chat,
     )
 
 
@@ -170,6 +130,7 @@ async def run(
     repair = journal.delivery is not None
     if journal.delivery:
         journal.delivery.begin()
+    harness_settings = WebHarnessSettings.from_env()
     config = AppConfig(
         model=web_model_config(
             provider,
@@ -178,15 +139,19 @@ async def run(
             reasoning_effort=reasoning_effort,
         ),
         policy=PolicyConfig(preset=("auto" if auto else "ask") if repair else "read-only"),
-        context=ContextConfig(fresh_tool_rounds=_env_int("SW_WEB_FRESH_TOOL_ROUNDS", 2)),
-        retry=web_retry_config(),
-        harness=web_harness_config(
+        context=harness_settings.to_context_config(),
+        retry=harness_settings.to_retry_config(),
+        harness=harness_settings.to_harness_config(
             repair=repair,
             development_tools=bool(repair and runner and runner.isolation.development),
+            chat=bool(journal.chat),
         ),
     )
-    if runner is not None and (
-        config.harness.pipeline_metrics or config.harness.incremental_sandbox_snapshots
+    if (
+        runner is not None
+        and is_dataclass(runner)
+        and not isinstance(runner, type)
+        and (config.harness.pipeline_metrics or config.harness.incremental_sandbox_snapshots)
     ):
         runner = replace(
             runner,
@@ -260,12 +225,15 @@ async def run(
                         },
                     )
 
+            budget = SoftBudget(
+                config.model.model if provider != "fake" else "fake", lambda: journal.read_budget()
+            )
             agent = build_agent(
                 config,
                 model,
                 journal,
                 interactive=True,
-                approval=gate.approve,
+                approval=budget.track(gate.approve),
                 on_delta=on_delta,
                 command_runner=runner,
                 sandbox_commands=(
@@ -288,6 +256,13 @@ async def run(
                 adaptive_round_retention=ADAPTIVE_ROUND_RETENTION,
             )
             agent.steering = WebInbox(journal)
+            agent.soft_budget = budget
+            agent.daily_acceptance = not journal.chat
+            agent.pin_repo_map_in_prefix = not journal.chat
+            agent.acceptance_sink = journal.stage_acceptance
+            if not journal.chat:
+                bound_agent = agent
+                register_recall_tool(bound_agent.registry, lambda: bound_agent.messages)
             if repair and runner is not None:
                 register_output_readback(agent.registry, journal)
             prior_grants = journal.prior_test_grants()

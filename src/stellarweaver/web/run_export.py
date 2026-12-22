@@ -228,6 +228,14 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
                 "operations": operations,
                 "events": events,
                 "delivery": delivery,
+                "acceptance": next(
+                    (
+                        event["payload"]
+                        for event in reversed(events)
+                        if event["type"] == "acceptance.finalized"
+                    ),
+                    None,
+                ),
                 "receipt": next(
                     (
                         event["payload"]
@@ -252,6 +260,7 @@ def render(bundle: JSONDict, format: str) -> str:
         for key, title in (
             ("run", "运行概览"),
             ("receipt", "运行收据"),
+            ("acceptance", "任务验收"),
             ("messages", "对话"),
             ("operations", "工具操作"),
             ("events", "按序事件"),

@@ -382,11 +382,14 @@ class Isolation:
 
     @classmethod
     def from_environment(cls) -> "Isolation | None":
-        image = os.getenv("SW_WEB_RUNNER_IMAGE")
+        from stellarweaver.web.settings import WebDeploymentSettings
+
+        dep = WebDeploymentSettings.from_env()
+        image = dep.runner_image
         if not image:
             return None
-        namespace = os.getenv("SW_WEB_RUNNER_NAMESPACE", "stellarweaver")
-        raw = json.loads(os.getenv("SW_WEB_VERIFY_COMMANDS", '[["python","-m","unittest","-q"]]'))
+        namespace = dep.runner_namespace
+        raw = json.loads(dep.verify_commands_json)
         if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", namespace):
             raise ValueError("Invalid runner namespace")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,254}", image):
@@ -396,10 +399,10 @@ class Isolation:
         commands = tuple(tuple(RunCommandArgs(argv=argv).argv) for argv in raw)
         if len(set(commands)) != len(commands):
             raise ValueError("Verification commands must be unique")
-        development = os.getenv("SW_WEB_DEVELOPMENT_TOOLS", "0") == "1"
+        development = dep.development_tools
         if development and not re.fullmatch(r"(?:[a-z0-9._:/-]+@)?sha256:[a-f0-9]{64}", image):
             raise ValueError("Web development tools require a pinned runner image")
-        profile = os.getenv("SW_WEB_SANDBOX_PROFILE", "sandbox-workspace")
+        profile = dep.sandbox_profile
         if profile == "sandbox-read-only":
             return cls(
                 image, commands, namespace, profile="sandbox-read-only", development=development
@@ -666,7 +669,7 @@ class DockerRunner:
             network="none",
             limits={
                 "cpus": 1,
-                "memory_bytes": 512 * 1024**2,
+                "memory_bytes": 1024 * 1024**2,
                 "pids": 128,
                 "tmp_bytes": 128 * 1024**2,
             },

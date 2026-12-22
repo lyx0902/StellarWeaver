@@ -1,6 +1,5 @@
 """Skill sources explicitly configured on the workbench server."""
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from threading import Lock
@@ -18,15 +17,17 @@ def project_skill_root(workspace: Path) -> Path:
 
 
 def configured_skill_roots() -> tuple[tuple[str, Path], ...]:
+    from stellarweaver.web.settings import WebDeploymentSettings
+
+    dep = WebDeploymentSettings.from_env()
     return tuple(
         (source, Path(value).absolute())
-        for source, name in (
-            ("Agents", "SW_WEB_AGENT_SKILLS_ROOT"),
-            ("Agents / skills-codex", "SW_WEB_NESTED_SKILLS_ROOT"),
-            ("Codex", "SW_WEB_CODEX_SKILLS_ROOT"),
+        for source, value, require_exists in (
+            ("Agents", dep.agent_skills_root, False),
+            ("Agents / skills-codex", dep.nested_skills_root, True),
+            ("Codex", dep.codex_skills_root, False),
         )
-        if (value := os.getenv(name))
-        and (name != "SW_WEB_NESTED_SKILLS_ROOT" or Path(value).exists())
+        if value and (not require_exists or Path(value).exists())
     )
 
 

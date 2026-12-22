@@ -17,7 +17,9 @@ from stellarweaver.runtime.verification_receipts import (
     CheckIdentity,
     check_identity_from_record,
     classify_delivery_check,
+    extract_python_snippet_code,
     parse_test_counts,
+    snippet_has_substantive_assertion,
 )
 from stellarweaver.tools.workspace import ToolError, Workspace
 from stellarweaver.web.isolation import git_bounded, snapshot_hashes
@@ -32,7 +34,7 @@ MAX_LIVE_FILE_BYTES = 24 * 1024
 MAX_LIVE_GIT_BYTES = 512 * 1024
 MAX_LIVE_BUDGET_SECONDS = 1.5
 _DIFF_OPTIONS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
-_CHECK_TOOLS = {"run_command", "run_tests", "check_syntax", "run_linter"}
+_CHECK_TOOLS = {"run_command", "run_tests", "check_syntax", "run_linter", "run_python_snippet"}
 _FILE_FIELDS = ("path", "action", "before_sha256", "after_sha256")
 
 
@@ -223,9 +225,14 @@ class Delivery:
         self.baseline = self.snapshot()
 
     def started(self, payload: JSONDict) -> None:
-        if payload.get("tool") in _CHECK_TOOLS:
+        tool = payload.get("tool")
+        if tool in _CHECK_TOOLS:
+            if tool == "run_python_snippet" and not snippet_has_substantive_assertion(
+                extract_python_snippet_code(payload)
+            ):
+                return
             self.test_inputs[payload["operation_id"]] = {
-                "tool": payload["tool"],
+                "tool": tool,
                 "argv": payload.get("argv"),
                 "input_sha256": manifest_sha(self.snapshot()),
             }
@@ -258,6 +265,11 @@ class Delivery:
         if result.tool_name in _CHECK_TOOLS and (
             "exit_code" in data or result.operation_id in self.test_inputs
         ):
+            if result.tool_name == "run_python_snippet" and not (
+                result.operation_id in self.test_inputs
+                or snippet_has_substantive_assertion(extract_python_snippet_code(data))
+            ):
+                return
             attempt = self.test_inputs.pop(result.operation_id, {})
             verified = attempt.get("input_sha256")
             after = manifest_sha(self.snapshot())

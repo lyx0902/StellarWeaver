@@ -1,5 +1,6 @@
 """Single local worker for durable workbench jobs."""
 
+import logging
 from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -20,7 +21,55 @@ from stellarweaver.web.isolation import DockerRunner, Isolation, saved_worktree,
 from stellarweaver.web.journal import PgJournal
 from stellarweaver.web.models import ModelSelectionError, available_web_providers, resolve_selection
 from stellarweaver.web.remote_runner import RemoteRunner
+from stellarweaver.web.settings import WebOperationalSettings
 from stellarweaver.web.thread_cleanup import purge_deleted_thread
+
+logger = logging.getLogger("stellarweaver.web.worker")
+
+
+def recover_stale_jobs(
+    engine: Engine,
+    tenant: str,
+    *,
+    stale_seconds: int = 300,
+    state_dir: Path | None = None,
+) -> int:
+    """Interrupt claimed running jobs whose heartbeat_at stopped updating past stale_seconds."""
+    recovered = 0
+    with db.scoped(engine, tenant) as conn:
+        runs = (
+            conn.execute(
+                text("""
+            SELECT r.id, r.session_id, s.isolated
+            FROM sw.runs r
+            JOIN sw.sessions s ON (r.tenant_id, r.session_id) = (s.tenant_id, s.id)
+            JOIN sw.run_jobs j ON (r.tenant_id, r.id) = (j.tenant_id, j.run_id)
+            WHERE r.status = 'active'
+              AND j.state = 'running'
+              AND j.heartbeat_at IS NOT NULL
+              AND j.heartbeat_at < now() - make_interval(secs => :stale)
+            FOR UPDATE OF r SKIP LOCKED
+        """),
+                {"stale": max(30, int(stale_seconds))},
+            )
+            .mappings()
+            .all()
+        )
+        for row in runs:
+            journal = PgJournal(
+                engine,
+                tenant,
+                str(row["session_id"]),
+                str(row["id"]),
+                Path("."),
+                state_dir if state_dir is not None else Path("."),
+                isolated=bool(row["isolated"] and state_dir is not None),
+            )
+            journal.interrupt(conn, "WORKER_HEARTBEAT_STALE")
+            recovered += 1
+    if recovered:
+        logger.warning("Reaped %d stale worker job(s) for tenant=%s", recovered, tenant)
+    return recovered
 
 
 def recover_interrupted(
@@ -299,7 +348,9 @@ def run_team_worker(
     order = deque(workspaces)
     owner = str(uuid4())
     running: set[Future[None]] = set()
+    ops = WebOperationalSettings.from_env()
     next_refresh = 0.0
+    next_stale_sweep = monotonic() + 30.0
     with db.service_lock(engine, queued=True, worker=True) as lease:
         for tenant in order:
             recover_interrupted(engine, tenant, include_claimed=True, state_dir=state_dir)
@@ -318,11 +369,26 @@ def run_team_worker(
                                     order.append(tenant)
                         for tenant in order:
                             purge_deleted_thread(engine, state_dir, tenant)
+                        if monotonic() >= next_stale_sweep:
+                            for tenant in order:
+                                try:
+                                    recover_stale_jobs(
+                                        engine,
+                                        tenant,
+                                        stale_seconds=ops.stale_job_heartbeat_seconds,
+                                        state_dir=state_dir,
+                                    )
+                                except Exception:
+                                    logger.exception("Stale job sweep failed for tenant=%s", tenant)
+                            next_stale_sweep = monotonic() + 30.0
                         next_refresh = monotonic() + 1
                     for future in tuple(running):
                         if future.done():
                             running.remove(future)
-                            future.result()
+                            try:
+                                future.result()
+                            except Exception:
+                                logger.exception("Team worker job failed unexpectedly; isolating failure")
                     if len(running) < slots:
                         for _ in range(len(order)):
                             tenant = order[0]

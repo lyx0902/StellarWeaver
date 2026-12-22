@@ -82,6 +82,54 @@ def body(content, kind="steer"):
     return {"content": content, "kind": kind, "client_message_id": str(uuid4())}
 
 
+def test_budget_revision_and_final_acceptance(site, monkeypatch):
+    engine, tenant, api, workspace, root, state = site
+    data = {
+        "workspace_id": workspace,
+        "request_id": str(uuid4()),
+        "prompt": "Check calc.py without edits",
+        "mode": "read-only",
+        "soft_budget": {"minutes": 30},
+    }
+    response = api.post("/api/v1/runs", json=data)
+    assert response.status_code == 202, response.text
+    ids = response.json()
+    run = ids["run_id"]
+    path = f"/api/v1/runs/{run}"
+    update = {"revision": 1, "targets": {"input_tokens": 1}}
+    assert api.put(path + "/budget", json=update).json()["revision"] == 2
+    assert api.put(path + "/budget", json=update).status_code == 409
+    assert (
+        api.put(path + "/budget", json={"revision": 2, "targets": {"minutes": 0}}).status_code
+        == 422
+    )
+    assert api.post("/api/v1/runs", json=data).json()["run_id"] == run
+    assert api.post("/api/v1/runs", json={**data, "soft_budget": {}}).status_code == 409
+    monkeypatch.setattr(
+        execution, "offline_repository_model", lambda: FakeModel([AssistantReply("Done.")])
+    )
+    execute_one(site)
+    assert api.put(path + "/budget", json={**update, "revision": 2}).status_code == 409
+    journal = PgJournal(engine, tenant, ids["session_id"], run, root, state)
+    events = [e for e in journal.load_events() if e.run_id == run]
+    assert sum(e.type == "acceptance.finalized" for e in events) == 1, [
+        (e.type, e.payload.get("error_code")) for e in events
+    ]
+    assert not any(e.type == "input.injected" for e in events)
+    receipt = next(e.payload for e in events if e.type == "run.receipt")
+    assert receipt["budget"]["revision"] == 2
+    assert receipt["acceptance"]["run_id"] == run
+    assert receipt["activity"]["model_requests"] == 1
+    from stellarweaver.web import run_receipt
+
+    monkeypatch.setattr(run_receipt, "_MAX_EVENTS", 1)
+    with db.scoped(engine, tenant) as conn:
+        short = run_receipt.read_run_receipt(conn, run, {"run_status": "completed"})
+    assert short["events_truncated"]
+    assert short["acceptance"] == receipt["acceptance"]
+    assert short["budget"] == receipt["budget"]
+
+
 def test_chain_no_duplicate_or_mutating_in_flight_inputs(site, monkeypatch):
     engine, tenant, api, *_ = site
     journal = start(site)

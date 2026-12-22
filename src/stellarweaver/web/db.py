@@ -40,21 +40,45 @@ def _visible(access: Access | None) -> dict[str, str | list[str] | None]:
     )
 
 
-def engine_for(dsn: str) -> Engine:
+def engine_for(
+    dsn: str,
+    *,
+    statement_timeout_ms: int | None = 5000,
+    pool_size: int = 10,
+    max_overflow: int = 20,
+    lock_timeout_ms: int | None = None,
+) -> Engine:
     if not dsn.startswith("postgresql+psycopg://"):
         raise ValueError("A postgresql+psycopg DSN is required")
+    opts: list[str] = []
+    if statement_timeout_ms is not None:
+        opts.append(f"-c statement_timeout={int(statement_timeout_ms)}")
+    if lock_timeout_ms is not None:
+        opts.append(f"-c lock_timeout={int(lock_timeout_ms)}")
+    connect_args: dict[str, object] = {"connect_timeout": 5}
+    if opts:
+        connect_args["options"] = " ".join(opts)
     return create_engine(
         dsn,
         pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         pool_timeout=5,
-        connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000"},
+        connect_args=connect_args,
     )
 
 
 def migrate(dsn: str) -> None:
     settings = Config()
     settings.set_main_option("script_location", str(Path(__file__).with_name("migrations")))
-    engine = engine_for(dsn)
+    # Migrations may run full-table backfills or index builds; never enforce the 5s API statement_timeout.
+    engine = engine_for(
+        dsn,
+        statement_timeout_ms=None,
+        lock_timeout_ms=15000,
+        pool_size=2,
+        max_overflow=2,
+    )
     try:
         with engine.connect() as connection:
             settings.attributes["connection"] = connection
@@ -440,6 +464,7 @@ def submit(
     model: str | None = None,
     reasoning_effort: str | None = None,
     implicit_model: bool = False,
+    soft_budget: JSONDict | None = None,
     transaction: Connection | None = None,
 ) -> tuple[JSONDict, bool]:
     if fork_from_run_id is not None and (
@@ -483,6 +508,9 @@ def submit(
                 text("""
             SELECT r.id,r.session_id,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,r.continuation,r.review,r.skills,r.undo,
                 r.fork->>'run_id' AS fork_from_run_id,
+                (SELECT e.event->'payload'->'targets' FROM sw.events e WHERE e.run_id=r.id
+                 AND e.event->>'type'='budget.updated' AND e.event->'payload'->>'initial'='true'
+                 ORDER BY seq LIMIT 1) AS initial_budget,
                 s.workspace_id,s.isolated,s.deleted_at,r.member_id::text AS member_id
             FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
             WHERE r.request_key=:key
@@ -497,6 +525,7 @@ def submit(
                 raise ThreadUnavailable()
             if (
                 existing["member_id"] != member
+                or (existing["initial_budget"] or {}) != (soft_budget or {})
                 or (
                     str(existing["workspace_id"]),
                     existing["prompt"],
@@ -673,6 +702,15 @@ def submit(
         """),
             params,
         )
+        if soft_budget:
+            from stellarweaver.web.journal import PgJournal
+
+            journal = PgJournal(
+                engine, tenant, str(params["session"]), str(params["id"]), Path("."), Path(".")
+            )
+            journal.add_event_in_transaction(
+                conn, "budget.updated", {"revision": 1, "initial": True, "targets": soft_budget}
+            )
         if enqueue:
             conn.execute(
                 text("INSERT INTO sw.run_jobs(tenant_id,run_id) VALUES (:tenant,:id)"), params

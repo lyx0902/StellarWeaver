@@ -46,6 +46,28 @@ def _check(row: JSONDict, journal: PgJournal) -> None:
         raise InputConflict("任务已结束或正在收尾，输入已保留。")
 
 
+def latest_budget(conn: Connection, run: str) -> JSONDict:
+    data = conn.execute(
+        text("""
+        SELECT event->'payload' FROM sw.events WHERE run_id=:run
+        AND event->>'type'='budget.updated' ORDER BY seq DESC LIMIT 1
+    """),
+        {"run": run},
+    ).scalar_one_or_none()
+    return dict(data) if data else {"revision": 0, "targets": {}}
+
+
+def change_budget(journal: PgJournal, revision: int, targets: JSONDict) -> JSONDict:
+    with db.scoped(journal.engine, journal.tenant) as conn:
+        _check(_lock(conn, journal.run_id), journal)
+        if latest_budget(conn, journal.run_id)["revision"] != revision:
+            raise InputConflict("预算已更新，请刷新后重试。")
+        settings = {"revision": revision + 1, "targets": targets}
+        journal.add_event_in_transaction(conn, "budget.updated", settings)
+        db.audit(conn, journal.tenant, journal.member_id, journal.run_id, "budget.update")
+        return settings
+
+
 def _content(value: str) -> str:
     if not value.strip() or "\x00" in value or len(value) > 8000:
         raise InputConflict("消息不能为空、包含空字符或超过 8000 字。")

@@ -23,6 +23,7 @@ from stellarweaver.web.isolation import Isolation
 from stellarweaver.web.local_accounts import LocalConfig, is_project
 from stellarweaver.web.models import resolve_provider_keys
 from stellarweaver.web.oidc import OIDC, OIDCConfig
+from stellarweaver.web.settings import WebDeploymentSettings, WebOperationalSettings
 from stellarweaver.web.skills import configured_skill_roots
 from stellarweaver.web.worker import run_team_worker, run_worker
 
@@ -32,7 +33,8 @@ def configured_dsn(*, migrate: bool) -> str | None:
     dsn = os.environ.get(name)
     if dsn:
         return dsn
-    host, password = os.environ.get("SW_WEB_DB_HOST"), os.environ.get("SW_WEB_DB_PASSWORD")
+    dep = WebDeploymentSettings.from_env()
+    host, password = dep.db_host, dep.db_password
     if not host or not password:
         return None
     return URL.create(
@@ -52,17 +54,18 @@ def team_auth(
 ) -> tuple[dict[str, Principal], dict[str, Principal], OIDC | None]:
     bearers: dict[str, Principal] = dict((local_owner,)) if local_owner is not None else {}
     subjects: dict[str, Principal] = {}
-    allow_test = os.getenv("SW_WEB_ALLOW_TEST_TOKENS") == "1"
-    tokens = json.loads(os.getenv("SW_WEB_TEST_TOKENS") or "{}") if allow_test else {}
-    issuer = os.getenv("SW_WEB_OIDC_ISSUER")
-    local_http = os.getenv("SW_WEB_OIDC_LOOPBACK_HTTP") == "1"
+    dep = WebDeploymentSettings.from_env()
+    allow_test = dep.allow_test_tokens
+    tokens = json.loads(dep.test_tokens_json) if allow_test else {}
+    issuer = dep.oidc_issuer
+    local_http = dep.oidc_loopback_http
     oidc = (
         OIDC(
             OIDCConfig(
                 issuer,
-                os.getenv("SW_WEB_OIDC_ORIGIN", ""),
-                os.getenv("SW_WEB_OIDC_CLIENT_ID", ""),
-                os.getenv("SW_WEB_OIDC_CLIENT_SECRET", ""),
+                dep.oidc_origin,
+                dep.oidc_client_id,
+                dep.oidc_client_secret,
                 allow_local_http=local_http,
             )
         )
@@ -94,6 +97,8 @@ def main() -> None:
     commands.add_parser("migrate", help="Use STELLARWEAVER_MIGRATION_DSN")
     serve = commands.add_parser("serve", help="Bind the workbench API to 127.0.0.1")
     worker = commands.add_parser("worker", help="Execute durable jobs from the local workbench")
+    dep = WebDeploymentSettings.from_env()
+    ops = WebOperationalSettings.from_env()
     for command in (serve, worker):
         command.add_argument("--workspace", type=Path, action="append", required=True)
         command.add_argument("--state-dir", type=Path, default=Path(".stellarweaver/web-state"))
@@ -102,7 +107,7 @@ def main() -> None:
         command.add_argument(
             "--enable-repair",
             action="store_true",
-            default=os.getenv("SW_WEB_ENABLE_REPAIR") == "1",
+            default=dep.enable_repair,
             help="Allow approved edits and local unittest in trusted workspaces",
         )
     serve.add_argument("--port", type=int, default=8765)
@@ -124,23 +129,25 @@ def main() -> None:
     roots = tuple(path.resolve(strict=True) for path in args.workspace)
     if not all(root.is_dir() for root in roots):
         parser.error("Each workspace must be a directory")
-    identity = os.getenv("SW_WEB_WORKSPACE_IDENTITY")
+    identity = dep.workspace_identity
     principal = Principal(LOCAL_TENANT, roots, identity)
     local = None
     try:
         isolation = Isolation.from_environment()
-        members_file = os.getenv("SW_WEB_MEMBERS")
+        members_file = dep.members_file
         members = load_members(Path(members_file), len(roots)) if members_file else ()
         if members and not isolation:
             raise ValueError("Team mode requires job isolation")
-        if projects := os.getenv("SW_WEB_PROJECTS_ROOT"):
-            host = os.environ["SW_WEB_PROJECTS_HOST_ROOT"]
+        if projects := dep.projects_root:
+            if not dep.projects_host_root or not dep.local_owner_id:
+                raise KeyError("SW_WEB_PROJECTS_HOST_ROOT / SW_WEB_LOCAL_OWNER_ID")
+            host = dep.projects_host_root
             legacy = PureWindowsPath(identity or "").relative_to(PureWindowsPath(host)).as_posix()
             local = LocalConfig(
                 Path(projects).resolve(strict=True),
                 host,
                 LOCAL_TENANT,
-                UUID(os.environ["SW_WEB_LOCAL_OWNER_ID"]),
+                UUID(dep.local_owner_id),
                 next(iter(principal.workspace_map())),
                 legacy,
             )
@@ -173,7 +180,12 @@ def main() -> None:
         parser.error(
             f"{args.provider} API key missing in launcher configuration; use --provider fake for the offline demo"
         )
-    engine = db.engine_for(dsn)
+    engine = db.engine_for(
+        dsn,
+        statement_timeout_ms=ops.db_statement_timeout_ms,
+        pool_size=ops.db_pool_size,
+        max_overflow=ops.db_max_overflow,
+    )
     try:
         if args.command == "worker":
             shutdown = Event()
@@ -184,8 +196,8 @@ def main() -> None:
             previous_handler = signal.signal(signal.SIGTERM, stop_worker)
             try:
                 if (members or local is not None) and isolation is not None:
-                    endpoint = os.getenv("SW_WEB_EXECUTOR_URL", "")
-                    secret = os.getenv("SW_WEB_EXECUTOR_TOKEN", "")
+                    endpoint = dep.executor_url
+                    secret = dep.executor_token
                     parsed = urlsplit(endpoint)
                     if (
                         parsed.scheme not in {"https", "http"}
@@ -214,7 +226,7 @@ def main() -> None:
                         enable_repair=args.enable_repair,
                         isolation=isolation,
                         remote=(endpoint, secret),
-                        slots=int(os.getenv("SW_WEB_EXECUTOR_SLOTS", "2")),
+                        slots=dep.executor_slots,
                         shutdown=shutdown,
                         once=args.once,
                         local=local,
@@ -247,7 +259,7 @@ def main() -> None:
             oidc = None
         elif members:
             try:
-                if owner_id := os.getenv("SW_WEB_LOCAL_OWNER_ID"):
+                if owner_id := dep.local_owner_id:
                     owner_uuid = UUID(owner_id)
                     owner_member = next(
                         (m for m in members if m.id == owner_uuid and m.tenant == LOCAL_TENANT),
@@ -260,14 +272,14 @@ def main() -> None:
                     granted = tuple(roots[i] for i in sorted(set(owner_member.workspace_indexes)))
                     local_owner = (token, Principal(LOCAL_TENANT, granted, identity, owner_member))
                 bearers, subjects, oidc = team_auth(members, roots, identity, local_owner)
-                if bearers and args.host != "127.0.0.1" and os.getenv("SW_WEB_LOCAL_PILOT") != "1":
+                if bearers and args.host != "127.0.0.1" and not dep.local_pilot:
                     raise ValueError("Team bearer accounts require the loopback-only profile")
             except ValueError as exc:
                 parser.error(str(exc))
         else:
             assert token is not None
             bearers, subjects, oidc = {token: principal}, {}, None
-        experiment_root = os.getenv("SW_WEB_EXPERIMENT_ROOT")
+        experiment_root = dep.experiment_root
         app = create_app(
             engine,
             bearers,

@@ -109,8 +109,10 @@ class OIDC:
         endpoint = self.config.endpoint(data["authorization_endpoint"])
         now = time.monotonic()
         self._flows = {state: flow for state, flow in self._flows.items() if flow.expires > now}
-        if len(self._flows) >= 256:
-            raise LoginRejected("Too many pending sign-ins")
+        while len(self._flows) >= 256:
+            # LRU eviction of oldest pending sign-in state avoids unauthenticated 503 DoS.
+            oldest = next(iter(self._flows))
+            self._flows.pop(oldest, None)
         state = secrets.token_urlsafe(32)
         flow = _Flow(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now + FLOW_SECONDS)
         self._flows[state] = flow

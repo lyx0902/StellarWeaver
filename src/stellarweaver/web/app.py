@@ -21,17 +21,25 @@ import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as SATimeoutError
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from stellarweaver.domain import JSONDict
-from stellarweaver.policy import DS_SEARCH
+from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH, TAV_SEARCH
+from stellarweaver.runtime.soft_budget import Targets
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db, inputs, local_accounts
 from stellarweaver.web.approval import (
@@ -50,6 +58,7 @@ from stellarweaver.web.experiment_records import (
 from stellarweaver.web.identity import Access, Member
 from stellarweaver.web.journal import PgJournal
 from stellarweaver.web.models import available_web_providers, catalog_payload, resolve_selection
+from stellarweaver.web.observability import SlidingWindowRateLimiter, WebMetrics, log_structured
 from stellarweaver.web.oidc import (
     CALLBACK,
     FLOW_COOKIE,
@@ -68,6 +77,7 @@ from stellarweaver.web.run_export import ExportLimitExceeded
 from stellarweaver.web.run_export import build as build_export
 from stellarweaver.web.run_export import render as render_export
 from stellarweaver.web.run_receipt import model_telemetry, public_receipt_event
+from stellarweaver.web.settings import WebOperationalSettings
 from stellarweaver.web.skills import SkillLibrary, project_skill_root
 from stellarweaver.web.undo import latest_edit
 from stellarweaver.web.worker import recover_interrupted
@@ -166,7 +176,14 @@ class ModelSelection(BaseModel):
     reasoning_effort: Annotated[str, Field(min_length=1, max_length=16)] | None = None
 
 
+class BudgetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int = Field(ge=0)
+    targets: Targets
+
+
 class Submit(ModelSelection):
+    soft_budget: Targets | None = None
     model_config = ConfigDict(extra="forbid")
     workspace_id: UUID
     request_id: UUID
@@ -311,7 +328,7 @@ def public_event(event: JSONDict) -> JSONDict:
                 visible["skill_source"] = data.get("source_kind")
             else:
                 visible["content"] = str(payload.get("content", ""))[:12000]
-            if tool_name == DS_SEARCH:
+            if tool_name in {DS_SEARCH, GOOGLE_SEARCH, TAV_SEARCH}:
                 visible["sources"] = payload.get("data", {}).get("sources", [])
             if tool_name == "stage_patch":
                 visible["staged_patch"] = payload.get("data", {}).get("patch")
@@ -568,9 +585,24 @@ def create_app(
         ):
             raise HTTPException(403, "Same-origin browser request required")
 
+    ops = WebOperationalSettings.from_env()
+    metrics = WebMetrics()
+    auth_limiter = SlidingWindowRateLimiter(max_requests=ops.auth_rate_limit_per_minute)
+
+    def _client_key(request: Request, suffix: str = "") -> str:
+        host = request.client.host if request.client else "unknown"
+        return f"{host}:{suffix}" if suffix else host
+
     @app.exception_handler(OperationalError)
     async def database_unavailable(_: Request, __: OperationalError) -> JSONResponse:
+        metrics.inc("http_errors_5xx_total")
         return JSONResponse({"detail": "Database temporarily unavailable"}, status_code=503)
+
+    @app.exception_handler(SATimeoutError)
+    async def database_pool_timeout(_: Request, __: SATimeoutError) -> JSONResponse:
+        metrics.inc("db_pool_timeouts_total")
+        metrics.inc("http_errors_5xx_total")
+        return JSONResponse({"detail": "Database connection pool busy"}, status_code=503)
 
     @app.exception_handler(RequestValidationError)
     async def validation(request: Request, error: RequestValidationError) -> JSONResponse:
@@ -587,8 +619,14 @@ def create_app(
     async def prevent_browser_cache(
         request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
+        metrics.inc("http_requests_total")
         response = await call_next(request)
+        if response.status_code >= 500:
+            metrics.inc("http_errors_5xx_total")
         response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
 
     def principal(
@@ -668,6 +706,10 @@ def create_app(
         if local is None:
             raise HTTPException(404)
         verify_browser_write(request)
+        if not auth_limiter.allow(_client_key(request, "register")):
+            metrics.inc("auth_rate_limited_total")
+            log_structured(logging.WARNING, "auth.register.rate_limited", client=_client_key(request))
+            raise HTTPException(429, "请求过于频繁，请稍后再试。")
         try:
             identity = local_accounts.enroll(engine, local, body.username, body.password)
         except ValueError as exc:
@@ -681,11 +723,17 @@ def create_app(
         if local is None:
             raise HTTPException(404)
         verify_browser_write(request)
+        if not auth_limiter.allow(_client_key(request, f"login:{body.username.lower()}")):
+            metrics.inc("auth_rate_limited_total")
+            log_structured(logging.WARNING, "auth.login.rate_limited", client=_client_key(request))
+            raise HTTPException(429, "登录尝试过于频繁，请稍后再试。")
         try:
             identity = local_accounts.authenticate(engine, body.username, body.password)
         except ValueError:
             identity = None
         if identity is None:
+            metrics.inc("auth_failures_total")
+            log_structured(logging.WARNING, "auth.login.failed", client=_client_key(request))
             raise HTTPException(401, "账号名或密码不正确。")
         return issue_cookie(request, identity)
 
@@ -696,6 +744,8 @@ def create_app(
         try:
             target, state = await oidc.begin()
         except (LoginRejected, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            metrics.inc("auth_failures_total")
+            log_structured(logging.WARNING, "auth.oidc.begin_failed", error=type(exc).__name__)
             raise HTTPException(503, "Identity provider unavailable") from exc
         response = RedirectResponse(target, status_code=303)
         response.set_cookie(
@@ -755,7 +805,10 @@ def create_app(
             await asyncio.to_thread(logout, engine, cookie)
         response = Response(status_code=204)
         response.delete_cookie(
-            SESSION_COOKIE, secure=bool(oidc and oidc.config.secure), httponly=True
+            SESSION_COOKIE,
+            secure=bool(oidc and oidc.config.secure) or request.url.scheme == "https",
+            httponly=True,
+            samesite="lax",
         )
         return response
 
@@ -767,6 +820,24 @@ def create_app(
         except SQLAlchemyError as exc:
             raise HTTPException(503, "Database unavailable") from exc
         return {"status": "ok"}
+
+    @app.get("/readyz")
+    def ready() -> JSONDict:
+        try:
+            with engine.connect() as conn:
+                ok = conn.execute(text("SELECT to_regclass('sw.run_inputs') IS NOT NULL")).scalar_one()
+        except SQLAlchemyError as exc:
+            raise HTTPException(503, "Database unavailable") from exc
+        if not ok:
+            raise HTTPException(503, "Database schema not migrated")
+        return {"status": "ready", "sse_active_streams": metrics.sse_active_streams}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/api/v1/workspaces")
     async def workspaces(p: Principal = require_principal) -> JSONDict:
@@ -1007,6 +1078,9 @@ def create_app(
                     model=run_model,
                     reasoning_effort=run_effort,
                     implicit_model=body.model is None and undo is None,
+                    soft_budget=body.soft_budget.model_dump(exclude_none=True)
+                    if body.soft_budget
+                    else None,
                 )
             except db.ExplicitModelRequired as exc:
                 raise HTTPException(422, "原模型与默认模型不一致，请明确选择本轮模型。") from exc
@@ -1133,6 +1207,21 @@ def create_app(
     async def list_inputs(run_id: UUID, p: Principal = require_principal) -> list[JSONDict]:
         row = await lookup(p, run_id)
         return await asyncio.to_thread(read_inputs, str(p.tenant), str(run_id), row["can_continue"])
+
+    @app.put("/api/v1/runs/{run_id}/budget")
+    async def update_budget(
+        run_id: UUID, body: BudgetUpdate, p: Principal = require_principal
+    ) -> JSONDict:
+        journal = await mutation_journal(p, run_id)
+        try:
+            return await asyncio.to_thread(
+                inputs.change_budget,
+                journal,
+                body.revision,
+                body.targets.model_dump(exclude_none=True),
+            )
+        except inputs.InputConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/v1/runs/{run_id}/inputs", status_code=202)
     async def add_input(run_id: UUID, body: NewInput, p: Principal = require_principal) -> JSONDict:
@@ -1502,41 +1591,57 @@ def create_app(
         if not 0 <= after < 2**63 - 1:
             raise HTTPException(400, "Invalid event cursor")
 
+        if not metrics.try_acquire_sse(ops.sse_max_streams):
+            raise HTTPException(503, "Too many active event streams")
+
         async def events() -> AsyncIterator[str]:
             cursor = after
             cookie = getattr(request.state, "web_session", None)
             next_session_check = 0.0
-            while not await request.is_disconnected():
-                # Read status before the page. If terminal, its event already committed.
-                try:
-                    if cookie and time.monotonic() >= next_session_check:
-                        if await asyncio.to_thread(session_member, engine, cookie) != (
-                            tenant,
-                            p.member_id,
-                        ):
-                            return
-                        next_session_check = time.monotonic() + 2
-                    row = await lookup(p, run_id)
-                    page = await asyncio.to_thread(
-                        db.event_page, engine, tenant, str(run_id), cursor
-                    )
-                except OperationalError:
-                    # The browser reconnects with its last committed cursor.
-                    return
-                except HTTPException as exc:
-                    if exc.status_code != 404:
-                        raise
-                    return
-                for event in page:
-                    cursor = event["seq"]
-                    if not p.can_write and event["type"] == "approval.requested":
-                        continue
-                    yield f"id: {cursor}\ndata: {json.dumps(public_event(event), ensure_ascii=False)}\n\n"
-                if len(page) < 128:
-                    if row["status"] != "active":
+            poll_interval = ops.sse_min_poll_seconds
+            last_keepalive = time.monotonic()
+            try:
+                while not await request.is_disconnected():
+                    # Read status before the page. If terminal, its event already committed.
+                    try:
+                        if cookie and time.monotonic() >= next_session_check:
+                            if await asyncio.to_thread(session_member, engine, cookie) != (
+                                tenant,
+                                p.member_id,
+                            ):
+                                return
+                            next_session_check = time.monotonic() + 2
+                        row = await lookup(p, run_id)
+                        page = await asyncio.to_thread(
+                            db.event_page, engine, tenant, str(run_id), cursor
+                        )
+                    except (OperationalError, SATimeoutError):
+                        metrics.inc("db_pool_timeouts_total")
+                        # The browser reconnects with its last committed cursor.
                         return
-                    yield ": keep-alive\n\n"
-                    await asyncio.sleep(0.15)
+                    except HTTPException as exc:
+                        if exc.status_code != 404:
+                            raise
+                        return
+                    for event in page:
+                        cursor = event["seq"]
+                        if not p.can_write and event["type"] == "approval.requested":
+                            continue
+                        yield f"id: {cursor}\ndata: {json.dumps(public_event(event), ensure_ascii=False)}\n\n"
+                    if page:
+                        poll_interval = ops.sse_min_poll_seconds
+                        last_keepalive = time.monotonic()
+                    if len(page) < 128:
+                        if row["status"] != "active":
+                            return
+                        now_mono = time.monotonic()
+                        if now_mono - last_keepalive >= ops.sse_keepalive_seconds:
+                            yield ": keep-alive\n\n"
+                            last_keepalive = now_mono
+                        await asyncio.sleep(poll_interval)
+                        poll_interval = min(ops.sse_max_poll_seconds, poll_interval * 1.35)
+            finally:
+                metrics.release_sse()
 
         return StreamingResponse(
             events(),

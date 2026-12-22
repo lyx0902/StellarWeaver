@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -9,22 +10,16 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from stellarweaver.config import HarnessConfig
 from stellarweaver.domain import AssistantReply, JSONDict, ModelRequest
 from stellarweaver.providers.fake import FakeModel
 from stellarweaver.session.store import SessionStore
 from stellarweaver.web import execution as web_execution
 from stellarweaver.web.execution import web_harness_config, web_retry_config
+from stellarweaver.web.settings import canonical_web_env_defaults
 from stellarweaver.web.skills import SkillLibrary
 
-_ENV_KEYS = (
-    "SW_WEB_INCLUDE_LINTER",
-    "SW_WEB_SOFT_TEST_FAILURE_REMINDER",
-    "SW_WEB_MAX_LENGTH_CONTINUATIONS",
-    "SW_WEB_STREAM_REPETITION_DETECTION",
-    "SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD",
-    "SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD",
-    "SW_WEB_MAX_RETRIES",
-)
+_ENV_KEYS = tuple(canonical_web_env_defaults().keys())
 
 
 def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -32,43 +27,130 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
-def test_web_execution_defaults_stay_conservative(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_web_execution_defaults_internalize_mature_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _clear_env(monkeypatch)
-    harness = web_harness_config(repair=True, development_tools=True)
+    project_repair = web_harness_config(repair=True, development_tools=True, chat=False)
+    pure_chat = web_harness_config(repair=False, development_tools=False, chat=True)
     retry = web_retry_config()
 
-    assert harness.profile == "custom"
-    assert harness.include_linter is True
-    assert harness.soft_test_failure_reminder is False
-    assert harness.max_length_continuations == 0
-    assert harness.stream_repetition_detection is False
-    assert harness.repeated_failure_soft_threshold == 3
-    assert harness.repeated_failure_hard_threshold == 3
-    assert harness.benchmark_allow_denied_tool_continue is False
-    assert retry.max_retries == 2
+    # Project repair gets all non-conflicting mature capabilities built-in by default.
+    assert project_repair.profile == "custom"
+    assert project_repair.development_tools is True
+    assert project_repair.issue_navigation is True
+    assert project_repair.navigation_prefilter is True
+    assert project_repair.import_aware_repomap is True
+    assert project_repair.parallel_read_tools is True
+    assert project_repair.task_plan_tool is True
+    assert project_repair.subagent_exploration is True
+    assert project_repair.multi_edit_tools is True
+    assert project_repair.multi_file_apply is True
+    assert project_repair.post_edit_syntax_hook is True
+    assert project_repair.post_edit_lsp_diagnostics is True
+    assert project_repair.include_linter is True
+    assert project_repair.scoped_test_grants is True
+    assert project_repair.incremental_sandbox_snapshots is True
+    assert project_repair.smart_tool_truncation is True
+    assert project_repair.calibrated_context_budget is True
+    assert project_repair.sticky_context_checkpoint is True
+    assert project_repair.protect_fresh_tool_output is True
+    assert project_repair.soft_test_failure_reminder is True
+    assert project_repair.requirement_completion_gate is True
+    assert project_repair.pipeline_metrics is True
+    assert project_repair.stream_repetition_detection is True
+    assert project_repair.max_length_continuations == 3
+    assert project_repair.repeated_failure_soft_threshold == 3
+    assert project_repair.repeated_failure_hard_threshold == 6
+    assert retry.max_retries == 4
+
+    # Conflicting / superseded / benchmark-only flags remain OFF by default.
+    assert project_repair.repair_controller == "off"
+    assert project_repair.patch_staging is False
+    assert project_repair.task_evidence is False
+    assert project_repair.budget_guidance is False
+    assert project_repair.benchmark_allow_denied_tool_continue is False
+
+    # Pure chat keeps context/streaming resilience ON, while disabling code-engineering tools.
+    assert pure_chat.smart_tool_truncation is True
+    assert pure_chat.calibrated_context_budget is True
+    assert pure_chat.sticky_context_checkpoint is True
+    assert pure_chat.protect_fresh_tool_output is True
+    assert pure_chat.stream_repetition_detection is True
+    assert pure_chat.issue_navigation is False
+    assert pure_chat.task_plan_tool is False
+    assert pure_chat.subagent_exploration is False
+    assert pure_chat.multi_edit_tools is False
+    assert pure_chat.multi_file_apply is False
+    assert pure_chat.post_edit_lsp_diagnostics is False
+    assert pure_chat.scoped_test_grants is False
+    assert pure_chat.requirement_completion_gate is False
+
+    # Shared HarnessConfig class defaults remain strictly unchanged for eval isolation.
+    shared = HarnessConfig()
+    assert shared.issue_navigation is False
+    assert shared.post_edit_lsp_diagnostics is False
+    assert shared.requirement_completion_gate is False
+    assert shared.max_length_continuations == 0
+    assert shared.stream_repetition_detection is False
 
 
-def test_web_execution_parses_phase12_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_web_execution_env_overrides_still_allow_hot_disable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _clear_env(monkeypatch)
     monkeypatch.setenv("SW_WEB_INCLUDE_LINTER", "0")
-    monkeypatch.setenv("SW_WEB_SOFT_TEST_FAILURE_REMINDER", "1")
-    monkeypatch.setenv("SW_WEB_MAX_LENGTH_CONTINUATIONS", "3")
-    monkeypatch.setenv("SW_WEB_STREAM_REPETITION_DETECTION", "1")
-    monkeypatch.setenv("SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD", "3")
-    monkeypatch.setenv("SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD", "6")
-    monkeypatch.setenv("SW_WEB_MAX_RETRIES", "4")
+    monkeypatch.setenv("SW_WEB_SOFT_TEST_FAILURE_REMINDER", "0")
+    monkeypatch.setenv("SW_WEB_POST_EDIT_LSP_DIAGNOSTICS", "0")
+    monkeypatch.setenv("SW_WEB_SCOPED_TEST_GRANTS", "0")
+    monkeypatch.setenv("SW_WEB_MAX_LENGTH_CONTINUATIONS", "0")
+    monkeypatch.setenv("SW_WEB_STREAM_REPETITION_DETECTION", "0")
+    monkeypatch.setenv("SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD", "2")
+    monkeypatch.setenv("SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD", "4")
+    monkeypatch.setenv("SW_WEB_MAX_RETRIES", "2")
 
     harness = web_harness_config(repair=True, development_tools=True)
     retry = web_retry_config()
 
     assert harness.include_linter is False
-    assert harness.soft_test_failure_reminder is True
-    assert harness.max_length_continuations == 3
-    assert harness.stream_repetition_detection is True
-    assert harness.repeated_failure_soft_threshold == 3
-    assert harness.repeated_failure_hard_threshold == 6
+    assert harness.soft_test_failure_reminder is False
+    assert harness.post_edit_lsp_diagnostics is False
+    assert harness.scoped_test_grants is False
+    assert harness.max_length_continuations == 0
+    assert harness.stream_repetition_detection is False
+    assert harness.repeated_failure_soft_threshold == 2
+    assert harness.repeated_failure_hard_threshold == 4
     assert harness.benchmark_allow_denied_tool_continue is False
-    assert retry.max_retries == 4
+    assert retry.max_retries == 2
+
+
+def test_web_settings_single_source_and_compose_zero_drift() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    web_dir = repo_root / "src" / "stellarweaver" / "web"
+    direct_env_re = re.compile(r"""os\.(?:getenv|environ(?:\.get)?)\(\s*["']SW_WEB_|os\.environ\[\s*["']SW_WEB_""")
+    offenders: list[str] = []
+    for py_file in sorted(web_dir.glob("*.py")):
+        if py_file.name == "settings.py":
+            continue
+        text = py_file.read_text(encoding="utf-8")
+        if direct_env_re.search(text):
+            offenders.append(py_file.name)
+    assert not offenders, f"SW_WEB_* env vars must be read via web/settings.py: {offenders}"
+
+    defaults = canonical_web_env_defaults()
+    compose_line_re = re.compile(r"^\s*(SW_WEB_[A-Z0-9_]+):\s*\$\{[A-Z0-9_]+:-([^}]*)\}\s*$")
+    mismatches: list[str] = []
+    for compose_file in sorted((repo_root / "deploy").glob("compose*.yaml")):
+        for lineno, line in enumerate(compose_file.read_text(encoding="utf-8").splitlines(), 1):
+            match = compose_line_re.match(line)
+            if not match:
+                continue
+            key, compose_default = match.group(1), match.group(2)
+            if key in defaults and compose_default != defaults[key]:
+                mismatches.append(
+                    f"{compose_file.name}:{lineno} {key}: compose={compose_default!r} != settings={defaults[key]!r}"
+                )
+    assert not mismatches, "Compose/settings default drift detected:\n" + "\n".join(mismatches)
 
 
 def test_web_execution_reuses_config_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,6 +183,12 @@ class _FakeWebJournal:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._store, name)
+
+    def read_budget(self) -> dict[str, Any]:
+        return {}
+
+    def stage_acceptance(self, summary: dict[str, Any]) -> None:
+        self._store.append_event("acceptance.finalized", summary)
 
     def prior_test_grants(self) -> tuple[Any, ...]:
         return ()

@@ -15,6 +15,7 @@ from stellarweaver.config import (
     get_api_key,
 )
 from stellarweaver.domain import JSONDict
+from stellarweaver.web.settings import WebModelSettings
 
 WebProvider = Literal["fake", "deepseek", "gemini"]
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -118,9 +119,10 @@ _DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
 
 def default_thinking_for_spec(spec: WebModelSpec) -> str | None:
     """Resolve the default thinking option for a catalog model from environment."""
+    model_cfg = WebModelSettings.from_env()
     if spec.provider == "deepseek":
-        thinking_env = (os.environ.get("SW_WEB_DEEPSEEK_THINKING") or "").strip() or None
-        effort_env = (os.environ.get("SW_WEB_DEEPSEEK_REASONING_EFFORT") or "").strip() or None
+        thinking_env = model_cfg.deepseek_thinking
+        effort_env = model_cfg.deepseek_reasoning_effort
         if thinking_env is not None and thinking_env not in {"enabled", "disabled"}:
             raise ValueError("SW_WEB_DEEPSEEK_THINKING must be enabled or disabled")
         if effort_env is not None and effort_env not in {"low", "high", "max"}:
@@ -129,7 +131,7 @@ def default_thinking_for_spec(spec: WebModelSpec) -> str | None:
             return "off"
         return effort_env or spec.default_thinking
     if spec.provider == "gemini":
-        effort_env = (os.environ.get("SW_WEB_GEMINI_REASONING_EFFORT") or "").strip() or None
+        effort_env = model_cfg.gemini_reasoning_effort
         if effort_env is not None and effort_env not in {
             "minimal",
             "low",
@@ -164,15 +166,16 @@ def available_web_providers(
         }
     enabled: set[str] = {default_provider}
     keys = api_keys or {}
+    model_cfg = WebModelSettings.from_env()
     if (
         (keys.get("deepseek") or "").strip()
-        or os.getenv("SW_WEB_DEEPSEEK_ENABLED") == "1"
+        or model_cfg.deepseek_enabled
         or bool((os.getenv("STELLARWEAVER_API_KEY") or "").strip())
     ):
         enabled.add("deepseek")
     if (
         (keys.get("gemini") or "").strip()
-        or os.getenv("SW_WEB_GEMINI_ENABLED") == "1"
+        or model_cfg.gemini_enabled
         or bool((os.getenv("GEMINI_API_KEY") or "").strip())
     ):
         enabled.add("gemini")
@@ -293,9 +296,10 @@ def build_web_model_config(
         provider, provider=provider, model=model, reasoning_effort=reasoning_effort
     )
     spec = _SPECS_BY_ID[resolved_model]
+    model_cfg = WebModelSettings.from_env()
     base_url = spec.base_url
-    if resolved_provider == "gemini" and (override := (os.getenv("SW_WEB_GEMINI_BASE_URL") or "").strip()):
-        base_url = override
+    if resolved_provider == "gemini" and model_cfg.gemini_base_url:
+        base_url = model_cfg.gemini_base_url
     fields: dict[str, str | int | bool] = {
         "provider": resolved_provider,
         "model": resolved_model,
@@ -307,7 +311,7 @@ def build_web_model_config(
         opt = next(item for item in spec.thinking_options if item.id == resolved_effort)
         fields["thinking"] = opt.thinking
         fields["reasoning_effort"] = opt.reasoning_effort
-    if context_window_tokens is None and (value := os.getenv("SW_WEB_CONTEXT_WINDOW_TOKENS")):
+    if context_window_tokens is None and (value := model_cfg.context_window_tokens_raw):
         try:
             context_window_tokens = int(value)
         except ValueError as exc:

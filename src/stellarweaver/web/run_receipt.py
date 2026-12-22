@@ -1,6 +1,5 @@
 """Credential-free execution settings and measured run evidence for the Workbench."""
 
-import os
 import re
 from collections.abc import Iterable
 from dataclasses import asdict
@@ -40,7 +39,9 @@ def run_settings(
 ) -> JSONDict:
     is_agent = purpose == "agent"
     is_online = is_agent and config.model.provider != "fake"
-    revision = os.getenv("SW_WEB_BUILD_REVISION", "")
+    from stellarweaver.web.settings import WebDeploymentSettings
+
+    revision = WebDeploymentSettings.from_env().build_revision
     isolation = runner.isolation if runner is not None else None
     image_sha = _IMAGE_SHA.search(isolation.image) if isolation is not None else None
     harness = config.harness.model_dump(
@@ -145,6 +146,109 @@ def model_telemetry(payload: JSONDict) -> JSONDict:
 
 
 def public_receipt_event(kind: str, payload: JSONDict) -> JSONDict | None:
+    if kind in {"requirement_gate.evaluated", "requirement_gate.reminded"}:
+        return _pick(
+            payload,
+            "passed",
+            "requirement_count",
+            "gap_count",
+            "gap_codes",
+            "coverage_incomplete",
+            "candidate_edit_sha256",
+        )
+    if kind == "acceptance.finalized":
+        result = _pick(
+            payload,
+            "schema_version",
+            "run_id",
+            "revision",
+            "phase",
+            "verification",
+            "total",
+            "shown",
+            "omitted",
+            "checks_omitted",
+            "counts",
+            "gap_codes",
+            "coverage_incomplete",
+            "candidate_edit_sha256",
+            "candidate_id",
+            "snapshot_scope",
+            "last_edit_index",
+            "scope",
+            "pending",
+        )
+        result["proof"] = _pick(
+            payload.get("proof", {}), "required_checks", "covered_checks", "reason"
+        )
+        result["items"] = [
+            _pick(
+                row,
+                "id",
+                "kind",
+                "source_index",
+                "label",
+                "categories",
+                "status",
+                "reason_codes",
+                "operations",
+                "omitted_operations",
+            )
+            for row in payload.get("items", [])
+        ]
+        result["checks"] = [
+            _pick(
+                row,
+                "operation_id",
+                "tool",
+                "categories",
+                "state",
+                "observed",
+                "test_count",
+                "exit_code",
+                "result_index",
+                "event_seq",
+                "executed",
+                "skipped",
+                "zero_tests",
+                "cleanup_confirmed",
+                "skipped_count",
+                "xfailed_count",
+                "edit_generation",
+                "input_sha256",
+                "output_sha256",
+                "unchanged_during_check",
+            )
+            for row in payload.get("checks", [])
+        ]
+        return result
+    if kind in {"budget.progress", "budget.updated"}:
+        return {
+            **_pick(
+                payload,
+                "revision",
+                "active_seconds",
+                "approval_seconds",
+                "input_tokens",
+                "output_tokens",
+                "cache_hit_tokens",
+                "estimated",
+                "requests",
+                "failed",
+                "estimated_usd",
+                "rate_version",
+                "percent",
+                "resource",
+                "level",
+                "notified",
+                "threshold_changed",
+                "incomplete",
+                "elapsed_seconds",
+            ),
+            "targets": _pick(
+                payload.get("targets", {}), "minutes", "usd", "input_tokens", "output_tokens"
+            ),
+        }
     if kind in {"run.settings", "run.receipt"}:
         # These Web-only events are constructed here from typed settings and scalar fields.
         return payload
@@ -207,11 +311,67 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
     }
     accounting = []
     partial = False
+    details: JSONDict = {
+        "plans": 0,
+        "tools": 0,
+        "denied": 0,
+        "cancelled": 0,
+        "approvals": 0,
+        "explorations": 0,
+    }
+    seen: set[tuple[object, ...]] = set()
+    request_keys: set[tuple[object, ...]] = set()
     for index, event in enumerate(events):
         if index == _MAX_EVENTS:
             partial = True
             break
         kind, payload = event["type"], event["payload"]
+        identity: tuple[object, ...] = (event.get("run_id"), kind, event.get("seq"))
+        if (
+            kind in {"model.started", "model.completed", "model.failed"}
+            and payload.get("request_index") is not None
+        ):
+            identity = (
+                event.get("run_id"),
+                "request" if kind == "model.started" else "response",
+                payload.get("purpose"),
+                payload.get("exploration_id"),
+                payload["request_index"],
+            )
+            request_keys.add((identity[0], *identity[2:]))
+        elif kind == "tool.completed" and payload.get("operation_id"):
+            identity = (event.get("run_id"), kind, payload["operation_id"])
+        if identity[-1] is not None:
+            if identity in seen:
+                continue
+            seen.add(identity)
+        if kind == "plan.updated":
+            details["plans"] += 1
+        elif kind == "approval.requested":
+            details["approvals"] += 1
+        elif kind == "tool.completed":
+            details["tools"] += 1
+            if payload.get("status") in {"denied", "cancelled"}:
+                details[payload["status"]] += 1
+            if payload.get("status") == "ok" and payload.get("tool_name") in {
+                "create_file",
+                "edit_file",
+                "apply_patch",
+            }:
+                details["last_edit_at"] = event.get("timestamp")
+        elif kind == "model.completed":
+            for field in ("response_model", "system_fingerprint"):
+                value = payload.get(field)
+                if (
+                    isinstance(value, str)
+                    and value
+                    and len(value) <= 128
+                    and not value.startswith(("/", "sk-", "key-"))
+                    and all(c.isalnum() or c in "-_." for c in value)
+                ):
+                    details[field] = value
+        if kind == "model.started" and payload.get("exploration_id"):
+            details["explorations"] += 1
         if kind == "run.settings" and settings is None:
             settings = payload
         if kind in counts:
@@ -220,7 +380,7 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             accounting.append(payload)
     if settings is None:
         return None
-    requests = max(counts["model.started"], len(accounting))
+    requests = max(counts["model.started"], len(accounting), len(request_keys))
     result = _pick(
         outcome,
         "run_status",
@@ -254,10 +414,13 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             result["stop_detail"] = "cleanup_unconfirmed"
     return {
         "schema": _RECEIPT_SCHEMA,
-        "inputs": {k.removeprefix("input."): v for k, v in counts.items() if k.startswith("input.")},
+        "inputs": {
+            k.removeprefix("input."): v for k, v in counts.items() if k.startswith("input.")
+        },
         "settings": settings,
         "result": result,
         "events_truncated": partial,
+        "details": details,
         "activity": {
             "model_requests": requests,
             "model_failures": counts["model.failed"],
@@ -280,13 +443,52 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
 def read_run_receipt(conn: Connection, run_id: str, outcome: JSONDict) -> JSONDict | None:
     rows = conn.execute(
         text("""
-        SELECT event FROM sw.events WHERE run_id=:run
+        SELECT CASE WHEN event->>'type'='tool.completed' THEN
+            jsonb_build_object('type','tool.completed','timestamp',event->'timestamp','seq',seq,
+                'payload',jsonb_build_object('operation_id',event->'payload'->'operation_id',
+                'status',event->'payload'->'status','tool_name',event->'payload'->'tool_name'))
+            ELSE event END FROM sw.events WHERE run_id=:run
           AND event->>'type' IN ('run.settings', 'model.started', 'model.completed', 'model.failed',
               'model.retry_scheduled', 'model.length_continuation', 'model.truncated_thinking',
               'context.compacted', 'context.retry', 'cache.prefix_diverged',
+              'tool.completed','plan.updated','approval.requested',
               'input.injected','input.requested','input.scheduled','input.expired','input.paused')
         ORDER BY seq LIMIT :limit
     """),
         {"run": run_id, "limit": _MAX_EVENTS + 1},
     ).scalars()
-    return build_run_receipt(rows, outcome)
+    receipt = build_run_receipt(rows, outcome)
+    if receipt is None:
+        return None
+    # Tail projections are independent of the bounded accounting scan.
+    for event in conn.execute(
+        text("""
+        SELECT DISTINCT ON (event->>'type') event FROM sw.events WHERE run_id=:run
+          AND event->>'type' IN ('acceptance.finalized','budget.progress','budget.updated')
+        ORDER BY event->>'type',seq DESC
+    """),
+        {"run": run_id},
+    ).scalars():
+        kind = event["type"]
+        data = public_receipt_event(kind, event["payload"]) or {}
+        if kind == "acceptance.finalized":
+            receipt["acceptance"] = _pick(
+                data,
+                "run_id",
+                "revision",
+                "verification",
+                "total",
+                "omitted",
+                "counts",
+                "coverage_incomplete",
+                "candidate_id",
+                "checks_omitted",
+                "gap_codes",
+                "pending",
+                "proof",
+            )
+        elif kind == "budget.updated":
+            receipt["budget_settings"] = data
+        else:
+            receipt["budget"] = data
+    return receipt
