@@ -316,3 +316,85 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
 - `pylint-dev__astroid-1333`：触及旧预算上限，未生成补丁（`not_evaluated`）
 
 > 单题复现闸门试跑脚本（`stellarweaver.evals.swebench_pilot`）保留用于 `marshmallow-1359` 的历史复现对照，后续官方/历史归档批量操作均以 `stellarweaver.evals.swebench` 为准。
+
+## 附录 B · 原始实验设计与可复用验收条件
+
+[最初的 SWE-bench Lite 方案](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md)将任务执行、官方评分、展示划为三个信任域。下面保留评测设计，便于今后复核或复现实验。前文的 23 题结果只覆盖实际运行的配置，以下分组和完成条件不代表已进行全套消融或 300 题评测。
+
+### B.1 数据边界
+
+1. **Agent 执行域**：只收到 `instance_id`、`repo`、`base_commit`、`problem_statement` 及必要的环境信息；工具限制在指定隔离工作区内。
+2. **评分域**：能够访问官方数据集里的隐藏测试和参考信息，负责运行官方评测器；不得把这些数据传回 Agent 域。
+3. **分析/展示域**：记录 Agent 自身运行过程以及正式评分结果；可以读结果，但不把官方评分细节重新当作当前任务的模型上下文。
+
+安全要求：仓库代码和测试可能包含危险命令。Benchmark 所有命令执行、安装和测试需要无宿主凭据、最小权限、资源限制、网络策略（只在必要的依赖安装阶段允许可信源），并阻止读取宿主文件或全局 `.env`。如果现有 Web 容器当前只隔离验证命令，则**须新增 Agent 工具执行隔离适配**；不能直接使用 CLI 的 Host backend 跑外部任务。
+
+### B.2 对照组与分母
+
+| 组别 | 配置 | 主要目的 |
+| --- | --- | --- |
+| A0 | 当前 StellarWeaver + `deepseek-flash` Non-thinking | 历史行为参考，确认迁移不回归 |
+| A1 | 当前 StellarWeaver + Thinking High（其余固定） | 单独量化模型配置收益，**非 Harness 增益** |
+| B0 | Thinking High + 固定同一预算 + 当前 Harness | 正式 Harness 基线 |
+| B1 | B0 + H1 Localization | 代码定位模块收益 |
+| B2 | B1 + H2 Verification/Recovery | 失败反馈收益 |
+| B3 | B2 + H3 Context | 上下文模块收益 |
+| B4 | B3 + H4 Adaptive Budget | 预算模块收益 |
+
+以上是**逐步累加**的工程收益曲线。为了分析单组件作用，还应在最终完整配置上分别**关闭一个模块**，做 leave-one-out 消融，不能把累计组间差异误认为各模块的独立主效应。
+
+#### 固定变量
+
+- 数据集修订、instance 清单与顺序、仓库 base commit、官方评分器版本。
+- 目标模型实际版本、Thinking/effort、温度和其他可用采样参数、API endpoint。
+- 相同系统提示与工具 Schema 的比较范围（若 H1 要改变工具信息，则将其作为实验变量记录）。
+- 相同单次任务总预算：模型请求、工具调用、Token、总时长、容器资源。
+- 任务之间隔离上下文和状态；不能从某题的 gold/评分结果反向指导同轮解题。
+- 每题一次正式尝试的指标与多次重复采样指标分开报告。
+
+#### 指标定义
+
+- `Resolved Rate = 官方 resolved 任务数 / 评测计划任务总数`；同时单独报告 *actually evaluated* 数、未启动数与评测基础设施错误数。若采用固定 300 题完整报告，不能删除失败任务美化分母。
+- `Cost per Resolved = 所有任务产生的 API 总费用 / 官方 resolved 数`；分母为 0 时标记 `N/A`。
+- `Patch Apply Rate = 成功应用的 patch 数 / 有有效候选 patch 的任务数`，另报 Empty Patch Rate，避免只看可应用样本造成选择偏差。
+- `Tool Error Rate = 工具执行错误次数 / 已执行工具次数`，授权拒绝与取消另报。
+- `Recovery Rate = 预定义可恢复故障中最终成功恢复的次数 / 此类故障总次数`；故障类别和统计时间窗口需固定。
+- `Latency P50/P95` 按单次任务总墙钟时长统计；区分 Agent 用时和官方容器评分用时。
+- `Input/Cached/Output Tokens` 优先用 API 返回的准确量；缺失时显式标记 estimate；不能把缓存命中 Token 重复累计到总输入之外。
+
+### B.3 风险与独立验收
+
+| 风险 | 处理 |
+| --- | --- |
+| Thinking + Tools 400 或丢失多轮状态 | Provider 按官方协议往返测试；流式/非流式与 Compaction 回归 |
+| API 别名指向新模型 | 保存响应模型信息；无法可靠确认则标记 `model_revision_unverified`，不要宣称跨日期同一模型 |
+| 测试/参考补丁泄漏 | 数据域隔离；仅白名单字段传 Agent；限制 Git 后续历史与相关网页检索 |
+| Host 命令执行不安全 | Benchmark Agent 所有命令容器化，最小权限和有限网络，不仅验证容器化 |
+| Windows/Linux 环境差异 | 在 WSL2/Linux Docker 运行官方评测，日志明确系统与镜像版本 |
+| SWE-bench 依赖构建失败 | 独立标识 infra error，不算作 Agent 自身 patch 失败原因；总任务分母仍透明 |
+| 评分缓存旧结果 | 不同候选/实验使用不同 `run_id`，记录 patch 哈希 |
+| 数据集训练污染与 test 调参 | 使用 dev 调试；接触 test 的次数单独披露；增加独立样本验证 |
+| 成功率与 Token 成本冲突 | 同时报告成功率、总成本、Cost per Resolved 与时延，不只挑单指标 |
+| 大规模费用不可控 | 先 1–3 dev → 23 dev → 经预算批准再 300 test，支持紧急取消与停机恢复 |
+| 生成不符合官方预测格式 | JSONL Schema 校验、补丁可应用性测试、样本 ID 完整性校验 |
+| Web 改造影响现有工作台 | 新增隔离的 Benchmark 路由和迁移；保持 CLI/Web 共用 Runtime |
+
+<details>
+<summary>原始完成条件，供复核方案覆盖范围</summary>
+
+必须满足全部条件后，才可宣称「SWE-bench Lite 评测能力已完成」：
+
+- Thinking + Tool Calling 协议正确，原 Non-thinking 工作流无回归。
+- 任务/官方隐藏评分信息严格隔离；Benchmark 所有可执行不可信代码的操作在容器内完成。
+- `dev` 23 题可端到端运行，含失败、取消、超时、异常恢复路径；官方评分能区分 Agent 失败与基础设施错误。
+- 可对 `test` 300 题批量运行，输出完整 `predictions.jsonl`，任务数/缺失任务数可核验。
+- 可以调用官方评测器并保存可追溯的结果、版本、logs、patch SHA 和 `run_id`。
+- 可恢复、可重汇总，重复评测不会无意复用过期官方缓存或重复执行不确定副作用。
+- 每项 H1–H4 均有独立配置开关、测试和消融结果；没跑的组别明确标记 `not_run`。
+- Dashboard 展示真实统计和逐任务证据，能比较同模型两组 Harness。
+- README/使用文档覆盖安装、配置、试跑、评测、成本保护与安全限制。
+- 最终报告不编造相对 Yuki 或其他 Agent 的胜出结论。
+
+</details>
+
+[分阶段准入与 H1–H5 设计](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md#L96-L260) · [原始汇总产物约定](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md#L306-L321) · [当前复现入口](EVALUATION.md)

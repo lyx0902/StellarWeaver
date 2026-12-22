@@ -2,8 +2,8 @@
 
 本文件用于记录 **2026-12-20 起**的新一轮功能实施、安全验证与基准验收。截至 **2026-12-19** 的全部历史交付与逐阶段验收证据已完整归档：
 
-- **截至 2026-12-19 已实现改进统一总账**：[07_SUMMARY.md](archive/07_SUMMARY.md) · **分模块详细设计全录**：[07_DETAILS.md](archive/07_DETAILS.md)
-- **历史逐阶段原始验收记录（M0–M10、N 阶段、Phase 1–4 至 2026-12-19）**：[archive/07_ACCEPTANCE.md](archive/07_ACCEPTANCE.md)
+- **截至 2026-12-19 已实现改进统一总账**：[HISTORY.md](archive/HISTORY.md) · **分模块详细设计全录**：[DESIGN_HISTORY.md](archive/DESIGN_HISTORY.md)
+- **历史逐阶段原始验收记录（M0–M10、N 阶段、Phase 1–4 至 2026-12-19）**：[archive/ACCEPTANCE_2026-12-19.md](archive/ACCEPTANCE_2026-12-19.md)
 - **当前未推进事项与演进规划**：[ROADMAP.md](ROADMAP.md)
 
 ## 当前实现进度核对
@@ -15,7 +15,7 @@
 | 交互与工作台 | CLI M0–M5（含并发 `/steer`/`/queue`/`/unqueue`/`/cancel` 与审批焦点协调）；Web G0–G16（账号与 OIDC、独立 Git worktree、运行收据、分页输出与 `read_archived_output`、G13 快照分叉、G14 自动标题、G15 运行中立即补充与排队追问、实时计划 `update_plan`、1.5s 有界实时 Diff 与 8 态 `read_status`、全页实验看板与 Skills 库）。 | 会话树与多模型方案对比、后台进程面板、单任务软预算与受控记忆见 [ROADMAP.md](ROADMAP.md#主线-bweb-工作台与-cli-产品能力)。 |
 | 模型、搜索与扩展 | CLI/评测默认 DeepSeek Flash；Web 模型与思考档位选择器支持 **DeepSeek Flash**（`null`/`low`/`high`/`max`）、**Gemini 4 Neon**（4 档）与 **Gemini Helium**（5 档，含 `minimal`），纯内存透传 `thought_signature`，已移除 `gemini-4-hydrogen` 并完善退役模型续接/分叉/反馈/队列保护；支持 `ds_search`、`google_search`、`tav_search` 统一外发防护；普通对话默认跳过全局 Skills 扫描，CLI 支持可信 Skills 与 stdio MCP。 | Web 运行时 MCP 接入与项目模式 Skills 进一步瘦身暂缓；真实线上模型 API 联调按需单独核验。 |
 | 共享 Runtime 与上下文 | 实测 Token 动态校准、粘性压缩前缀检查点、最新 2 轮工具原文保护、双流头尾截断、`protect_initial_user`；`long_horizon`（512k/64k、3h/2000 次/300M/3M）、`length` 安全续写、3/6 级重复失败引导、流式复读检测；4 路保序只读并发、3 路滑动探索子 Agent；`requirement_completion_gate` 交卷需求复核（共享 `verification_receipts.py`）。 | 基于证据重要性的混合上下文召回（A4）与生命周期 Hook 扩展（B5）见 [ROADMAP.md](ROADMAP.md)。 |
-| 编辑、LSP 与隔离验证 | 多处原子 `edit_file`（LF/CRLF 兼容）、跨文件事务 `apply_patch` 与成组撤销、`stage_patch` 与选块复验、写后 Python 语法检查；Python（`basedpyright`）/ TS（`typescript-language-server`）stdio LSP 写后增量基线差分诊断（落盘与取消解耦、6s 共享预算、5 文件/15 条上限）；断网 Docker 执行器与 `SnapshotCache` 增量快照、作用域测试授权复用、统一终态交付校准 `reconcile_final_verification()`。 | LSP 独立受限隔离容器（C1）留作 P2 独立专项；全套配置开关见 [USAGE.md](USAGE.md#harness-增强开关速查)。 |
+| 编辑、LSP 与隔离验证 | 多处原子 `edit_file`（LF/CRLF 兼容）、跨文件事务 `apply_patch` 与成组撤销、`stage_patch` 与选块复验、写后 Python 语法检查；Python（`basedpyright`）/ TS（`typescript-language-server`）stdio LSP 写后增量基线差分诊断（落盘与取消解耦、6s 共享预算、5 文件/15 条上限）；断网 Docker 执行器与 `SnapshotCache` 增量快照、作用域测试授权复用、统一终态交付校准 `reconcile_final_verification()`。 | LSP 独立受限隔离容器（C1）留作 P2 独立专项；全套配置开关见 [USAGE.md](USAGE.md#harness-增强能力与开关速查)。 |
 | 安全边界与联合恢复 | P0.1 隐式工作区 `stellarweaver.toml` 默认隔离（`--config`/`--trust-workspace`）、精确控制路径保护、四入口能力快照、17 对离线安全矩阵（`0/17` 未授权副作用、`11/11` 拦截、`17/17` 合法通过）；P0.2 五类中断恢复判定、旧审批与失效授权回收、独立 PG17 + 状态卷联合备份演练（17 表强制 RLS，跨租户 0 行）。 | 外部安全套件（`CodeIPI`/`RepoGuardBench`）处于准入评估阶段（C4）；联合演练规程见 [DATABASE.md](DATABASE.md#独立联合恢复演练)。 |
 | 评测体系与防漂移门禁 | SWE-bench Lite `dev` 23 题收官归档（原始 `9/23`，有效 `9/15 = 60.0%`）；TB 4.1 Harbor `0.25.0` 原生 `terminal-minimal` 单 `bash` 适配、严格 `TrialLock`、`ctrf.json`、v2 用量溯源、`PrefixCacheAuditor`、Critic Phase 1、`verified_warnings`、`always_report`（含三题小试 `2/3`、`fin-saccr-rwa` 再次达到 `24/24`）与 `evidence_v2`（1017 首轮单次 `5/19`，**2026-12-20–21 `1214` Fullpower + `evidence_v2` 全量 19 题单次 `13/19 = 68.4%`**，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）；跨版本离线回归 `@pytest.mark.eval_regression` 经真实 `Harbor.run()` 与 `swebench.solve_task()` 冻结 11 份三层旧基线（零改写）+ 3 份独立 `eval_regression_v2` 脱敏快照，累计覆盖 C01–C20、G01–G10、独立冻结合成变体及 F01–F15 故障注入。 | `1214` 无 Critic 纯主线基线与留出集（A1）、Harbor 重评小试（A2）及 Critic 降本与探针修复（A3）见 [ROADMAP.md](ROADMAP.md#主线-a评测基准与-agent-研究)；复现命令见 [EVALUATION.md](EVALUATION.md#复现入口)。 |
 
@@ -23,7 +23,7 @@
 
 ## 对代码评测体系整体提升任务的两轮审查缺陷修复与收官（2026-12-19）
 
-> 归档总账 [07_SUMMARY.md](archive/07_SUMMARY.md)（§10）与 [07_DETAILS.md](archive/07_DETAILS.md)（§6.6）记录于 P2.1 初版节点（`31 passed`、`5/5` 配置基线、`724 passed, 5 skipped`）。此后针对两轮独立外部代码审核与进程内故障注入（Mutation Testing）暴露的测试盲区、假阳性与边界缺陷，在**保持 `src/` 评测核心代码、`deploy/` Harbor YAML 与既有 `config_sha256` 零改动**的前提下完成了全部修复并正式收官。
+> 归档总账 [HISTORY.md](archive/HISTORY.md)（§10）与 [DESIGN_HISTORY.md](archive/DESIGN_HISTORY.md)（§6.6）记录于 P2.1 初版节点（`31 passed`、`5/5` 配置基线、`724 passed, 5 skipped`）。此后针对两轮独立外部代码审核与进程内故障注入（Mutation Testing）暴露的测试盲区、假阳性与边界缺陷，在**保持 `src/` 评测核心代码、`deploy/` Harbor YAML 与既有 `config_sha256` 零改动**的前提下完成了全部修复并正式收官。
 
 ### 第一轮审查修复：消除入口旁路、SWE 隐式拒停与跨版本假阳性（3 P0 + 5 P1 + 4 P2）
 
@@ -104,7 +104,7 @@
 **证据边界**　每轮明细最多展示 64 项要求、64 项检查，每项要求最多关联 8 条操作，另记省略数量。未采集的计数和不可靠的范围不作为完整证据。收据汇总上限与原始导出上限独立，超大导出仍沿用既有拒绝机制。预算按请求边界刷新，费用依赖运维提供的生效价格。测试使用脚本模型和隔离环境，未发布工作台，未接入真实收费模型或重跑基准。
 
 
-> 本节自 2026-12-20 起按实际交付顺序追加新的验收条目；2026-12-19 及之前的完整逐批次证据请查阅 [archive/07_ACCEPTANCE.md](archive/07_ACCEPTANCE.md)、[archive/07_SUMMARY.md](archive/07_SUMMARY.md) 与 [archive/07_DETAILS.md](archive/07_DETAILS.md)。
+> 本节自 2026-12-20 起按实际交付顺序追加新的验收条目；2026-12-19 及之前的完整逐批次证据请查阅 [archive/ACCEPTANCE_2026-12-19.md](archive/ACCEPTANCE_2026-12-19.md)、[archive/HISTORY.md](archive/HISTORY.md) 与 [archive/DESIGN_HISTORY.md](archive/DESIGN_HISTORY.md)。
 
 ### Terminal-Bench 4.1 两组独立实验与第三轮复审（2026-12-20）
 
@@ -127,11 +127,11 @@
 
 #### 小试范围与待修边界
 
-按[任务书](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)先验证三道交付范围明确的题目。当前仍共享任务容器。安装目录源码、目录下默认过滤的文件和题面提到的禁止路径需要单独核对。跳过二审时的耗时归属及缺失 Manifest 身份的处理仍待完善。正式扩跑前复核这些边界，所有定向试次单列，保留原有历史成绩。
+按[任务书](archive/TB41_CRITIC_DESIGN.md#pilot)先验证三道交付范围明确的题目。当前仍共享任务容器。安装目录源码、目录下默认过滤的文件和题面提到的禁止路径需要单独核对。跳过二审时的耗时归属及缺失 Manifest 身份的处理仍待完善。正式扩跑前复核这些边界，所有定向试次单列，保留原有历史成绩。
 
 ### Terminal-Bench 4.1 试跑后证据化二版（`evidence_v2`）离线实现与验收（2026-12-20）
 
-基于[三题小试复盘](TB4.1_EVAL.md#54-always_report-三题小试2026-12-20)与[试跑后实施计划](TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md)，在不改动任何既有评测模式、旧 YAML 与 11 份旧冻结基线的前提下，通过独立开关 `fresh_context_critic_review_profile=evidence_v2`（协议 `always_report_v2`，实验配置 [harbor-tb41-fast19-always-report-v2.yaml](../deploy/harbor-tb41-fast19-always-report-v2.yaml)）完成全部遗留审计项（L1–L5）、P0.1–P0.3 与 P1.1–P1.5 离线实施，真实评测仍需单独授权。
+基于[三题小试复盘](TB4.1_EVAL.md#54-always-report全结果回传--条件二审3-题真实模型小试归档2026-12-20)与[试跑后实施计划](archive/TB41_CRITIC_DESIGN.md#evidence-v2)，在不改动任何既有评测模式、旧 YAML 与 11 份旧冻结基线的前提下，通过独立开关 `fresh_context_critic_review_profile=evidence_v2`（协议 `always_report_v2`，实验配置 [harbor-tb41-fast19-always-report-v2.yaml](../deploy/harbor-tb41-fast19-always-report-v2.yaml)）完成全部遗留审计项（L1–L5）、P0.1–P0.3 与 P1.1–P1.5 离线实施，真实评测仍需单独授权。
 
 | 模块 | 已落地改进 | 核心证据 |
 |---|---|---|

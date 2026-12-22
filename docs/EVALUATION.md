@@ -5,7 +5,7 @@
 > **相关文档**：
 > - Terminal-Bench 4.1 实测报告：[V2 全量 19 题报告（1214，`13/19`）](TB4.1_EVAL-V2.md) · [V1 历史实测报告](TB4.1_EVAL.md) · [23 题基准档案与同模型标杆](TB4.1_SUBSET.md)
 > - SWE-bench Lite `dev` 23 题报告与历史归档：[SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)
-> - Harness 新周期验收：[ACCEPTANCE.md](ACCEPTANCE.md) · 截至 2026-12-19 改进总账：[07_SUMMARY.md](archive/07_SUMMARY.md) · 后续路线图：[ROADMAP.md](ROADMAP.md)
+> - Harness 新周期验收：[ACCEPTANCE.md](ACCEPTANCE.md) · 截至 2026-12-19 改进总账：[HISTORY.md](archive/HISTORY.md) · 后续路线图：[ROADMAP.md](ROADMAP.md)
 
 ## 目录
 
@@ -106,19 +106,15 @@ flowchart LR
 | [Always Report v2](../deploy/harbor-tb41-fast19-always-report-v2.yaml) | 保留单 `bash`，关闭 `completion_evidence_reminder`（与 v1 同题单/同预算/同并发） | `always_report` + `fresh_context_critic_review_profile=evidence_v2`（协议 `always_report_v2`：需求覆盖清单、R2 延迟线索门、短收据 `R{k}-E###`、6400 字符回传、父逐条处置与最多 1 次有界争议追问、5 维 R2 风险分层预算） | `.validation/tb41-fast19-always-report-v2` |
 | [Fast19 V2（联合正式配置）](../deploy/harbor-tb41-fast19-v2.yaml) | 合并 Fullpower 父增强（`update_plan`、`terminal_verification_gate`、`wall_clock_convergence_reminder`、`max_wall_seconds=28800`） | `always_report` + `fresh_context_critic_review_profile=evidence_v2`（2026-12-20–21 `DeepSeek-V4.1-Flash-1214` 实跑 `13/19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)） | `.validation/tb41-fast19-v2` |
 
-各配置改变的变量不同，不能用分数差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](TB41_CRITIC_ALWAYS_REPORT_PLAN.md#13-第三轮复审与小试范围)。
+各配置改变的变量不同，不能用分数差估计单一回传策略的收益。小试应从 Always Report 派生独立清单和输出目录，保留原模型、预算和并发。详见[小试范围](archive/TB41_CRITIC_DESIGN.md#pilot)。
 
-#### Evidence v2 五题回归小试
+#### 历史实验与复现
 
-[五题 YAML](../deploy/harbor-tb41-pilot5-always-report-v2.yaml) 只改动 Fast19 v2 的题单和输出目录。前三题沿用 [v1 小试](../deploy/harbor-tb41-pilot3-always-report.yaml) 的顺序，分别为 `mvcc-lsm-compaction`、`session-window-debug`、`fin-saccr-rwa`。另两题为 `react-lead-form` 和 `vpp-loss-divergence`，用于检查前端交付和已安装框架的覆盖边界。五题都有历史记录，不能当作独立留出集。
+[两题 Shadow 诊断](../deploy/archive/harbor-tb41-critic-shadow-diag.yaml)、[七题近失与一题哨兵](../deploy/archive/harbor-tb41-nearmiss7-v2.yaml)和[三题小试](../deploy/archive/harbor-tb41-pilot3-always-report.yaml)保留原始配置，统一从仓库根目录解析 `jobs_dir`。复现历史运行时需区分原任务版本和当前环境，另设输出目录以免混入旧记录。
 
-在仓库根目录运行以下命令。启动器先预检 Docker 内存，预检通过后才启动 Harbor，使用 DeepSeek Flash、单并发、每题一次。
+三题小试后曾设计[五题备选方案](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/deploy/harbor-tb41-pilot5-always-report-v2.yaml)，最终直接执行 [Fast19 V2](../deploy/harbor-tb41-fast19-v2.yaml)。五题方案没有作为独立结果计入报告。审查机制与验证条件见[Critic 设计](archive/TB41_CRITIC_DESIGN.md#pilot)。
 
-```powershell
-.\.venv\Scripts\python.exe -m stellarweaver.evals.terminal_bench run --config deploy/harbor-tb41-pilot5-always-report-v2.yaml --env-file .env
-```
-
-结果保存在 `.validation/tb41-pilot5-always-report-v2/<作业时间>/`。复盘时单列前三题与 v1 的对照，并记录五题的官方分数、覆盖缺口、父补验、二审准入原因和最终候选是否已审。安装目标无法可信定位时，保留覆盖未知状态。
+#### 配置字段与环境变量
 
 | 配置字段 / 环境变量 | 典型值 | 工程作用与注意事项 |
 | :--- | :--- | :--- |

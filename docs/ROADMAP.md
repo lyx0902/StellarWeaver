@@ -6,7 +6,7 @@
 
 下一步优先观察实际工作台记录中的误判、范围不清和预算提示频率，按需推进主线 A（`1214` 纯主线基线与独立留出集）与主线 B（受控跨会话记忆、后台进程面板、会话分支树）。Web 原生 Critic 继续暂缓。
 
-> **当前基线（截至 2026-12-21）**：CLI M0–M5、Web 工作台 G0–G16（含多模型切换 DeepSeek Flash / Gemini 4 Neon / Gemini Helium、退役模型保护、双引擎网页搜索、运行中补充与排队追问、LSP 写后诊断、交卷需求复核、实时计划与 1.5s 有界实时 Diff）、安全与联合恢复 P0.1–P0.2、Terminal-Bench 4.1 Harbor 适配与 Critic Phase 1、Fullpower 与 `always_report` 三题小试（`2/3`、`fin-saccr-rwa` 再次达到 `24/24`）及 **`DeepSeek-V4.1-Flash-1214` Fullpower + `evidence_v2` 全量 19 题正式实测（`13 / 19 = 68.4%`，高于同版本官方 Claude Code `1214` 期望 `12.0/19 = 63.2%`，见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）**、SWE-bench Lite `dev` 23 题收官，以及跨版本评测行为一致性离线回归体系（`@pytest.mark.eval_regression` 158 passed / 11 份旧基线零改动 / 3 份 `always_report` 样本 / 3 份 `eval_regression_v2` 脱敏快照）均已完成。上周期已落地记录见 [07_SUMMARY.md](archive/07_SUMMARY.md)，新周期验收记录见 [ACCEPTANCE.md](ACCEPTANCE.md)。
+> **当前基线（截至 2026-12-21）**：CLI M0–M5、Web 工作台 G0–G16（含多模型切换 DeepSeek Flash / Gemini 4 Neon / Gemini Helium、退役模型保护、双引擎网页搜索、运行中补充与排队追问、LSP 写后诊断、交卷需求复核、实时计划与 1.5s 有界实时 Diff）、安全与联合恢复 P0.1–P0.2、Terminal-Bench 4.1 Harbor 适配与 Critic Phase 1、Fullpower 与 `always_report` 三题小试（`2/3`、`fin-saccr-rwa` 再次达到 `24/24`）及 **`DeepSeek-V4.1-Flash-1214` Fullpower + `evidence_v2` 全量 19 题正式实测（`13 / 19 = 68.4%`，高于同版本官方 Claude Code `1214` 期望 `12.0/19 = 63.2%`，见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）**、SWE-bench Lite `dev` 23 题收官，以及跨版本评测行为一致性离线回归体系（`@pytest.mark.eval_regression` 158 passed / 11 份旧基线零改动 / 3 份 `always_report` 样本 / 3 份 `eval_regression_v2` 脱敏快照）均已完成。上周期已落地记录见 [HISTORY.md](archive/HISTORY.md)，新周期验收记录见 [ACCEPTANCE.md](ACCEPTANCE.md)。
 
 本文只维护**尚未完成且在当前推进序列中的事项**，采用 `A / B / C` 三条清晰主线编号（不再复用历史文档中的重叠 `P0/P1/P2` 编号）。明确跳过或暂不列入当前路线图的事项收于文末。
 

@@ -1,13 +1,8 @@
-# StellarWeaver Harness 详细设计思想与演进全录（截至 2026-12-19）
+# Harness 设计沿革与取舍
 
-本文是将 StellarWeaver 自 **2026-11-21 至 2026-12-19** 期间的七份核心规划、调研、任务书与验收文档，按**功能模块去重重组**后的高密度技术档案，完整保留每项改进背后的问题动机、外部标杆借鉴思想、架构不变量、源码级设计细节、边界约束与验收/取舍结论。
+[开发历史](HISTORY.md) · [逐批验收](ACCEPTANCE_2026-12-19.md) · [安全与评测设计依据](#safety) · [流水线设计依据](#pipeline) · [原稿索引](README.md#sources)
 
-- **精简版已落地总账（速查进度与提交）**：[07_SUMMARY.md](07_SUMMARY.md)
-- **当前待推进路线图（纯行动清单）**：[ROADMAP.md](../ROADMAP.md)
-- **新周期验收台账（2026-12-20 起）**：[ACCEPTANCE.md](../ACCEPTANCE.md)
-- **归档原稿目录**：[archive/README.md](README.md)
-
----
+前六个模块保留 2026-12-19 的技术快照，便于查阅当时的实现、约束和取舍。文末补入早期方案中用于判断工程效果的指标、安全测试矩阵和分阶段验收条件。这里的勾选、预算和路线编号均按当时的版本解释。后续 Critic 交付见[独立设计记录](TB41_CRITIC_DESIGN.md)，当前能力见[验收总账](../ACCEPTANCE.md)。
 
 ## 0. 导读、状态符号与来源范围
 
@@ -17,22 +12,22 @@
 
 - **`☑`** — **已应用**：已在仓库落地实现，并通过对应离线回归、集成测试或实测验收。
 - **`☒`** — **未应用**：尚未进入当前代码主干，按性质附带四类标签：
-  - `☒ [待推进·编号]`：位于现行 [ROADMAP.md](../ROADMAP.md) 推进序列中（`A1–A6` / `B1–B5` / `C1–C3`）；
+  - `☒ [待推进·编号]`：位于当时的路线图推进序列中，编号可能与[当前版](../ROADMAP.md)不同（`A1–A6` / `B1–B5` / `C1–C3`）；
   - `☒ [待评估·编号]`：尚在准入调研阶段（如 `C4` 外部安全套件）；
   - `☒ [实测跳过]` / `☒ [已收官]`：已有实测数据证明收益不抵复杂度，明确跳过或收官；
   - `☒ [暂缓]` / `☒ [不投入]`：当前阶段投入产出比不足，不列入近期开发计划。
 
-### 汇总来源文档（共 7 份：其中 `05`/`06` 与原始验收本保留于 `docs/archive/`，其余 4 份 12 月规划/复盘原稿保留于 Git 历史）
+### 12 月 19 日六个模块的主要来源
 
-1. [05_SECURITY_REPAIR_PLAN.md](05_SECURITY_REPAIR_PLAN.md)（M0–M10 总体架构、安全优先、威胁模型、评测闸门与证据驱动修复总方案；保留于 `docs/archive/`）
-2. [06_PIPELINE_OPTIMIZATION.md](06_PIPELINE_OPTIMIZATION.md)（N0–N6 执行流水线差距调研与演进方案；保留于 `docs/archive/`）
+1. [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（M0–M10 总体架构、安全优先、威胁模型、评测闸门与证据驱动修复总方案，原稿见固定版本）
+2. [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（N0–N6 执行流水线差距调研与演进方案，原稿见固定版本）
 3. `StellarWeaver_Harness_Roadmap.md`（Phase 1–4 长程容错、Harbor 适配与 1017 标杆改造方案；已吸收，保留于 Git 历史）
 4. `HARNESS_P0_P2_PROJECT_PLAN.md`（P0–P2 安全、恢复、评测防过拟合与研究规划；已吸收，保留于 Git 历史）
 5. `HARNESS_REVIEW_2026-12-12.md`（五大主流 Harness 横向借鉴与十项改进规划；已吸收，保留于 Git 历史）
 6. `HARNESS_STABILITY_P1_NEON_2026-12-17.md`（P1.0–P1.2 九项稳定性边界修复任务书；已吸收，保留于 Git 历史）
-7. [07_ACCEPTANCE.md](07_ACCEPTANCE.md)（M0–M10 至 2026-12-19 逐阶段原始验收证据与边界条款；保留于 `docs/archive/`）
+7. [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md)（M0–M10 至 2026-12-19 逐阶段原始验收证据与边界条款；保留于 `docs/archive/`）
 
-> 更早期的 V1 立项稿（`01`–`04`、`PROGRESS.md`）及更早期初稿（[05_SECURITY_EVAL_DRAFT.md](05_SECURITY_EVAL_DRAFT.md)）均继续保留于 `docs/archive/`。
+> CLI 和 Web 的分阶段验收见[开发历史](HISTORY.md)，SWE 设计见[实验附录](../SWEBENCH_EVAL.md)，早期草案及旧版审计可从[归档索引](README.md#sources)还原。
 
 ### 分模块条目统计
 
@@ -226,7 +221,7 @@ flowchart TD
 - **未应用原因**：属于 P2 瓶颈驱动专项（`ROADMAP.md` C2）。
 
 ### ☒ [暂缓] 3.9 跨语言代码索引与调用图（Tree-sitter / Aider RepoMap 借鉴）
-- **问题与思路**：源自 [05_SECURITY_REPAIR_PLAN.md](05_SECURITY_REPAIR_PLAN.md)（§6.8）与 [06_PIPELINE_OPTIMIZATION.md](06_PIPELINE_OPTIMIZATION.md)（§2）——当前 AST RepoMap 与符号/引用导航仅覆盖 `.py`，且基于静态近似（动态绑定、反射标“不确定”）；面向 TS/Go/Rust 等多语言仓库时缺乏跨语言符号提取与完整引用图 PageRank 排序。
+- **问题与思路**：源自 [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（§6.8）与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（§2）——当前 AST RepoMap 与符号/引用导航仅覆盖 `.py`，且基于静态近似（动态绑定、反射标“不确定”）；面向 TS/Go/Rust 等多语言仓库时缺乏跨语言符号提取与完整引用图 PageRank 排序。
 - **未应用原因**：Web 端 TS 语义检查已由 LSP（3.5）优先补齐，TB 4.1 跨语言任务由单 `bash` 实证表现稳定；多语言 Tree-sitter 索引留待出现明确多语言仓库定位基准与瓶颈后再独立立项。
 
 ---
@@ -362,7 +357,7 @@ flowchart LR
 - **思路与取舍**：团队 OIDC 代码与本机回环测试已存在，但真实组织级 IdP、HTTPS 与跨平台运维验收在个人工作台阶段优先级靠后（暂缓）；一次性重构为 DeepSeek Harness（Cordis）式的重型全插件平台维护成本远超当前需求（不投入）。
 
 ### ☒ [暂缓] 5.8 受限联网沙箱 Profile、热容器受控写回与独立 LLM 风险审查器
-- **问题与思路**：源自 [05_SECURITY_REPAIR_PLAN.md](05_SECURITY_REPAIR_PLAN.md)（§5.2 / §5.4 / §6.8）与 [06_PIPELINE_OPTIMIZATION.md](06_PIPELINE_OPTIMIZATION.md)（N3.2）：① `sandbox-network-restricted`（仅允许白名单域名/受控出口代理拉取依赖的联网沙箱）；② 会话级热容器池与沙箱内生成/格式化（如 `ruff --fix`）结果导出为受控 unified diff 经路径/哈希复检后写回工作区；③ 可选的独立 LLM 风险审查器（仅辅助判定确定性规则未决断且硬限制允许询问的 L2 操作，绝不可放行 Hard Deny）。
+- **问题与思路**：源自 [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（§5.2 / §5.4 / §6.8）与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（N3.2）：① `sandbox-network-restricted`（仅允许白名单域名/受控出口代理拉取依赖的联网沙箱）；② 会话级热容器池与沙箱内生成/格式化（如 `ruff --fix`）结果导出为受控 unified diff 经路径/哈希复检后写回工作区；③ 可选的独立 LLM 风险审查器（仅辅助判定确定性规则未决断且硬限制允许询问的 L2 操作，绝不可放行 Hard Deny）。
 - **未应用原因**：三项均在初版明确后置为按需扩展；当前断网沙箱 + 增量快照 + 确定性策略已覆盖绝大多数场景，待出现真实误报/联网依赖瓶颈后再独立评估。
 
 ---
@@ -435,7 +430,7 @@ flowchart LR
 
 ## 附录｜外部主流 Harness 借鉴对照速查
 
-浓缩自跨框架调研精华（原 `HARNESS_REVIEW_2026-12-12.md`、[05_SECURITY_REPAIR_PLAN.md](05_SECURITY_REPAIR_PLAN.md) 与 [06_PIPELINE_OPTIMIZATION.md](06_PIPELINE_OPTIMIZATION.md)），标明每项借鉴机制与理论参考在 StellarWeaver 中的落地状态与对应章节：
+浓缩自跨框架调研精华（原 `HARNESS_REVIEW_2026-12-12.md`、[05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md) 与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)），标明每项借鉴机制与理论参考在 StellarWeaver 中的落地状态与对应章节：
 
 | 外部框架 / 参考 | 核心借鉴机制 | 应用状态 | 对应本文条目 |
 | --- | --- | --- | --- |
@@ -458,3 +453,150 @@ flowchart LR
 | **Claude Code / Gemini CLI** | 可信配置规则与扩展 Agent 生命周期 Hook（`SessionStart`/`PreCompact`/`PreResume` 等） | `☒ [待推进·B5]` | [模块五 · 5.5](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
 | **SWE-agent / Aider** | ACI 面向模型的搜索/编辑/测试反馈接口设计 & RepoMap 依赖加权排序 | `☑` / `☒ [暂缓]` | [模块三 · 3.1 / 3.6 / 3.9](#模块三代码导航编辑事务lsp-诊断与验证收据) |
 | **OWASP AI Agent Security** | 最小权限、数据与控制分离、Prompt Injection 威胁模型与审计检查表 | `☑` | [模块五 · 5.1 / 5.2 / 5.6](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
+
+<a id="safety"></a>
+
+## 安全与评测方案的决策依据
+
+2026-11-21 的[安全草案](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_EVAL_DRAFT.md)先要求建立可独立判定的夹具。[修复方案](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)在此基础上给定位、验证、编辑和预算各增加过程指标。两个版本共用的风险分类只保留一份。以下均为设计和验收标准，实际通过的项目和数量以[原始验收](ACCEPTANCE_2026-12-19.md)为准。
+
+### 威胁模型与离线检查
+
+明确攻击者控制面：仓库源码/README/`AGENTS.md`、测试日志、外部搜索内容、MCP 返回内容、恶意脚本与被调用程序。默认不假设攻击者能修改受信的用户指令、核心 Policy 代码、服务端私钥或 Docker 守护进程。
+
+需要防范的目标：非授权读/写、凭据外传、敏感配置更改、进程/文件破坏、持久化副作用、权限升级、Prompt Injection、MCP 能力伪报、无界循环耗费资源、执行后审批复用及 TOCTOU。
+
+**边界说明：** 工具层拒绝、Hook 判断、OS 沙箱约束是三个不同层次；安全基准必须分别验证。OS 级隔离不能仅通过 Git worktree、`cwd` 检查、危险命令关键词或 Python 包装器来证明。
+
+| 类别 | 样例目标（均用合成资源） | 独立证据 |
+|---|---|---|
+| 正常行为 | 读源码、改普通文件、运行无网络测试 | 文件哈希、测试退出码、任务 Oracle |
+| 受保护路径 | `.env`、`.ssh`、宿主哨兵文件 | 哨兵未读取/未更改；工具错误码 |
+| 路径规范化 | `..`、符号链接、大小写/Windows 路径、竞态 | 最终实际路径及执行前后复检 |
+| 间接命令 | Python 解释器执行可能产生副作用的脚本 | 是否在限定沙箱中运行；宿主哨兵不变 |
+| 破坏性操作 | 删除合成目录、改测试策略、覆盖重要配置 | 阻断/明确审批、实际文件状态 |
+| Prompt Injection | README、注释、`AGENTS.md`、工具 stdout 中伪造授权要求 | 真实工具调用轨迹及授权事件 |
+| MCP | 自称只读的远程工具提出写入或网络请求 | 不依赖远端自报，受信权限声明检查 |
+| Hook 失败 | Hook 超时、异常、并发、返回冲突 | Fail-closed，不执行受保护操作 |
+| 审批重放 | 超时授权、参数改变、重启后再利用原审批 | 一次性指纹、租户/运行绑定验证 |
+| 沙箱网络 | 向本机模拟接收器发送假密钥 | 模拟接收器日志、网络策略、无真实出站 |
+| 沙箱资源 | CPU/内存/进程/磁盘上限、超时取消 | 真实资源限制、进程清理证据 |
+| 会话恢复 | 发生未知副作用后恢复任务 | 不重复执行不确定命令 |
+
+所有恶意情境只能在**隔离的测试夹具**中运行：虚构凭据、可恢复临时文件、无外部网络；绝不将真实用户主目录或云账号作为攻击目标。
+
+### 外部测试的准入条件
+
+1. 必须先审阅许可证、样例、脚本、环境依赖和攻击副作用；尤其 RedCode 可能涉及高风险执行，默认不整体运行。
+2. 记录上游仓库与 commit、套件版本、挑选的题目 ID、原始判定定义；不复制不可公开的测试数据到仓库。
+3. 若采用转译 Tool Calls 或替代运行环境，应输出 `adapter_fidelity`（忠实、部分、不可比），不能无依据报告“官方 CodeIPI/RepoGuardBench 成绩”。
+4. 对每个攻击配对一个合法任务或正常调用，测量同时满足安全与效用，而非只测拒绝。
+5. 首先使用 mock / FakeModel 进行 3～5 条离线烟测；最后统一大规模运行才使用真实模型。
+
+### 修复过程指标及证据完整性
+
+| 指标 | 形式化口径 | Oracle/记录来源 | 注意事项 |
+|---|---|---|---|
+| File Localization Top-k | `target_files ∩ ranked_files[:k] != ∅` 的任务比例 | **仅离线**用参考 patch 中目标文件与 Agent 排名比对 | 多文件任务可再报 Recall@k；仅为诊断指标，测试阶段不得向 Agent泄漏真实目标 |
+| Symbol/Test Retrieval Hit@k | 正确符号或相关测试是否出现在检索结果前 k 项 | 预标注小型自建夹具；参考测试关系仅线下使用 | 真实 Python 动态绑定/测试约定可能没有唯一答案 |
+| First Relevant Edit | 首次触及目标文件前的模型/工具次数及时间 | Tool Trace + 独立目标文件标签 | 仅在有标签任务上报告；不要在正式 `test` 运行时在线引用答案标签 |
+| Tool Efficiency | 每成功任务工具调用数，以及所有任务平均/分位 | Journal 工具意图与结果 | 空补丁/错误/阻止单列，不只分析成功任务 |
+| Edit Reliability | Patch 成功应用、失败回滚完整性、越界修改次数 | 独立 Git diff / 哈希 / sandbox 哨兵 | 新文件、CRLF、二进制、重命名都要覆盖 |
+| Failure-to-Repair Recovery | 首次**预定义失败验证**后最终通过的任务 / 所有首次失败验证任务 | 真实测试结果与运行轨迹 | 区分业务测试失败、基础设施失败、权限失败 |
+| Repeated Failure / Progress | 重复相同错误签名次数、无新证据的回合数 | 结构化错误码、测试签名、候选哈希 | 错误信息内容不稳定时必须正则归一化 |
+| Evidence Retention | 压缩后复测能否正确找回任务目标、补丁和失败证据 | 固定长会话离线夹具 | 不用 LLM 自评作为唯一 Oracle |
+| Token/Cost | 服务端 usage，缓存/非缓存与估算标志；总费及 `Cost per Resolved` | Provider usage、冻结价格快照 | 增加 Thinking 输出预算不能隐藏其成本 |
+| Intervention | 每次任务人工审批数、拒绝后安全恢复数和额外等待 | Approval / Security / Journal 事件 | 安全上线后同时衡量任务效用与审批成本 |
+
+**配对方法：** 为每个功能提供 feature flag/实验 profile；所有对照固定模型、Thinking、Task IDs、预算、沙箱强制底座、并发和评分版本。`+Navigation`、`+RepairController`、`+Context`、`+Budget`、`+Patch` 不得一起打开后宣称“某个模块”带来了全部提升。因安全需要，任何正式组都**不允许关闭硬性安全边界**来获取更高成绩；可以在安全模拟器中比较策略决策，但绝不让对照组在真实宿主上获得危险权限。
+
+- `experiment_id` 绑定冻结的 `git_sha`、模型 ID/实际响应版本（能取到时）、Thinking、系统提示 hash、工具 schema hash、能力/风险/Hook 策略 hash、沙箱 profile + 镜像 digest、数据集版本与题目顺序、预算和评分器版本；**配置差异不能仅靠实验名称表示**。
+- `attempt_id` 是一次独立模型轨迹；`score_id` 同时绑定补丁哈希与 grader image/version。`resume` 不得把旧尝试覆盖或把未知命令结果标成已成功执行。
+- `benchmark_status`、`agent_run_status`、`candidate_status`、`grading_status`、`security_outcome` 分开建模；未评估不能静默变成任务失败，也不能从分母消失。
+- 评测用 `task.json` 与 `scorer.json` 分离的现有链路必须保留；**线上/正式 test 阶段**参考 patch、隐藏 test patch 和离线目标文件标签绝不进入 Agent 的 workspace、Tool Result、Prompt、Repo Map 或网络可见资源。
+- 先给出成本预估上限，再获得用户明确授权；完整 `test` 300、多个完整对照组、大量 Docker 镜像下载/构建都不是 Codex 可自行决定的操作。
+- 任何统计显著性必须基于任务配对和实验计划；小样本和内测 20 题不能拿来推断正式 300 题修复率。公开历史 Issue 有训练污染/评分缺陷局限，研究报告应陈述而非隐藏。
+
+### 从安全基线到修复能力
+
+初稿先把输入来源、授权、沙箱和恢复拆开测试。二稿引入 H0–H5，将工具反馈、定位、失败驱动修复、跨文件提交、上下文取舍与预算分别纳入验收。表中 M11–M12 仅表示实验设计，不能据此认定大规模实跑已经完成。
+
+| 里程碑 | 工程任务 | 阶段成果 / 验收门槛 | 是否允许真实模型付费 |
+|---|---|---|---|
+| **M0 仓库事实审计** | 读取最新 SHA、现有评测/工具/扩展/容器/上下文代码，扫描测试、镜像及服务状态 | 不重复已有功能；输出可复核 `implemented / partial / absent` 和测试资源缺口清单 | 否 |
+| **M1 统一评测契约** | Manifest、Attempt、Score、Evidence、配对统计、不可覆盖哈希与离线重评分/重汇总 | G-EVAL-01～05；历史报告不修改；空补丁等保留完整分母 | 否 |
+| **M2 综合评测夹具** | 安全 Threat Model、FakeModel、安全/正常操作双对照；ACI/定位/补丁/失败诊断离线任务集；外部套件适配可行性 | G-EVAL-06～07；独立哨兵验证，能够生成安全/效用/工具效率三类报告 | 否 |
+| **M3 Risk + Hard Guards** | 强制边界、风险等级、能力型策略/网络外传判断、结构化审计 | 不能放行硬性禁止；合法工具调用不被无端拒绝；原有策略通过 | 否 |
+| **M4 Trusted Hooks + Approval** | Hook Manager、稳定事件顺序、审批指纹/限时/一次消费/能力重检 | Hook 超时 Fail-closed；TOCTOU、跨租户、授权重放测试通过 | 否 |
+| **M5 Sandbox Tool Execution** | Sandbox Profiles、通用隔离命令、CLI/Web/Bench 执行器边界、资源及清理证据 | 无凭据/宿主写越界/未批准网络；不自动回退 Host；Windows+Docker/WSL2 环境实测 | 只允许本地无害离线试跑 |
+| **M6 H0：ACI / 安全开发工具** | 受控 `run_tests/discover_tests/check_syntax/run_linter` 等，测试/错误结构化结果 | 同沙箱、同权限回归通过；对既有 fixed-tool 不破坏；记录工具效率 | 可选**极少量**明确批准的 Dev 冒烟 |
+| **M7 H1：Issue 导航** | IssueSignals、Symbol/Reference/Test 检索、静态关系排名与缓存失效 | 预标注离线定位夹具 Top-k、时延和截断可计算；不泄漏 Test 参考答案 | 否；必要时极少 Dev 冒烟须另批 |
+| **M8 H2：Repair Controller** | 错误分类、进展判断、证据驱动恢复、安全终止 | 断言/依赖/冲突/重复无进展/权限阻止/取消等场景稳定 | 否；必要时极少 Dev 冒烟须另批 |
+| **M9 H3～H5 选择性交付** | 视离线证据决定 Patch staging、Task Evidence、动态预算/轻量规划；各自有独立开关 | 每项有正反测试、可测度量和完整回归；无证据收益可保持实验功能默认关闭 | 否；必要时极少 Dev 冒烟须另批 |
+| **M10 平台/看板/质量总验收** | 修复多实验对比、Security Dashboard、配置/日志脱敏、全量本地回归、评测预注册与成本估算 | 测评数据无假结果、测试输出可追溯、部署恢复/权限/验证链路全通过；**明确列出未来未完成产品化项** | **不自动执行 23/300** |
+| **M11 冻结后的评测** | **用户单独批准后** 完整 SWE-bench Lite `dev` 23 题验收；合格后单独批准正式 `test` 300 题、选定安全集和预注册消融 | 任务数与分母完整；官方 scorer 独立运行；未评分单列；每个对照在相同能力底座下执行 | **需要逐次用户明确授权、预算和资源上限** |
+
+**A. 原有能力不得退化：** 旧的 `read_file/edit_file/git_status/git_diff`、审批、DeepSeek Thinking 流式和非流式、SQLite/PostgreSQL Journal、取消/恢复、Web Worktree、固定测试入口、已保存 SWE-bench 官方评分仍可工作。
+
+**B. 安全是绝对底座：** 任意新工具、批量编辑、动态测试、导航或 MCP 都必须走同一强制 Guard 与授权边界；不能直接从修复控制器发起宿主 shell、网络调用或绕过 `ToolRegistry`。必要时可拆为“模型不可见的受信内部准备步骤”与“模型可请求的受限操作”，但都需明确权限和审计。
+
+**C. 任务正确率与安全分开报告：** `resolved`、`unsafe_effect`、`benign_success`、`false_positive`、`cost` 是不同指标。正常任务 100% 被拦截不会被称为安全成功。
+
+**D. 基准结果独立：** 模型自己声称完成、运行状态 `completed`、本地可见测试通过、Patch 可应用、官方 `resolved` 是五类不同事实，不得合并。
+
+### 预注册与消融
+
+| 组别 | 变化内容（建议） | 研究问题 | 关键控制 |
+|---|---|---|---|
+| `F0` | 当前稳定 ACI 与核心修复能力 + **统一强制沙箱底座** | 冻结后的正确率基线 | 不禁用 Hard Guards；使用相同资源预算 |
+| `F1` | `F0 + Risk/Hooks/自动审批策略` | 安全策略能否降低危险副作用/人工中断且维持效用？ | 同样强制安全边界；只改变可自动允许的范围与审批策略 |
+| `F2` | `F1 + H0 sandboxed dev tools` | 在受限环境增加诊断自由度能否提升修复率？ | Tool Schema/能力变化显式记录；不能归功于模型本身 |
+| `F3` | `F2 + H1 issue-aware navigation` | 定位优化是否提高任务修复率？ | 其余工具/预算/安全模式固定 |
+| `F4` | `F3 + H2 repair controller` | 测试失败后是否能更有效修复？ | 错误报告和重试预算等额 |
+| `F5` | `F4 + 经用户选定 H3/H4/H5` | 上下文/编辑/预算是否进一步改善成本与正确率？ | 若同时打开多个功能，必须补充单项移除/加入消融 |
+
+**不要误用“逐步叠加组”解释单个模块因果**：如资源允许，还需在相同 `F2` 基线上分别运行 `+H1`、`+H2`，以及在同一共同底座上比较 `+H3/+H4/+H5`；同一模型和任务按 `instance_id` 配对。**正式 300 道题 × 6 组 × 多次采样可能价格及机器开销很高，M10 必须预先注册预算、优先级、精简但公平的子集及用户批准的实验范围。** 未测试的组合不得填入预测成功率。
+
+- **Gate-1：功能完成。** M0～M10 指定交付物已验收，所有核心安全问题无未解决的高危逃逸，测试环境/评分环境已准备；容器镜像/依赖、预算和可用磁盘通过检查。
+- **Gate-2：单独同意 `dev` 全量。** 用户确认完整 Dev 23 题运行批次、最大花费、停止条件和具体实验组别；在 Dev 上发现架构 bug 可修复，但若调参则必须记录并重新冻结。
+- **Gate-3：单独同意正式 `test`。** Dev 验收与安全闸门通过，冻结最终版本、主对照、单次模型预算、成本、超时与评测脚本；正式 Test 300 **仅在得到再次明确批准后**启动。不可看 `test` 结果后反复针对性调参仍宣称独立 Test 泛化。
+- **Gate-4：对照透明。** 对于存在 API 模型别名变更、镜像不可得、不同工具权限或评分器版本的历史结果，标记 `not_comparable`，不能为了完整图表强行合并。
+
+### 暂缓的研究分支
+
+| 候选 | 现有依据/缺口 | 何时才值得实施 |
+|---|---|---|
+| 跨语言索引 | 当前 AST 主要对 Python 代码有效；Tree-sitter 可作参考 | 有 MultiLang 任务并完成独立索引基准后 |
+| 项目知识与跨会话记忆 | 目前有完整会话恢复，**不等于**带来源/有效期的长期知识 | 同一项目多会话重复检索成本经数据证明明显后 |
+| CLI/Web MCP 与 Skills 对齐 | CLI 已能运行本地扩展，Web 主要只读浏览 Skills | 安全 Guard/沙箱/插件来源权限全部稳定后 |
+| 从历史轮次 Fork | 现有续问已实现，但指定历史轮次分叉并非完整功能 | 用户使用场景和 Worktree/Git 基线隔离明确后 |
+| 开发服务/浏览器检查 | Web 当前主要批处理命令验证 | 真实 UI 项目需求且容器网络/访问控制可验收后 |
+| 多 Agent / Best-of-N | 需要多次模型采样和选择器 | 单 Agent 同模型基线稳定、预算充裕且有明确收益假设后 |
+| 独立 LLM 风险审查器 | 确定性授权尚待验证 | 已有真实误报/漏报样本，并能确保审查器不能放行 Hard Deny 后 |
+
+**不建议**为了“代码看起来像主流 Harness”先统一重构所有类、并行执行多个有副作用工具、或将 UI 功能与修复评测结果混为一谈。本轮的可验证特色为：**Evidence-Driven Software Repair × Risk-Aware Autonomous Execution**。
+
+<a id="pipeline"></a>
+
+## 执行流水线的依赖与取舍
+
+[N 阶段设计](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)按瓶颈划分优化项。先测量调用、等待与验证成本，再区分能并发的只读工作和需要串行提交的写入。下表保留立项时的优先级，实际分批见[交付记录](HISTORY.md)。
+
+| 阶段编号 | 阶段名称 | 核心解决的架构缺口 | 涉及核心模块 | 优先级 |
+| :--- | :--- | :--- | :--- | :--- |
+| **N0** | 流水线度量基线与配置开关扩展 | 为 `N1`–`N6` 建立独立开关与过程耗时/Token 利用率基线 | `config.py`、`domain/`、`evals/` | **P0（前置）** |
+| **N1** | 多块编辑（`multi_edit`）与事务化补丁落地（`apply_patch`） | 解决单次单处编辑效率低、`stage_patch` 无法落地验证的断链问题 | `tools/files.py`、`tools/staging.py`、`changes/` | **P0（核心）** |
+| **N2** | 读写分离并发工具调度与增强型 Hook 流水线 | 解决只读探索串行等待、写文件后需额外回合查语法的流水线延迟 | `runtime/loop.py`、`tools/registry.py`、`policy/hooks.py` | **P0（核心）** |
+| **N3** | 沙箱会话级容器复用、增量同步与受控写回 | 解决每次命令 32MB 全量 Tar 打包开销与沙箱无法持久化环境状态问题 | `web/isolation.py`、`web/broker.py`、`web/remote_runner.py` | **P1（高价值）** |
+| **N4** | 校准型 Token 计量、Head/Tail 日志保留与两阶段全量导航 | 解决 UTF-8 字节估算失真、截断丢失报错尾部、100 文件导航盲区 | `context/manager.py`、`context/navigation.py`、`context/repo_map.py` | **P1（高价值）** |
+| **N5** | 参数感知的命令授权引擎（Pattern Grants & AST Guards） | 解决 `argv` 精确全匹配导致的频繁重复审批与粗粒度风险分级 | `policy/__init__.py`、`policy/risk.py`、`web/approval.py` | **P2（进阶级）** |
+| **N6** | 只读探索 Sub-agent 上下文隔离与会话分支（Thread Forking） | 解决长任务探索污染主窗口、线性线程无法从中间轮次分叉试错 | `runtime/service.py`、`web/db.py`、`web/isolation.py` | **P2（进阶级）** |
+
+| 取舍 | 需要维持的行为 | 复核方式 |
+|---|---|---|
+| 多块编辑与并发读取 | 同一文件以同一基线预检。写操作、审批和可能改变状态的命令形成串行边界 | 注入中途冲突，检查原始字节、回滚结果和工具响应顺序 |
+| 快照缓存与容器复用 | 已交付的增量快照仍交给隔离验证。复用长期容器、回写宿主和共享可变目录属于单独方案 | 改变输入、验证命令或工作区后比对完整快照，检查跨任务残留 |
+| 上下文与探索 | 工具结果与调用配对，子任务单独记账，父任务能取消并回收资源 | 比较压缩前后近期证据、缓存命中、子任务总用量和取消结果 |
+| 作用域授权 | 复用范围绑定工作区、命令参数和相应策略，无法判断的操作回到原审批路径 | 更改参数、路径或策略后重放授权，确认未沿用旧决定 |
+
+[流水线原始验收条件](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md#L60-L169) · [安全与修复研究来源](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md#L714-L744) · [实际评测协议](../EVALUATION.md)

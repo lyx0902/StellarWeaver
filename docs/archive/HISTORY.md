@@ -1,14 +1,8 @@
-# StellarWeaver 已实现改进统一总账（截至 2026-12-19）
+# StellarWeaver 开发历史 · 2026-10-25 至 12-19
 
-本文汇总 StellarWeaver 自项目立项至 **2026-12-19**（覆盖 `master` 至 `d1e1bf7` 及工作区已通过离线/本地验收的两项 2026-12-19 交付）的全部**已实现并经过验证**的工程改造、产品能力与基准实测结论，便于统一核对进展与同步实验状态。
+这里按交付时间记录提交、工程决策、实测结果与当时的限制。CLI 的 V1 核对表和 Web G0–G5 的验收条件可以展开查阅。历史配置仅用于理解当时的行为。
 
-- **详细设计思想与分模块全录（含已应用 `☑` / 未应用 `☒`）**：见 [07_DETAILS.md](07_DETAILS.md)
-- **后续未推进与演进规划**：见 [ROADMAP.md](../ROADMAP.md)
-- **新周期验收台账（2026-12-20 起）**：见 [ACCEPTANCE.md](../ACCEPTANCE.md)
-- **逐批次原始验收细节归档（M0–M10 至 2026-12-19）**：见 [07_ACCEPTANCE.md](07_ACCEPTANCE.md)
-- **现行技术手册**：[使用与部署](../USAGE.md) · [架构与调用链](../ARCHITECTURE.md) · [数据库](../DATABASE.md) · [安全边界](../SECURITY.md) · [评测体系](../EVALUATION.md)
-
----
+[设计沿革](DESIGN_HISTORY.md) · [分批验收](ACCEPTANCE_2026-12-19.md) · [12 月 20 日后的验收](../ACCEPTANCE.md) · [Critic 演进](TB41_CRITIC_DESIGN.md)
 
 ## 1. 截至 2026-12-19 已落地能力总览
 
@@ -25,10 +19,117 @@
 
 ## 2. 基础底座：CLI M0–M5、Web G0–G12 与 Harness M0–M10（2026-11-16 ~ 11-22）
 
-早期 CLI、Web 工作台骨架与 Harness 基础闭环均已完成并合入 `master`（详见 [PROGRESS.md](PROGRESS.md)、[05_SECURITY_REPAIR_PLAN.md](05_SECURITY_REPAIR_PLAN.md)、[07_DETAILS.md](07_DETAILS.md) 与 [07_ACCEPTANCE.md](07_ACCEPTANCE.md#m0-m1-审计与评测契约2026-11-21)）：
+早期交付按 CLI、工作台与共享 Harness 三条线记录。此处的版本、开关默认值和测试数均属于当时的环境。
+
+### CLI M0–M5 · 2026-10-25
 
 - **CLI M0–M5（`1d6b683`..`444e42f`）**：统一 `build_agent` 与单 Agent 循环、SQLite Journal（`sessions`/`replay`/`export`/`resume`）、`/diff` 与 `/undo`、Windows Job Object / POSIX 进程组受控命令清理、DeepSeek Thinking 流式/非流式协议、分目录 `AGENTS.md`、可信 Skills 与 stdio MCP。
+
+| 阶段 | 主要交付 |
+| --- | --- |
+| M0 | **工程基线。** 建立 Python `src` 包、uv 锁定环境、TOML 配置和共享模型接口。提供可用脚本或回调驱动的 FakeModel，接通 `chat`、`exec`、`version` 和 `doctor --offline`。<br/>**验收。** 在 Windows 和 Python 3.12.6 上核对离线环境、CLI 帮助、版本及本地诊断。 |
+| M1 | **工具与执行。** 实现文件枚举、读取、搜索、新建、编辑、命令执行及两项 Git 查询。Agent 逐轮检查参数、路径、授权和预算。编辑前核对 SHA-256，命令记录真实退出码，工具意图和结果写入 SQLite。<br/>**验收。** FakeModel 在临时 Git 仓库完成读取、修改及复测，真实 unittest 退出码从 `1` 变为 `0`。阶段检查 107 项通过、2 项跳过。 |
+| M2 | **真实模型与流式续聊。** 接入 DeepSeek Chat Completions。SSE 先聚合工具名、参数和 ID，再执行完整工具调用。CLI 追问沿用原会话，每项新任务重新计算运行预算。<br/>**验收。** DeepSeek 修复临时仓库中的分页校验问题，使用 7 次模型请求和 10 次工具调用，真实测试退出码 `1 → 0`，独立检查通过 14 条断言。 |
+| M3 | **恢复与上下文。** 加入 SQLite schema 2、检查点、会话列表、回放、导出及恢复。中断后以哈希核对文件状态，将未确认的命令留待人工核对。按目录读取 `AGENTS.md`，用 Python AST 生成 repo map，并按完整工具回合压缩历史。之后将默认窗口配置提高到 100,000 tokens。<br/>**验收。** 用真实进程退出覆盖文件写入未记账和命令结果未保存两类场景。阶段检查 307 项通过、5 项跳过，后续 100k 窗口另有专项回归。 |
+| M4 | **扩展与改动管理。** 从受信目录按需加载 Skills，通过本地 stdio MCP 发现和调用工具。记录 Git 启动基线，`/diff` 区分已有改动、Agent 内置操作及其他变化，`/undo` 按路径、哈希和权限核验后单步撤销。<br/>**验收。** 离线演示验证技能引导工具调用，以及 MCP 连接和关闭。扩展专项 26 项通过，CLI/UI 专项 64 项通过。 |
+| M5 | **独立评测与分发。** 建立 20 题固定任务集，使用独立行为断言、改动范围和运行终态评分。保存题目版本、原报告、评分规则和重评分收据，并检查 wheel 与 sdist 的内容和加载。<br/>**验收。** FakeModel 参考动作通过 20/20，验证了工具和评分链路。DeepSeek 每题实际运行一次，独立初评 19/20。修正 Q01 的额外读取判定后，使用原记录重评分为 20/20，新增模型调用为 0。 |
+| V1 补充验收 | 扩展运行总时限覆盖范围，补齐 Windows 受管子进程回收、授权期间指令变化复检、Git 基线对照和分发排除规则。该批次全量离线检查 471 项通过、4 项跳过。随后为普通终端缺 Git 的启动场景另跑了 21 项专项回归。 [复现命令](../EVALUATION.md#复现入口) |
+
+<details>
+<summary>V1 的 25 条验收要求、逐条核对与平台边界</summary>
+
+原始环境为 Windows 11、Python 3.12.6。下表将每条要求与对应的验收结果并列。编号沿用原规范，离线回归和已保存的模型实测分别记录。
+
+| # | 要求 | 当时的证据与边界 |
+|---|---|---|
+| 1 | CLI 能启动 chat 和非交互 exec。 | CLI、持续聊天、真实公开runtime测试；最小入口可运行 |
+| 2 | 至少一个真实 provider 可接入，缺 Key 时离线模式仍可用。 | DeepSeek历史完整20题；当前默认测试/Fake无网络。此次修复没有重新请求模型 |
+| 3 | 模型可发现并调用八个内置工具。 | registry/Agent闭环与完整离线20题 |
+| 4 | 能完成“定位 → 修改 → 测试失败 → 再修改 → 通过”的真实文件闭环。 | 临时Git真实文件和unittest；`python -m stellarweaver.demo` |
+| 5 | 流式工具参数组装完整后才执行。 | streaming分片、坏JSON、缺finish、断流回归 |
+| 6 | 参数错误、未知工具和权限拒绝都成为结构化结果。 | registry、policy与Agent完整工具回合 |
+| 7 | 工具、模型和总任务均有边界明确的预算。 | 共享恢复/基线/扩展/执行deadline，清理后保存outcome；同步阶段返回后记账，CLI初始化与provider最终关闭另计 |
+| 8 | 只读模式程序级禁止修改与任意命令。 | schema与dispatch双层限制，命令和写入拒绝 |
+| 9 | 非交互授权不足不会挂起。 | 无TTY明确blocked、退出3，精确策略授权 |
+| 10 | 超时和取消能清理受管进程。 | Windows Job Object真实PID测试，父先退出/detach/双取消；MCP SDK关闭。搜索/Git及基线不吞unknown；范围限受管创建树，非OS沙箱 |
+| 11 | 修改前检查版本，冲突时保护现有文件。 | 完整SHA-256、唯一替换、授权后路径/hash/权限复检 |
+| 12 | diff 区分用户原改动与 Agent 改动。 | 脏Git/index不变；基线路径删除/还原clean/rename/类型变化回归 |
+| 13 | /undo 仅回退可证明匹配的内置编辑。 | before/after、权限及快照hash匹配；冲突拒绝，逆序单步 |
+| 14 | SQLite 记录消息、工具执行、授权和制品。 | schema2事务、外键、单写者锁与UI持久化顺序测试 |
+| 15 | resume 不自动重跑结果未知的副作用。 | 真os._exit后命令counter保持1，文件after状态只确认，连续恢复不放行unknown |
+| 16 | replay 不调用模型、不执行工具。 | 只读快照、无原DB sidecar、provider未构造 |
+| 17 | 上下文压缩保留完整工具回合与真实证据。 | context/M3压力及100k大源码回归；UTF-8 bytes保守估算，非精确tokenizer |
+| 18 | 根与子目录 AGENTS.md 的范围可解释。 | 根到操作祖先目录；授权后新增/修改/删除返回INSTRUCTIONS_UPDATED且0副作用；最终检查后外部并发竞争仍有限制 |
+| 19 | Skills 可发现、加载并记录。 | 本地技能、来源/hash、按需加载事件与演示 |
+| 20 | 本地 MCP stdio 工具真实发现、调用与关闭。 | 官方SDK，本地真服务器分页/刷新/超时/取消/关闭测试和演示 |
+| 21 | JSONL 事件有效且 stdout 无 UI 噪声。 | CLI/公开runtime/预算超时都解析连续seq的实际JSONL |
+| 22 | 默认测试无需外网和付费 Key。 | 全量pytest离线；API需显式命令，不因.env存在自动联网 |
+| 23 | 至少 20 个任务 fixture 及独立评分入口已建立。 | 8bug/4feature/4cross-file/2test/2understanding；oracle及变异回归 |
+| 24 | 真实评测结果与未运行项清楚区分。 | 保留原19/20、旧回执与新来源收据；旧规则19/20、新规则20/20，0新模型调用 |
+| 25 | README 的功能声明与实际实现一致。 | 同步预算/Windows/diff/指令/分发/评分范围，详见本节 V1 补充验收 |
+
+全量离线结果：471 passed、4 skipped（206.27秒）；Ruff/格式/mypy通过。4项跳过为当前账户符号链接权限3项和POSIX权限1项。
+
+新增回归入口：
+
+- `tests/integration/test_total_wall_budget.py`：慢基线/真实慢MCP/同步恢复、共享deadline、清理后结果、chat初始化和用户等待。
+- `tests/unit/test_diff_baseline_edges.py`：所有观察前后比较Git index及工作区字节。
+- `tests/integration/test_instruction_approval.py` 和 `tests/unit/test_registry_authorization_hooks.py`：授权窗口根/子目录指令变化，读写与命令及回调恢复。
+- `tests/unit/test_win32_job.py`：Job创建、后代回收、breakaway、取消和失败边界。
+- `tests/unit/test_command_wrappers.py`、`tests/integration/test_command_wrapper_cleanup.py` 和 `tests/unit/test_changes_observation_failures.py`：内部查询保留终态与证据，未知观察不折无Git继续。
+- `tests/integration/test_eval_provenance.py`：来源字节校验、规则差异、拒覆盖、漂移与篡改检测。
+- `tests/integration/test_packaging.py`：合成私有状态的sdist与直接wheel内容检查。
+
+分发检查包含源码包和wheel实际构建、资源清单扫描及隔离加载smoke。sdist保留源码/测试/文档/评测夹具/示例/模板，排除IDE、真实环境文件、数据库、私钥与本机验证收据；完整收据仅留在本地的 `docs/validation`，不随 GitHub 源码或 sdist 提供；公开范围见[验证记录](../EVALUATION.md)。
+
+应用层授权、工作区锁、Job Object和oracle位置不能替代容器/低权限OS隔离。POSIX进程组不能保证回收主动setsid逃组的子进程，Windows外部broker代启也不属于Job继承树。精确tokenizer、DockerBackend、其他平台实跑、CI和评测比较是明确后续工作，不写成已经完成。
+
+</details>
+
+### Web 工作台 G0–G12 · 2026-11
+
 - **Web 工作台 G0–G12（`444e42f`..`af02a92`）**：React + FastAPI + PostgreSQL 17 + 独立 Worker + 专用 Docker Executor；线程独立 Git worktree、只读/`auto`/修改三模式、原子单次审批、按文件/改动块反馈与独立复验、目标分支冲突预检与 IDE 补丁下载、无项目普通对话、共享与项目级 Skills 库、200k 窗口持久化（G11）、线程删除清理（G12）、账号密码登录与可选团队 OIDC（RBAC + RLS）。
+
+| 阶段 | 主要交付 |
+| --- | --- |
+| G0–G1 | **只读工作台。** React 通过 REST 在登记项目中提交任务，FastAPI 与 CLI 复用 Agent 装配。PostgreSQL 保存运行、消息、工具意图及结果，前端用 SSE 查看时间线，刷新后按游标补读。<br/>**验收。** PostgreSQL 17 集成测试覆盖租户边界和重复提交。Edge 用真实 Git 仓库验证文件枚举与刷新恢复，Agent、CLI、恢复与预算相关回归 66 项通过。 |
+| G2 | **浏览器修复闭环。** 在工作台查看差异、逐项批准编辑或测试、取消运行及下载 JSON 报告。编辑落盘前再次核对哈希与项目指令。测试证据绑定文件快照，后续编辑会使旧验证过期。<br/>**验收。** Edge 在临时仓库跑通审批、刷新、取消和报告交付，离线修复的真实测试退出码为 `1 → 0`。另一次 DeepSeek 试跑完成读取和经批准的编辑，测试状态为未运行。 |
+| G3 | **持久队列与部署。** 把运行记录和 `run_jobs` 在同一事务写入，独立 worker 核对领取归属。Compose 组织 PostgreSQL、迁移、API、worker 与前端。已领取任务异常退出时保留进度和未确认操作。<br/>**验收。** 用不同 API 进程验证重启后任务只被领取一次。强制终止覆盖审批前和运行测试中两种情况，另验证数据库转储恢复及容器重建。队列批次 35 项、Compose 批次 40 项相关回归通过。 |
+| G4 | **任务隔离与审阅。** 从项目已提交的基线创建线程专属 worktree，原线程续问可以复用工作区。验证命令在一次性 Linux 容器内运行。可按改动块审阅、导出，并在同基线的新 worktree 应用选中补丁后复验。<br/>**验收。** 使用 PostgreSQL、Docker 和 FakeModel 覆盖同仓库双任务、凭据隔离、超时清理、原线程续接及部分补丁复验。该阶段全量检查 499 项通过、4 项跳过。 |
+| G5 | **团队试点与执行服务。** 引入 OIDC、成员角色、项目授权、提交限流、活跃任务和模型用量配额及审计。专用执行服务负责启动验证容器，worker 通过内部网络分派验证。<br/>**验收。** 双账号分别修复并导出补丁，验证容器可并行运行。签名 OIDC 夹具通过登录和注销检查，执行服务重启后清理遗留容器，运行中的验证保留未确认状态。该阶段全量检查 501 项通过、4 项跳过，Edge 端到端 2 项通过。实际组织身份源、生产 HTTPS 和数据库与状态卷的联合恢复仍待验收。 |
+
+<details>
+<summary>G0–G5 设计验收条件与任务认领约束</summary>
+
+以下为阶段设计目标。实际交付边界以上表和逐批验收为准。G4 的隔离能力沿用到 G5，由独立执行服务负责容器操作。旧的 [G4 部署覆盖文件](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/deploy/compose.g4.yaml) 只供历史复现。
+
+| 阶段 | 交付 | 必过验收 |
+| --- | --- | --- |
+| **G0：确定共享契约** | 梳理 `cli.py`、Agent、会话/制品接口；提取运行服务和审批注入；定义 OpenAPI、SSE 消息及会话游标。CLI 继续写 SQLite。 | 现有 CLI 真实临时 Git 读改测回归不退化；同一 FakeModel 脚本可用测试适配器接收持久事件，临时文本不污染恢复记录。 |
+| **G1：PostgreSQL + 可运行的只读 GUI** | 数据库 Compose、Alembic 初版、个人租户、后端项目/会话/运行 API、最小 React 页面与 SSE。首版 Web 直接使用 PostgreSQL；单进程接单，崩溃时中断，历史可读。 | 从空卷迁移；浏览器用 FakeModel 真实读取临时 Git 仓库；断开、刷新及重启 API 后补读历史，不重发任务；两个租户测试身份不能访问对方数据。 |
+| **G2：可审阅的修复闭环** | 三栏工作台、受控文件预览、写入审批、取消、diff、命令证据和报告下载；现有 DeepSeek 接入 GUI。检查结果与对应补丁/工作区快照绑定，变更后标为过期。 | 浏览器跑通批准编辑→测试失败→修复→测试通过→下载报告；拒绝、过期、重复审批和 hash 冲突都无写入；刷新继续显示同一运行。离线全流程过后，显式跑一条短 DeepSeek 工具任务，记录实际结果。 |
+| **G3：Compose 发布与独立 worker** | 前端生产构建、Python 运行镜像、数据库迁移及持久卷；运行请求与 job 同事务入库，worker 从 PostgreSQL 接单；先不用 Redis。 | 从干净环境部署、不需在宿主手动启动 Node；数据库重启、API 重启、worker 在副作用前后死亡均有明确结论；演练备份恢复、停止与更新，表与制品均可核对。 |
+| **G4：任务级隔离** | 实现受控执行服务、任务工作区、受限运行环境、限额与真实清理；明确 Windows 宿主模式和容器模式的能力差异。 | 两个任务看不到彼此的工作区及宿主/服务凭据；非授权文件操作被拒；取消、超时及执行端断联不误报清理成功；只能导出授权的补丁与制品。此阶段前不开放不可信用户写/命令执行。 |
+| **G5：多用户、多会话上线准备** | 正式身份入口（优先 OIDC）、成员角色、工作区权限、限流/并发/DeepSeek 用量配额、审计与留存；脱敏报告和备份恢复流程。 | 两用户两租户交叉验证会话、SSE、审批、取消、文件与制品；连接池交替复用不串数据；同会话重入被拒；相同工作区的写入互斥；一用户超额不阻塞其他用户。G4 未完成时不上线共享执行。 |
+
+G3 接单设计：先在短事务中从队列表认领排队项，可用 `FOR UPDATE SKIP LOCKED`；提交后才执行。API 不依赖进程内队列保留已接受任务。worker 写入时核对运行拥有者和尝试号，旧 worker 不能覆盖新状态。未开始的排队项可安全再派；已开始的运行在 worker 故障时进入核对流程，**不自动重放已取得授权或可能已执行的工具**。特别是命令已写开始意图但没有结果时，要先核查旧任务环境和制品，必要时等待人工确认。数据库拥有权能保护账本，不能阻止已经发出的一条外部命令继续运行。见 [PostgreSQL 队列行锁](https://www.postgresql.org/docs/current/sql-select.html)。
+
+</details>
+
+#### 账号、交付和实验管理
+
+| 范围 | 主要交付 |
+| --- | --- |
+| 本机工作台 | 账号密码注册与登录、旧历史继承、多个工作区、会话归档与恢复。普通对话可独立使用，项目工作区别名持久化于 PostgreSQL。 |
+| 交互与交付 | 流式回复按轮展示，最终回复后折叠工具过程，输入区显示上下文用量。支持在原线程反馈审阅意见，并在选块复验后为当前 checkout 预检和导出 IDE 交接补丁。 |
+| 用量与扩展 | 用量页按北京时间计算今日展示，打开时每 30 秒刷新。工作台提供只读 Skills 库，CLI 保留运行时 Skills 和本地 stdio MCP。 |
+| 模型协议 | DeepSeek 默认启用 Thinking，强度为 `high`。正文和工具证据在界面与存储中可见，原始推理留在活动进程。`ds_search` 由模型按需调用。 |
+| SWE-bench Lite | 完成基于固定数据修订的批量适配、候选补丁导出和独立评分。三题试跑记录为两题通过、一题未评分。23 道 `dev` 已冻结清单，其余环境准备和完整运行继续按实验计划推进。 |
+
+11 月 20 日的差距审查还提出了线程分叉、逐行反馈与 PR 联动、应用预览、扩展接入、跨会话记忆和调度。后续已落地的工作见第 7 节，其余方向以[路线图](../ROADMAP.md)为准。内部 20 题在原候选上修订评分规则后从 19/20 变为 20/20，不能将重评分计作新一轮模型运行。SWE 的三个早期样本另见[评测报告](../SWEBENCH_EVAL.md)。
+
+### 共享 Harness · 2026-11-21 至 11-22
+
 - **Harness M0–M10（`91b7164`，2026-11-21 ~ 11-22）**：
   - `M0–M1`：源码审计、统一评测契约（Manifest/Attempt/Score/Evidence）与离线重汇总/配对校验（`swebench_contract.py`）。
   - `M2–M4`：固定本地边界夹具（`local_fixtures.py`）、L0–L3 工具能力与受保护路径守卫、可信 `HookManager`（`PreToolUse`/`PermissionRequest`/`PostToolUse`）与授权后复核。
@@ -39,7 +140,7 @@
 
 ## 3. N 阶段 Batch 1–3、上下文三项优化与子 Agent 并发（2026-11-23 ~ 11-24）
 
-对应提交 `1a7cde7`、`bffdd21`、`9851989`，所有新开关默认关闭并同步接入 CLI、Web 与 SWE-bench（详细设计见 [06_PIPELINE_OPTIMIZATION.md](06_PIPELINE_OPTIMIZATION.md) 与 [07_DETAILS.md](07_DETAILS.md)）：
+对应提交 `1a7cde7`、`bffdd21`、`9851989`，所有新开关默认关闭并同步接入 CLI、Web 与 SWE-bench（详细设计见 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md) 与 [DESIGN_HISTORY.md](DESIGN_HISTORY.md)）：
 
 | 批次 | 核心交付 | 离线 / 集成验收结果 |
 | --- | --- | --- |
@@ -61,7 +162,7 @@
 
 ## 5. Harness Phase 1–4、Terminal-Bench 4.1 评测体系与 Critic Phase 1（2026-11-25 ~ 12-06）
 
-详细设计见 [07_DETAILS.md](07_DETAILS.md#模块六评测体系tb-41-演进与-fresh-context-critic)，逐题实测数据见 [TB4.1_EVAL.md](../TB4.1_EVAL.md) 与 [TB4.1_SUBSET.md](../TB4.1_SUBSET.md)。
+详细设计见 [DESIGN_HISTORY.md](DESIGN_HISTORY.md#模块六评测体系tb-41-演进与-fresh-context-critic)，逐题实测数据见 [TB4.1_EVAL.md](../TB4.1_EVAL.md) 与 [TB4.1_SUBSET.md](../TB4.1_SUBSET.md)。
 
 | 日期 / 提交 | 节点 | 核心实现 | 实测 / 回归结论 |
 | --- | --- | --- | --- |
@@ -82,7 +183,7 @@
 
 ## 6. 安全边界与联合恢复基线 P0.1–P0.2（2026-12-06，`b502aae` / `9ccdaec` / `16e90e2`）
 
-完成原 P0–P2 安全与可靠性规划（详细设计见 [07_DETAILS.md](07_DETAILS.md#模块五工具安全边界权限授权沙箱隔离与联合恢复)）中全部两项 P0 门禁：
+完成原 P0–P2 安全与可靠性规划（详细设计见 [DESIGN_HISTORY.md](DESIGN_HISTORY.md#模块五工具安全边界权限授权沙箱隔离与联合恢复)）中全部两项 P0 门禁：
 
 - **P0.1 权限边界、配置来源与安全矩阵**：
   - CLI `run`/`chat`/`resume` 默认忽略目标仓库未授信 `stellarweaver.toml` 配置项并提示被忽略字段，显式提供 `--config`（指定操作者配置）与 `--trust-workspace`（授信工作区及扩展）；对实际加载的配置、策略、凭据与扩展路径启用精确写保护。
@@ -149,14 +250,14 @@
 
 ## 11. 历史规划与审查文档整合处置表
 
-下表记录 2026-12-19 完成吸收与精简的历史规划、复盘及验收文档处置去向（已删除的 4 份 12 月规划原稿均保留于 Git 历史，全部核心设计思想已整合至 [07_DETAILS.md](07_DETAILS.md)）：
+此表保留 12 月 19 日的规划编号。具体历史版本可从[原稿索引](README.md#sources)调取。
 
 | 原文档 | 处置状态 | 已实现部分去向 | 未完成 / 暂缓部分去向 |
 | --- | --- | --- | --- |
-| [05_SECURITY_REPAIR_PLAN.md](05_SECURITY_REPAIR_PLAN.md) / [05_SECURITY_EVAL_DRAFT.md](05_SECURITY_EVAL_DRAFT.md) | **原样保留于 `archive/`** | M0–M10 并入本文 §2 及 [07_DETAILS.md](07_DETAILS.md) | 外部安全套件与受限联网沙箱/跨语言索引并入 [07_DETAILS.md](07_DETAILS.md) 与 [ROADMAP.md](../ROADMAP.md) |
-| [06_PIPELINE_OPTIMIZATION.md](06_PIPELINE_OPTIMIZATION.md) | **原样保留于 `archive/`** | N0–N6 并入本文 §3 及 [07_DETAILS.md](07_DETAILS.md) | 热容器受控写回与宿主通配取舍写入 [07_DETAILS.md](07_DETAILS.md) |
-| `StellarWeaver_Harness_Roadmap.md` | 已吸收并删除 | Phase 1–4 与增量项并入本文 §5 及 [07_DETAILS.md](07_DETAILS.md) | 跳过的 Phase 3b / PTY 列入 [ROADMAP.md](../ROADMAP.md#暂缓与不列入当前路线图的事项)；63 题全量见 `ROADMAP.md` A6 |
-| `HARNESS_P0_P2_PROJECT_PLAN.md` | 已吸收并删除 | P0.1 / P0.2 并入本文 §6 及 [07_DETAILS.md](07_DETAILS.md) | P0.3→A1、P1.1→A2、P1.2→A3、P1.3→B5、P1.4→A4、P2.1→C2、P2.2→A5，统一收口至 [ROADMAP.md](../ROADMAP.md) |
-| `HARNESS_REVIEW_2026-12-12.md` | 已吸收并删除 | 排名 1/2/5 与 Web Batch 1 已落地项并入本文 §7–§8，五大 Harness 借鉴并入 [07_DETAILS.md](07_DETAILS.md) | 其余未推进项并入 [ROADMAP.md](../ROADMAP.md)（A1/A3/A4/B1–B5），不投入项列入文末暂缓清单 |
-| `HARNESS_STABILITY_P1_NEON_2026-12-17.md` | 已吸收并删除 | 9 项 P1.0–P1.2 修复并入本文 §8 及 [07_DETAILS.md](07_DETAILS.md) | LSP 隔离→C1、生产行为指纹→C3，列入 [ROADMAP.md](../ROADMAP.md) |
-| [07_ACCEPTANCE.md](07_ACCEPTANCE.md) | **原样保留于 `archive/`** | 保留 M0–M10 至 2026-12-19 完整原始验收证据本 | 根目录重开 [ACCEPTANCE.md](../ACCEPTANCE.md) 记录 2026-12-20 起的新周期验收 |
+| [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md) / [05_SECURITY_EVAL_DRAFT.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_EVAL_DRAFT.md) | 已提炼至设计沿革 | M0–M10 并入本文 §2 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | 外部安全套件与受限联网沙箱/跨语言索引并入 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) 与 [ROADMAP.md](../ROADMAP.md) |
+| [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md) | 已提炼至设计沿革 | N0–N6 并入本文 §3 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | 热容器受控写回与宿主通配取舍写入 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) |
+| `StellarWeaver_Harness_Roadmap.md` | 已吸收并删除 | Phase 1–4 与增量项并入本文 §5 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | 跳过的 Phase 3b / PTY 列入 [ROADMAP.md](../ROADMAP.md#暂缓与不列入当前路线图的事项)；63 题全量见 `ROADMAP.md` A6 |
+| `HARNESS_P0_P2_PROJECT_PLAN.md` | 已吸收并删除 | P0.1 / P0.2 并入本文 §6 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | P0.3→A1、P1.1→A2、P1.2→A3、P1.3→B5、P1.4→A4、P2.1→C2、P2.2→A5，统一收口至 [ROADMAP.md](../ROADMAP.md) |
+| `HARNESS_REVIEW_2026-12-12.md` | 已吸收并删除 | 排名 1/2/5 与 Web Batch 1 已落地项并入本文 §7–§8，五大 Harness 借鉴并入 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | 其余未推进项并入 [ROADMAP.md](../ROADMAP.md)（A1/A3/A4/B1–B5），不投入项列入文末暂缓清单 |
+| `HARNESS_STABILITY_P1_NEON_2026-12-17.md` | 已吸收并删除 | 9 项 P1.0–P1.2 修复并入本文 §8 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | LSP 隔离→C1、生产行为指纹→C3，列入 [ROADMAP.md](../ROADMAP.md) |
+| [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md) | 保留全部验收记录，修复链接 | 保留 M0–M10 至 2026-12-19 完整原始验收证据本 | 根目录重开 [ACCEPTANCE.md](../ACCEPTANCE.md) 记录 2026-12-20 起的新周期验收 |

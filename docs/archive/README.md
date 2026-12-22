@@ -1,19 +1,34 @@
-# 历史实施方案与归档文档
+# 工程归档
 
-本目录收录已完成的原始规划方案、阶段进度、差距审计和历史评测证据。现行操作与模块说明见[项目文档](../README.md)。
+| 查阅目的 | 资料 |
+|---|---|
+| 按时间查找阶段成果、提交、CLI 的 25 项验收和 G0–G5 交付 | [开发历史](HISTORY.md) |
+| 按模块理解设计取舍、安全夹具、修复指标和流水线约束 | [设计沿革](DESIGN_HISTORY.md) |
+| 检查截至 2026-12-19 的逐批原始记录与已知限制 | [验收记录](ACCEPTANCE_2026-12-19.md) |
+| 追溯三题小试、独立审查、二审与 Fast19 V2 的实证 | [Critic 设计](TB41_CRITIC_DESIGN.md) |
 
-| 文档 | 范围 |
-| --- | --- |
-| [**已实现改进统一总账（截至 2026-12-19）**](07_SUMMARY.md) | 汇总立项至 2026-12-19 的全部已落地改动（CLI/Web、M0–M10、N 阶段、Phase 1–4、TB 4.1、Critic Phase 1、安全与恢复 P0.1–P0.2、稳定性加固、多模型与搜索、P2.1 离线回归）及历史原稿处置对照。 |
-| [**详细设计思想与演进全录（截至 2026-12-19）**](07_DETAILS.md) | 融合 7 份核心规划、调研与验收文档，去重后按六大模块重组（36 项已应用 `☑` / 22 项未应用 `☒`）并附外部主流 Harness 借鉴对照速查。 |
-| [Harness 实施与验收历史原稿（至 2026-12-19）](07_ACCEPTANCE.md) | 2026-12-19 归档前的完整逐阶段原始验收证据本（原样留存，根目录已重开新周期台账）。 |
-| [开发进度](PROGRESS.md) | 按时间线记录自 CLI M0–M5、Web G0–G5 至 2026-12-19 各阶段交付与验收摘要。 |
-| [执行流水线优化方案](06_PIPELINE_OPTIMIZATION.md) | 围绕多处编辑、跨文件原子写回、并发读、增量快照、导航加速与子 Agent 探索的 N 阶段流水线优化规划（已交付）。 |
-| [安全边界与证据驱动修复总方案](05_SECURITY_REPAIR_PLAN.md) | 2026-11-21 制定的 M0–M10 安全边界、评测闸门与证据驱动修复完整方案（已交付）。 |
-| [评测先行与安全增强初稿](05_SECURITY_EVAL_DRAFT.md) | 早期以评测驱动安全边界落地的规划初稿。 |
-| [Harness 差距审计](04_GAP_AUDIT.md) | 2026-11-20 早期源码能力核对与外部工作流比较。 |
-| [SWE-bench Lite 原始实施方案](03_SWEBENCH_PLAN.md) | 原始阶段设计、接口草案、消融与工作台验收要求。 |
-| [Web 工作台实施方案（G0–G5）](02_WEB_PLAN.md) | G0–G5 的立项方案、数据模型与分阶段验收条件。 |
-| [CLI 实现规范与 V1 验收（M0–M5）](01_CLI.md) | M0–M5 原始设计要求、25 条 V1 最终验收清单及文末实际验收核对。 |
+12 月 20 日起的交付见[当前验收](../ACCEPTANCE.md)。执行命令请查[使用说明](../USAGE.md)和[评测指南](../EVALUATION.md)，历史规划中的命令和配置以当时的版本为准。
 
-当前复现命令、统一协议与评测指南见[评测体系](../EVALUATION.md)；未推进与演进规划见[后续路线图](../ROADMAP.md)；新周期实施与验收记录见[Harness 实施与验收](../ACCEPTANCE.md)。
+<a id="sources"></a>
+
+## 原稿与现行位置
+
+左列固定到整理前的提交 `96a6725`。离线可在仓库根目录用 `git show 96a6725:docs/archive/01_CLI.md` 查阅同版原文，替换冒号后的文件路径即可。
+
+| 原文 | 保留内容与去向 |
+|---|---|
+| [01_CLI.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/01_CLI.md) | [CLI 规范及 V1 逐条核对](HISTORY.md) |
+| [02_WEB_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/02_WEB_PLAN.md) | [Web G0–G5 方案](HISTORY.md) |
+| [03_SWEBENCH_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md) | [SWE 实验与消融设计](../SWEBENCH_EVAL.md) |
+| [04_GAP_AUDIT.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/04_GAP_AUDIT.md) | [11 月 20 日差距审计](HISTORY.md) |
+| [05_SECURITY_EVAL_DRAFT.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_EVAL_DRAFT.md) | [安全评测草案](DESIGN_HISTORY.md#safety) |
+| [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md) | [安全与证据驱动修复](DESIGN_HISTORY.md#safety) |
+| [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md) | [执行流水线 N0–N6](DESIGN_HISTORY.md#pipeline) |
+| [07_ACCEPTANCE.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/07_ACCEPTANCE.md) | [原始验收证据](ACCEPTANCE_2026-12-19.md) |
+| [07_DETAILS.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/07_DETAILS.md) | [六模块设计与外部对照](DESIGN_HISTORY.md) |
+| [07_SUMMARY.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/07_SUMMARY.md) | [已落地总账](HISTORY.md) |
+| [PROGRESS.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/PROGRESS.md) | [分阶段进度](HISTORY.md) |
+| [TB41_CRITIC_ALWAYS_REPORT_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_ALWAYS_REPORT_PLAN.md) | [Always Report 初版](TB41_CRITIC_DESIGN.md) |
+| [TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md) | [小试后 Evidence v2 方案](TB41_CRITIC_DESIGN.md#evidence-v2) |
+
+[原文档首页](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/README.md) · [旧归档目录](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/README.md) · [当前文档导航](../README.md)

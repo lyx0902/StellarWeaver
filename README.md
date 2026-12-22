@@ -22,7 +22,7 @@
 
 ### 当前进展
 
-截至 **2026-12-22**，CLI M0–M5、Web 工作台 G0–G16、Harness M0–M10、N 阶段（Batch 1–3）与上下文优化、Phase 1–4 与 Harbor 原生评测、Fresh-Context Critic `always_report` / `evidence_v2`、安全与联合恢复 P0.1–P0.2、Web/CLI 交付验收与软预算 P0、全仓四域稳定性/安全/性能/CI 加固及跨版本评测行为一致性离线回归门禁均已完成验证（评测行为回归 `@pytest.mark.eval_regression` **`158 passed, 1 skipped`**，11/11 冻结基线零漂移，130 源码文件 `mypy` 与 `ruff` 零报错）。完整历史交付明细已收口归档至 [07_SUMMARY.md](docs/archive/07_SUMMARY.md)。已完成基准实测与工程闭环如下：
+截至 **2026-12-22**，CLI M0–M5、Web 工作台 G0–G16、Harness M0–M10、N 阶段（Batch 1–3）与上下文优化、Phase 1–4 与 Harbor 原生评测、Fresh-Context Critic `always_report` / `evidence_v2`、安全与联合恢复 P0.1–P0.2、Web/CLI 交付验收与软预算 P0、全仓四域稳定性/安全/性能/CI 加固及跨版本评测行为一致性离线回归门禁均已完成验证（评测行为回归 `@pytest.mark.eval_regression` **`158 passed, 1 skipped`**，11/11 冻结基线零漂移，130 源码文件 `mypy` 与 `ruff` 零报错）。完整历史交付明细已收口归档至 [HISTORY.md](docs/archive/HISTORY.md)。已完成基准实测与工程闭环如下：
 - **Terminal-Bench 4.1 评测与工程闭环**（`terminal-minimal` 单 `bash` · DeepSeek Flash `max` · 512k）：
   - **多容器/高难专项与 A/B 基线**：5 题纯 CPU 冒烟官方通过 **`2/5（40.0%）`**（`kv-live-surgery` `6/6`、`payments-pipeline-fix` `3/3`，WAL 实报缓存 **`97.58%`**，标准价 `$3.094`）；在与 19 题子集不重叠的 4 道多容器/专项题中原始通过 **`2/4（50.0%）`**，优于同基座 Claude Code（`30.0%`，6/20）与 Ante（`25.0%`，1/4）。`completion_evidence_reminder` 4-Trial 开关对照成功拦截并修复 `vf2-speedup-networkx` 2 个交卷前必挂缺陷至 **`60/60`**（缓存 **`97.97%`**）。
   - **19 题公开标准子集首轮基线与旁路审计抓虫（`0b2480c`，2026-11-27–28）**：按第三方 `fast-agent` 19 题纯 CPU 单容器子集严格原样实测，`19/19` 零异常、零 OOM、零超时出分，首轮单次 `pass@1` 基线 **`5/19（26.3%）`**（Claude Code `5/5` 稳定题 **`4/4（100%）`** 全过、`mvcc-lsm-compaction` 反超 Ante；实报缓存 **`95.38%`**，美元标准价 `$10.48` / 谷期重算 ~¥34.92）。旁路只读 `PrefixCacheAuditor` 精准定位首轮隐性缺陷：单 `bash` 模式下 `RepairController.notes` 永久驻留导致 **`1,200` 次前缀分叉**，持久化工具消息存在 **`55%` 重复字节冗余**。
@@ -32,7 +32,7 @@
   - **透明双口径汇总**：在 `fast-agent` 19 题公开子集上，历史 `1017` 首轮单次基线为 `5/19`（跨多轮去重 `8/19`，含 4 题非重叠专项 23 题并集 `10/23`），最新 **`1214` V2 单次实测已达 `13/19（68.4%）`**；详见 [TB 4.1 23 题档案](docs/TB4.1_SUBSET.md)、[TB 4.1 V2 评测报告](docs/TB4.1_EVAL-V2.md) 与 [TB 4.1 V1 历史报告](docs/TB4.1_EVAL.md)。
 - **SWE-bench Lite `dev` 全量 23 题（已收官归档）**（`full` · DeepSeek Flash Thinking High · 200k）：23/23 产出合法补丁，原始通过 **9/23（39.1%）**，剔除 8 题上游镜像损坏后有效通过 **9/15（60.0%）**，Prefix Cache 86.67%、闲时均摊 **¥0.20 / 题**；不再推进 `test` 300 题。
 
-[当前实现与验收](docs/ACCEPTANCE.md#当前实现进度核对) · [2026-12 改进总账](docs/archive/07_SUMMARY.md) · [演进路线图](docs/ROADMAP.md) · [评测体系指南](docs/EVALUATION.md) · [TB 4.1 23 题档案](docs/TB4.1_SUBSET.md) · [TB 4.1 V2 评测报告](docs/TB4.1_EVAL-V2.md) · [TB 4.1 V1 历史报告](docs/TB4.1_EVAL.md) · [SWE-bench dev 23 题报告](docs/SWEBENCH_EVAL.md)
+[当前实现与验收](docs/ACCEPTANCE.md#当前实现进度核对) · [2026-12 改进总账](docs/archive/HISTORY.md) · [演进路线图](docs/ROADMAP.md) · [评测体系指南](docs/EVALUATION.md) · [TB 4.1 23 题档案](docs/TB4.1_SUBSET.md) · [TB 4.1 V2 评测报告](docs/TB4.1_EVAL-V2.md) · [TB 4.1 V1 历史报告](docs/TB4.1_EVAL.md) · [SWE-bench dev 23 题报告](docs/SWEBENCH_EVAL.md)
 
 ## 工作原理
 
@@ -158,7 +158,7 @@ CLI 恢复时按文件哈希核对中断前后的写入状态。已启动而结�
 ### 执行观察、追问与扩展
 
 - **运行中调整任务。** Web 的「立即补充」与「排队追问」以及 CLI `chat` 的并发 `/steer`、`/queue`、`/unqueue`、`/cancel` 可在任务执行期间实时纠偏或排队安排下一轮，已启动操作安全收尾、未启动旧计划自动跳过，CLI 与终端审批自动协调输入焦点。配合运行中实时任务计划（`update_plan`）与纯只读实时 Diff 聚合，可在任务尚未结束时及时查看进度、改动和验证状态。[操作与限制](docs/USAGE.md#运行中补充与排队追问)
-- **交卷前复核与写后语义诊断。** 可选开启 `requirement_completion_gate`（基于公开需求与真实执行收据的一次性交卷复核）和 `post_edit_lsp_diagnostics`（Python/TypeScript stdio LSP 增量写后语义诊断，过滤已有报错并在无语言服务器时无阻塞降级）。Web 实验看板同步展示 Terminal-Bench Critic 的回传策略、已验证告警、复核开销与估算费用。[开关速查](docs/USAGE.md#harness-增强开关速查)
+- **交卷前复核与写后语义诊断。** 可选开启 `requirement_completion_gate`（基于公开需求与真实执行收据的一次性交卷复核）和 `post_edit_lsp_diagnostics`（Python/TypeScript stdio LSP 增量写后语义诊断，过滤已有报错并在无语言服务器时无阻塞降级）。Web 实验看板同步展示 Terminal-Bench Critic 的回传策略、已验证告警、复核开销与估算费用。[开关速查](docs/USAGE.md#harness-增强能力与开关速查)
 
 - **过程可回看。** 浏览器用 SSE 接收可见回复、审批状态和工具事件，重连时从最后已处理的 `seq` 补读。运行结束后可以展开已折叠的工具过程，查看日志、检查结果、最近输入量及模型用量。
 - **追问复用可核查证据。** 带历史续接时，后端提取最近最多八轮完成的常规问答，再附上文件、检查结果和技能版本。文件哈希或测试快照变化后，原记录会标注为旧证据。从新提示开始时跳过问答和普通证据，项目线程仍复用 worktree。
@@ -310,11 +310,8 @@ StellarWeaver/
 
 | 文档 | 内容 |
 | --- | --- |
-| [项目文档导航](docs/README.md) | 能力总览、修复流程演示与文档阅读顺序。 |
-| [使用与部署](docs/USAGE.md) | CLI 操作、Harness 增强开关速查、Web 工作台、Compose 与团队身份配置。 |
-| [架构与调用链](docs/ARCHITECTURE.md) | 工作台架构、共享运行时、模型、工具、隔离与交付流程。 |
-| [数据库与持久化](docs/DATABASE.md) | PostgreSQL 与 SQLite 的结构、职责、迁移和恢复。 |
-| [工具授权与安全](docs/SECURITY.md) | 信任边界、L0–L3 风险分级、作用域授权复用、审批与本地安全夹具。 |
-| [评测体系与运行器指南](docs/EVALUATION.md) · [TB 4.1 23 题档案](docs/TB4.1_SUBSET.md) · [TB 4.1 V2 评测报告](docs/TB4.1_EVAL-V2.md) · [TB 4.1 V1 历史](docs/TB4.1_EVAL.md) · [SWE-bench dev（已归档）](docs/SWEBENCH_EVAL.md) | 复现入口、Harbor TB 4.1 与 SWE-bench Lite 双评测器参数流程、19+4=23 题标杆对照（含 `1214` 官方榜单）、V2 19 题 `13/19` 报告及历史归因。 |
-| [Harness 实施与验收](docs/ACCEPTANCE.md) · [演进路线图](docs/ROADMAP.md) · [2026-12 改进总账](docs/archive/07_SUMMARY.md) | 当前实现核对、新周期验收台账、未推进路线图（主线 A/B/C）与截至 2026-12-19 的完整已落地改进总账。 |
-| [历史归档索引](docs/archive/README.md) | 已完成规划方案（含 M0–M10、N 阶段、Phase 1–4、P0–P2 与 2026-12 深度复盘原稿）及历史验收原稿。 |
+| [项目文档导航](docs/README.md) | 按使用、评测和开发任务选择阅读入口。 |
+| [使用与部署](docs/USAGE.md) · [架构](docs/ARCHITECTURE.md) · [数据库](docs/DATABASE.md) · [安全](docs/SECURITY.md) | 操作手册、运行时、持久化与权限边界。 |
+| [评测指南](docs/EVALUATION.md) · [TB 4.1 V2](docs/TB4.1_EVAL-V2.md) · [SWE-bench Lite](docs/SWEBENCH_EVAL.md) | 离线回归、复现协议与评测结果。 |
+| [验收记录](docs/ACCEPTANCE.md) · [路线图](docs/ROADMAP.md) | 当前进度与后续方向。 |
+| [历史归档索引](docs/archive/README.md) | 开发历史、设计取舍、分批验收、Critic 演进及各版原稿。 |

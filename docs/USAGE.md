@@ -40,7 +40,7 @@ uv run --offline python -m stellarweaver.demo
 
 默认 provider 为可脚本化的 FakeModel。使用真实模型时，将仓库根目录的 [.env.example](../.env.example) 复制为 `.env`，设置 `STELLARWEAVER_API_KEY`。用 [配置模板](../stellarweaver.example.toml) 生成配置后，通过 `--config <路径>` 显式选择。`run`、`chat` 与 `resume` 默认忽略目标工作区的 `stellarweaver.toml` 配置项并提示被忽略的字段。确认该工作区可信时，也可以传 `--trust-workspace` 接受其配置及相应的扩展信任范围。进程环境优先于 dotenv。`--env-file` 可显式选择凭据文件。普通 CLI 启动时优先查找启动目录的 `.env`，再按配置回退到工作区。
 
-`doctor` 显示配置来源和工作区保护范围。CLI 会话保留配置来源、摘要及能力快照，便于核对启动和恢复时的实际边界。编辑工具保护 `stellarweaver.toml`，实际加载的配置、策略、凭据和扩展配置在工作区内还会做精确路径保护。 [权限矩阵与验收](archive/07_ACCEPTANCE.md#p01-权限边界与-p02-恢复验收2026-12-06)
+`doctor` 显示配置来源和工作区保护范围。CLI 会话保留配置来源、摘要及能力快照，便于核对启动和恢复时的实际边界。编辑工具保护 `stellarweaver.toml`，实际加载的配置、策略、凭据和扩展配置在工作区内还会做精确路径保护。 [权限矩阵与验收](archive/ACCEPTANCE_2026-12-19.md#p01-权限边界与-p02-恢复验收2026-12-06)
 
 ```powershell
 uv run stellarweaver doctor --check-model --provider deepseek --env-file .env
@@ -76,7 +76,7 @@ uv run stellarweaver resume SESSION_ID --provider deepseek --env-file .env --pro
 
 `read-only` 供源码阅读。`ask` 按策略请求确认。`workspace-edit` 允许受控文件编辑，命令仍走相应授权规则。需要交互批准的操作在无 TTY 时停止。本地 stdio MCP 的发现、调用及关闭流程由[集成测试](../tests/integration/test_mcp_extensions.py)覆盖。配置字段见[示例配置](../stellarweaver.example.toml)，加载与协议边界见[架构](ARCHITECTURE.md#模型上下文与扩展)。
 
-在 Git 工作区可使用 `[execution]` 的 `backend = "docker"` 和固定本地镜像启用断网沙箱。设置 `allow_argv = true` 才会向模型公开沙箱里的通用命令工具，命令仍需授权。`[harness]` 可单独开启开发工具、Python 代码导航和修复反馈。工作台与评测的开关及验证口径见 [M5–M8 验收](archive/07_ACCEPTANCE.md#m5-m8-沙箱与修复工具2026-11-21)。
+在 Git 工作区可使用 `[execution]` 的 `backend = "docker"` 和固定本地镜像启用断网沙箱。设置 `allow_argv = true` 才会向模型公开沙箱里的通用命令工具，命令仍需授权。`[harness]` 可单独开启开发工具、Python 代码导航和修复反馈。工作台与评测的开关及验证口径见 [M5–M8 验收](archive/ACCEPTANCE_2026-12-19.md#m5-m8-沙箱与修复工具2026-11-21)。
 
 需要用工作台验证 StellarWeaver 自身时，可从仓库根目录构建专用镜像。镜像包含锁定的项目依赖、pytest、pytest-asyncio 和 Ruff。执行时从任务快照读取源码，pytest 只显式加载镜像中安装的异步插件，容器保持断网。
 
@@ -175,7 +175,7 @@ $publishedReport = 'D:/path/to/experiment-root/reports/tb41-run.json'
 uv run --locked --offline --extra web python -m stellarweaver.web.terminal_experiments $job $publishedReport
 ```
 
-[工作台验收](archive/07_ACCEPTANCE.md#web-工作台五项改进2026-12-02)
+[工作台验收](archive/ACCEPTANCE_2026-12-19.md#web-工作台五项改进2026-12-02)
 
 ## 本机 Compose
 
