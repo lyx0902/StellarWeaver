@@ -283,7 +283,7 @@ def settle(journal: PgJournal, conn: Connection, success: bool) -> None:
     first = (
         conn.execute(
             text("""
-        SELECT i.id::text,i.content,r.provider,r.model,r.reasoning_effort,r.mode,r.context_window_tokens,
+        SELECT i.id::text,i.content,r.web_snapshot,r.provider,r.model,r.reasoning_effort,r.mode,r.context_window_tokens,
                s.workspace_id::text,s.isolated,r.member_id::text AS member,
                r.member_id IS NULL OR m.role IN ('admin','member') AS writable
         FROM sw.run_inputs i JOIN sw.runs r ON r.id=i.waiting_on
@@ -323,6 +323,10 @@ def settle(journal: PgJournal, conn: Connection, success: bool) -> None:
                     context_window_tokens=first["context_window_tokens"],
                     model=first["model"],
                     reasoning_effort=first["reasoning_effort"],
+                    web_snapshot={**first["web_snapshot"], "source": "session"}
+                    if first["web_snapshot"] and first["web_snapshot"].get("source")
+                    else first["web_snapshot"],
+                    soft_budget=(first["web_snapshot"] or {}).get("budget") or None,
                     transaction=conn,
                 )
                 if not created:

@@ -13,8 +13,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from stellarweaver.domain import JSONDict
+from stellarweaver.tools.web_search import configured_tavily_api_key
 from stellarweaver.tools.workspace import ToolError
-from stellarweaver.web import db, local_accounts
+from stellarweaver.web import db, local_accounts, preferences
 from stellarweaver.web.execution import execute
 from stellarweaver.web.history import restore_workspace
 from stellarweaver.web.isolation import DockerRunner, Isolation, saved_worktree, task_worktree
@@ -203,6 +204,25 @@ def _execute_claimed(
     key_map = {k: v for k, v in (api_keys or {}).items() if isinstance(v, str) and v.strip()}
     if api_key and api_key.strip() and provider not in key_map:
         key_map[provider] = api_key.strip()
+    web_snapshot = job.get("web_snapshot")
+    tavily_key = None
+    model_error = None
+    if web_snapshot and provider != "fake":
+        versions = web_snapshot["key_versions"]
+        member = str(job["member_id"])
+        chosen = str(job["provider"])
+        keys = preferences.read(engine, tenant, member)["web_secrets"] if versions else {}
+        try:
+            if chosen in versions:
+                key_map[chosen] = (
+                    preferences.credential(keys, versions, tenant, member, chosen, None) or ""
+                )
+            if web_snapshot["tavily"]:
+                tavily_key = preferences.credential(
+                    keys, versions, tenant, member, "tavily", configured_tavily_api_key()
+                )
+        except ValueError:
+            model_error = "CREDENTIAL_CHANGED"
     worker_providers = available_web_providers(provider, api_keys=key_map)
     if provider != "fake":
         worker_providers = frozenset(p for p in worker_providers if p == "fake" or key_map.get(p))
@@ -211,8 +231,7 @@ def _execute_claimed(
     job_effort = job.get("reasoning_effort")
     resolved_model: str | None = None
     resolved_effort: str | None = None
-    model_error = None
-    if job["review"] is None and job["undo"] is None:
+    if model_error is None and job["review"] is None and job["undo"] is None:
         try:
             job_provider, resolved_model, resolved_effort = resolve_selection(
                 provider,
@@ -228,8 +247,22 @@ def _execute_claimed(
         if not model_error and job_provider != "fake" and not key_map.get(job_provider):
             model_error = "MODEL_UNAVAILABLE"
     else:
-        if job_provider not in worker_providers:
+        if model_error is None and job_provider not in worker_providers:
             model_error = "WORKER_CONFIGURATION_MISMATCH"
+    if web_snapshot and web_snapshot.get("commands") and not chat:
+        from dataclasses import replace
+
+        chosen_commands = tuple(tuple(cmd) for cmd in web_snapshot["commands"])
+        if not isolation or not set(chosen_commands) <= set(isolation.commands):
+            model_error = "WORKER_CONFIGURATION_MISMATCH"
+        else:
+            isolation = replace(isolation, commands=chosen_commands)
+    owner_project = bool(
+        local
+        and job["member_id"] == str(local.legacy_member)
+        and tenant == str(local.legacy_tenant)
+        and not chat
+    )
     configured = (
         root is not None
         and root.is_dir()
@@ -250,16 +283,43 @@ def _execute_claimed(
             if fork is not None:
                 snapshot = job.get("fork_snapshot")
                 if not isinstance(snapshot, dict):
-                    raise ToolError("FORK_SNAPSHOT_UNAVAILABLE", "The round snapshot is unavailable.")
+                    raise ToolError(
+                        "FORK_SNAPSHOT_UNAVAILABLE", "The round snapshot is unavailable."
+                    )
                 root = restore_workspace(
-                    state_dir, tenant, job["session_id"], fork["session_id"], fork["run_id"], snapshot
+                    state_dir,
+                    tenant,
+                    job["session_id"],
+                    fork["session_id"],
+                    fork["run_id"],
+                    snapshot,
                 )
             elif job["continuation"] is not None:
                 root = saved_worktree(state_dir, tenant, job["session_id"])
             else:
                 if job["review"] is not None:
                     root = saved_worktree(state_dir, tenant, job["review"]["session_id"])
-                root = task_worktree(state_dir, tenant, job["session_id"], root)
+                if (
+                    owner_project
+                    and web_snapshot
+                    and web_snapshot.get("source") == "local"
+                    and not job["review"]
+                ):
+                    from functools import partial
+
+                    from stellarweaver.web.writeback import seed
+
+                    root = task_worktree(
+                        state_dir,
+                        tenant,
+                        job["session_id"],
+                        root,
+                        initialize=partial(
+                            seed, root, untracked=web_snapshot.get("untracked", False)
+                        ),
+                    )
+                else:
+                    root = task_worktree(state_dir, tenant, job["session_id"], root)
         except ToolError as exc:
             setup_error = exc.code
         except (OSError, ValueError):
@@ -279,6 +339,8 @@ def _execute_claimed(
         chat=chat,
         snapshot_enabled=configured and not chat and job["isolated"] and job["review"] is None,
     )
+    if owner_project and web_snapshot and not job["undo"] and not job["review"] and job["isolated"]:
+        journal.writeback_policy = web_snapshot.get("delivery", "isolated")
     journal.append_event("run.claimed", {})
     if not configured or setup_error is not None:
         journal.finish_run(
@@ -312,6 +374,8 @@ def _execute_claimed(
             context_window_tokens=job["context_window_tokens"],
             model_name=resolved_model,
             reasoning_effort=resolved_effort,
+            web_snapshot=web_snapshot,
+            tavily_key=tavily_key,
         )
 
 
@@ -354,9 +418,13 @@ def run_team_worker(
     with db.service_lock(engine, queued=True, worker=True) as lease:
         for tenant in order:
             recover_interrupted(engine, tenant, include_claimed=True, state_dir=state_dir)
-        with ThreadPoolExecutor(
-            max_workers=slots, thread_name_prefix="stellarweaver-job"
-        ) as workers:
+        with (
+            ThreadPoolExecutor(
+                max_workers=slots, thread_name_prefix="stellarweaver-job"
+            ) as workers,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="web-probe") as probes,
+        ):
+            probe: Future[None] | None = None
             try:
                 while not shutdown.is_set():
                     if monotonic() >= next_refresh:
@@ -381,6 +449,10 @@ def run_team_worker(
                                 except Exception:
                                     logger.exception("Stale job sweep failed for tenant=%s", tenant)
                             next_stale_sweep = monotonic() + 30.0
+                        if provider!="fake" and (probe is None or probe.done()):
+                            if probe and probe.exception():
+                                logger.warning("Web credential check failed")
+                            probe=probes.submit(preferences.process_probes, engine, tuple(order), key_map)
                         next_refresh = monotonic() + 1
                     for future in tuple(running):
                         if future.done():

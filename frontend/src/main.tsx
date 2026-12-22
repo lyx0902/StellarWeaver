@@ -5,6 +5,7 @@ import { InputQueue } from './input-queue'
 import type { RunInput } from './api'
 import { ErrorBoundary } from './error-boundary'
 import { ApprovalCard, ContextMeter, Turn, runLabel } from './conversation'
+import { WritebackNotice } from './writeback'
 import { BudgetEditor, type Targets } from './acceptance'
 import { Inspector, type InspectorTab } from './inspector'
 import { extractLiveDiff } from './plan'
@@ -16,16 +17,16 @@ import './style.css'
 
 const AdminPanel = lazy(() => import('./admin').then(m => ({ default: m.AdminPanel })))
 const SkillsPage = lazy(() => import('./skills').then(m => ({ default: m.SkillsPage })))
-const CliRecordPreview = lazy(() => import('./handoff').then(m => ({ default: m.CliRecordPreview })))
+const SettingsPage = lazy(() => import('./settings'))
 const ExperimentPage = lazy(() => import('./experiment').then(m => ({ default: m.ExperimentPage })))
 
 const tokenKey = 'stellarweaver.local-token'
 const widthKey = 'stellarweaver.inspector-width'
 const readRunId = () => new URLSearchParams(location.search).get('run') ?? ''
-type WorkbenchView = 'conversation' | 'experiments' | 'skills'
+type WorkbenchView = 'conversation' | 'experiments' | 'skills' | 'settings'
 function readView(): WorkbenchView {
   const value = new URLSearchParams(location.search).get('view')
-  return value === 'experiments' || value === 'skills' ? value : 'conversation'
+  return value === 'settings' || value === 'experiments' || value === 'skills' ? value : 'conversation'
 }
 const clampWidth = (width: number) => Math.min(680, Math.max(330, width))
 
@@ -39,7 +40,6 @@ function App() {
   const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null)
   const [browserSession, setBrowserSession] = useState(false)
   const [showAdmin, setShowAdmin] = useState(false)
-  const [showCliRecord, setShowCliRecord] = useState(false)
   const [forkTarget, setForkTarget] = useState<Run | null>(null)
   const [view, setView] = useState(readView)
   const [listing, setListing] = useState<Workspaces | null>(null)
@@ -93,7 +93,11 @@ function App() {
   const currentProject = listing?.workspaces.find(item => item.id === selectedWorkspace)
   const chatWorkspace = listing?.workspaces.find(item => item.kind === 'chat')
   const chatting = currentProject?.kind === 'chat'
-  const mode = listing?.repair_enabled && !chatting ? selectedMode ?? run?.mode ?? 'auto' : 'read-only'
+  const projectPrefs = listing?.project_preferences?.[selectedWorkspace ?? '']
+  const defaults = projectPrefs ?? listing?.preferences
+  const modelListing = projectPrefs && listing ? { ...listing, default_model: projectPrefs.model ?? listing.deployment_model ?? listing.default_model,
+    models: listing.models?.map(m => ({ ...m, default_thinking: projectPrefs.efforts?.[m.id] ?? listing.deployment_efforts?.[m.id] ?? m.default_thinking })) } : listing
+  const mode = listing?.repair_enabled && !chatting ? selectedMode ?? run?.mode ?? defaults?.mode ?? 'auto' : 'read-only'
   const sameMode = Boolean(run?.isolated) === Boolean(!chatting && listing?.isolated)
   const canContinue = Boolean(threadWorkspace && sameMode && !run?.is_review && run?.can_continue !== false)
   const recovery = Boolean(run && latestIsKnown &&
@@ -109,7 +113,7 @@ function App() {
     && !stopping && !run.is_undo && !activeThread?.archived
   const canQueue = accepting && Boolean(run?.job_state)
   const active = latestStatus === 'active'
-  const selection = useModelSelection(listing, newest ?? run)
+  const selection = useModelSelection(modelListing, newest ?? run)
   const canSend = Boolean(selection.target) && writable && loaded && Boolean(selectedWorkspace) && (!runId || (canContinue && historyTurns.length > 0))
     && !activeThread?.archived && !needLatest && !active && (!recovery || acknowledged) && !submitting
   const currentReport = delivery?.run_id === runId ? delivery : null
@@ -166,6 +170,7 @@ function App() {
       .then(config => {
         if (!abort.signal.aborted) {
           setListing(config)
+          setContinuation(config.preferences?.history ?? 'history')
           setWorkspace(old => config.workspaces.some(item => item.id === old) ? old :
             config.workspaces.find(item => item.kind === 'chat')?.id ?? config.workspaces[0]?.id ?? '')
         }
@@ -332,7 +337,7 @@ function App() {
   }, [approval])
 
   useEffect(() => {
-    if (nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+    if (listing?.preferences?.auto_scroll !== false && nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
   }, [view, runId, events.length, historyTurns.length, approval?.id])
 
   useEffect(() => {
@@ -355,7 +360,7 @@ function App() {
       setError('')
       setPanel(null)
       setAcknowledged(false)
-      setContinuation('history')
+      setContinuation(listing?.preferences?.history ?? 'history')
       setMode(null)
       setStopping(false)
       setReconnecting(false)
@@ -363,7 +368,7 @@ function App() {
     }
     window.addEventListener('popstate', restore)
     return () => window.removeEventListener('popstate', restore)
-  }, [runId])
+  }, [runId, listing?.preferences?.history])
 
   function openRun(id: string, destination: InspectorTab | null = null, replace = false, keepDraft = false) {
     setShowNavigation(false)
@@ -387,7 +392,7 @@ function App() {
     setDelivery(null)
     setError('')
     setAcknowledged(false)
-    setContinuation('history')
+    setContinuation(listing?.preferences?.history ?? 'history')
     setMode(null)
     selection.reset()
     setStopping(false)
@@ -412,7 +417,7 @@ function App() {
     setSkillDraft(null)
     setMode(null)
     openRun('')
-    composer.current?.focus()
+    if (listing?.preferences?.focus !== false) requestAnimationFrame(() => composer.current?.focus())
   }
 
   async function connect(event: FormEvent) {
@@ -463,7 +468,6 @@ function App() {
     setSkillDraft(null)
     setMode(null)
     setShowAdmin(false)
-    setShowCliRecord(false)
     setForkTarget(null)
     setShowPicker(false)
     openRun('', null, true)
@@ -506,14 +510,17 @@ function App() {
     }
   }
 
-  useEffect(() => setTargets({}), [runId, selectedWorkspace])
+  useEffect(() => {
+    setTargets(Object.fromEntries(Object.entries(defaults?.budget ?? {}).filter(([,v]) => v != null)))
+    setContinuation(defaults?.history ?? 'history')
+  }, [runId, selectedWorkspace, defaults?.history, JSON.stringify(defaults?.budget)])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (accepting) return sendInput('steer')
     if (!canSend || !selection.target || !draft.trim()) return
     const payload = {
-      ...(Object.keys(targets).length ? {soft_budget: targets} : {}),
+      ...(Object.keys(targets).length || defaults?.budget && Object.values(defaults.budget).some(v => v != null) ? {soft_budget: targets} : {}),
       workspace_id: selectedWorkspace, prompt: draft.trim(), mode: chatting ? 'read-only' : mode,
       ...selection.target,
       ...(pickedSkills.length || skillDraft?.key === skillKey ? {
@@ -713,7 +720,8 @@ function App() {
     : activeThread?.title.split('\n')[0] ?? run?.thread_title ?? run?.prompt.split('\n')[0] ?? (chatting ? '普通对话' : '新任务')
   const inExperiments = view === 'experiments' && listing.experiment_available
   const inSkills = view === 'skills'
-  const showingConversation = !inExperiments && !inSkills
+  const inSettings = view === 'settings' && listing.settings_enabled
+  const showingConversation = !inExperiments && !inSkills && !inSettings
 
   return <main className={'workbench' + (panel && showingConversation ? ' panel-open' : '') + (showNavigation ? ' nav-open' : '')}
     style={{ '--inspector-width': width + 'px' } as React.CSSProperties}
@@ -736,11 +744,10 @@ function App() {
         {!threads.length && <p className="sidebar-empty">还没有线程。</p>}
       </nav>
       <div className="sidebar-footer">
-        {listing.experiment_available && <button type="button" className="sidebar-experiment"
-          aria-current={inExperiments ? 'page' : undefined} onClick={() => navigateView('experiments')}>实验记录</button>}
         <button type="button" className="sidebar-skills" aria-current={inSkills ? 'page' : undefined}
           onClick={() => navigateView('skills')}>Skills 库</button>
-        <button type="button" onClick={() => setShowCliRecord(true)}>查看 CLI 运行记录</button>
+        {listing.settings_enabled && <button type="button" aria-current={inSettings ? 'page' : undefined}
+          onClick={() => navigateView('settings')}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M2 7h5m4 0h11M2 17h11m4 0h5"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>设置</button>}
         <div className="sidebar-account">
           {listing.account?.role === 'admin' && <button className="account-audit" type="button"
             onClick={() => setShowAdmin(true)}>审计与用量</button>}
@@ -752,7 +759,15 @@ function App() {
       </div>
     </aside>
 
-    {inExperiments ? <Suspense fallback={<section className="conversation"><p className="muted" style={{ padding: 24 }}>正在加载实验记录…</p></section>}><ExperimentPage token={token} onOpenNavigation={() => setShowNavigation(true)}
+    {inSettings ? <Suspense fallback={<p>正在加载设置…</p>}><SettingsPage token={token} repair={listing.repair_enabled}
+      projects={listing.workspaces.filter(p => p.kind !== 'chat')} onSkills={() => navigateView('skills')}
+      onAudit={listing.account?.role === 'admin' ? () => setShowAdmin(true) : undefined}
+      onReturn={() => navigateView('conversation')} onMenu={() => setShowNavigation(true)}
+      onSaved={async () => {
+        const fresh = await api<Workspaces>(token, 'workspaces')
+        setListing(fresh)
+        if (!runId) { selection.reset(); setMode(null) }
+      }} /></Suspense> : inExperiments ? <Suspense fallback={<section className="conversation"><p className="muted" style={{ padding: 24 }}>正在加载实验记录…</p></section>}><ExperimentPage token={token} onOpenNavigation={() => setShowNavigation(true)}
       onReturn={() => navigateView('conversation')} /></Suspense> : inSkills ? <Suspense fallback={<section className="conversation"><p className="muted" style={{ padding: 24 }}>正在加载 Skills 库…</p></section>}><SkillsPage
         key={loaded ? selectedWorkspace : undefined} token={token} workspace={loaded ? selectedWorkspace : undefined}
         workspaceLabel={workspaceName} waitingForWorkspace={!loaded && !error} picks={pickedSkills}
@@ -797,7 +812,7 @@ function App() {
           <p>{chatting ? '直接开始对话。' : listing.isolated ? '新线程从仓库已提交的 HEAD 创建独立工作区。' : '选择项目，开始一个新任务。'}</p>
         </div>}
         <div className="chat-width">
-          {conversation.map(turn => <Turn key={turn.run_id} run={turn} focused={turn.run_id === runId}
+          {conversation.map(turn => <Turn collapse={listing.preferences?.collapse} key={turn.run_id} run={turn} focused={turn.run_id === runId}
             events={turn.run_id === runId ? visibleEvents : undefined}
             hasReport={Boolean(turn.has_report)} approval={turn.run_id === runId && approval && run?.status === 'active' && !stopping
               ? <ApprovalCard item={approval} busy={deciding} onDecision={decision => void decide(approval, decision)} /> : null}
@@ -834,6 +849,7 @@ function App() {
             editable={Boolean(accepting)} onRefresh={() => setInputRefresh(n => n + 1)}
             onRestore={body => { setDraft(previous => previous ? previous + '\n' + body : body); composer.current?.focus() }}
             onOpen={id => openRun(id)} />}
+          {run?.writeback && !active && <WritebackNotice key={runId} token={token} run={run} allowed={writable && canContinue && latestIsKnown} />}
           {writable && (!active || accepting) && !run?.is_review && <BudgetEditor
             key={runId + String(accepting)} runId={runId} events={visibleEvents} live={Boolean(accepting)}
             token={token} value={targets} change={setTargets} />}
@@ -867,7 +883,7 @@ function App() {
                 {stopping ? '正在取消…' : '取消运行'}</button>}
               <div className="composer-submit">
                 <ContextMeter events={visibleEvents} limit={run && run.status !== 'active'
-                  ? run.context_window_tokens ?? null : run?.context_window_tokens ?? listing.context_window_tokens} />
+                  ? run.context_window_tokens ?? null : run?.context_window_tokens ?? defaults?.window ?? listing.context_window_tokens} />
                 {canPickSkills && <ComposerSkills key={skillKey} token={token} workspace={selectedWorkspace}
                   picks={pickedSkills} onPick={chooseSkill} onLibrary={() => navigateView('skills')} />}
                 {listing.repair_enabled && !chatting && !active && <label className="inline-label composer-mode">
@@ -927,7 +943,7 @@ function App() {
         onReview={submitReview} onFeedback={submitFeedback} onPreflight={preflightReview} />
     </>}
     {showAdmin && <Suspense fallback={null}><AdminPanel token={token} onClose={() => setShowAdmin(false)} /></Suspense>}
-    {showCliRecord && <Suspense fallback={null}><CliRecordPreview onClose={() => setShowCliRecord(false)} /></Suspense>}
+
     {forkTarget && <ForkDialog listing={listing} run={forkTarget} allowRepair={listing.repair_enabled}
       onClose={() => setForkTarget(null)} onFork={(prompt, mode, target) => forkRun(forkTarget, prompt, mode, target)} />}
     {showPicker && <ProjectPicker onClose={() => setShowPicker(false)} onCreate={createProject} />}

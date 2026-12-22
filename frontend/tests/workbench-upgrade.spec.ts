@@ -112,36 +112,6 @@ test('paginates retained output, resets context, and forks the selected historic
   expect(submissions[1]).not.toHaveProperty('session_id')
 })
 
-test('previews CLI metadata locally without displaying absolute paths or the transcript', async ({ page }) => {
-  await page.route('**/api/v1/**', route => {
-    const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/auth/config')) return route.fulfill({ json: { password: true } })
-    if (path.endsWith('/workspaces')) return route.fulfill({ json: {
-      provider: 'fake', repair_enabled: false, context_window_tokens: 200000,
-      workspaces: [{ id: 'chat', kind: 'chat', label: '对话' }],
-    } })
-    if (path.endsWith('/threads') || path.endsWith('/runs')) return route.fulfill({ json: [] })
-    return route.abort()
-  })
-  await page.goto('/')
-  await page.getByRole('button', { name: '查看 CLI 运行记录' }).click()
-  const dialog = page.getByRole('dialog', { name: '查看 CLI 运行记录' })
-  const session_id = 'e'.repeat(32)
-  const source = { session_id, schema_version: 1, mode: 'historical', path: 'C:/private/session.sqlite3' }
-  const lines = [
-    { record_type: 'session', source, payload: { session_id, status: 'completed' } },
-    { record_type: 'message', source, payload: { role: 'user', content: 'private transcript' } },
-  ]
-  await dialog.getByLabel('CLI 记录').setInputFiles({ name: 'session.jsonl', mimeType: 'application/json',
-    buffer: Buffer.from(lines.map(line => JSON.stringify(line)).join('\n')) })
-  await expect(dialog.getByText(session_id)).toBeVisible()
-  await expect(dialog.getByText('已完成')).toBeVisible()
-  await expect(dialog).not.toContainText('private transcript')
-  await expect(dialog).not.toContainText('C:/private')
-  await dialog.getByLabel('CLI 记录').setInputFiles({ name: 'broken.jsonl', mimeType: 'application/json', buffer: Buffer.from('{') })
-  await expect(dialog.getByRole('alert')).toHaveText('文件包含无效的 JSONL。')
-})
-
 test('tracks effective settings and reverifies the whole stale candidate', async ({ page }) => {
   const run = { run_id: 'receipt-run', session_id: 'thread', workspace_id: 'project',
     status: 'completed', mode: 'repair', prompt: '更新候选', has_report: true, isolated: true }

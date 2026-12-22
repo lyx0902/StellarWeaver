@@ -465,6 +465,7 @@ def submit(
     reasoning_effort: str | None = None,
     implicit_model: bool = False,
     soft_budget: JSONDict | None = None,
+    web_snapshot: JSONDict | None = None,
     transaction: Connection | None = None,
 ) -> tuple[JSONDict, bool]:
     if fork_from_run_id is not None and (
@@ -492,6 +493,7 @@ def submit(
         "context_window_tokens": context_window_tokens,
         "member": member,
         "fork": None,
+        "web_snapshot": json.dumps(web_snapshot) if web_snapshot else None,
     }
     with (nullcontext(transaction) if transaction is not None else scoped(engine, tenant)) as conn:
         if (
@@ -695,10 +697,10 @@ def submit(
         conn.execute(
             text("""
             INSERT INTO sw.runs(tenant_id,id,session_id,request_key,prompt,provider,model,reasoning_effort,mode,continuation,
-                                review,member_id,skills,undo,context_window_tokens,fork)
+                                review,member_id,skills,undo,context_window_tokens,fork,web_snapshot)
             VALUES (:tenant,:id,:session,:key,:prompt,:provider,:model,:reasoning_effort,:mode,:continuation,
                     CAST(:review AS jsonb),:member,CAST(:skills AS jsonb),CAST(:undo AS jsonb),
-                    :context_window_tokens,CAST(:fork AS jsonb))
+                    :context_window_tokens,CAST(:fork AS jsonb),CAST(:web_snapshot AS jsonb))
         """),
             params,
         )
@@ -731,6 +733,7 @@ def snapshot(
                 text(f"""
             SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,r.created_at,
                 r.cancel_requested,r.inputs_closed,r.outcome,r.report IS NOT NULL AS has_report,
+                r.writeback-'before' AS writeback,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
                 s.workspace_id,s.isolated,s.next_seq AS through_seq,j.state AS job_state,
                 s.title AS thread_title,
@@ -836,7 +839,7 @@ def claim(
                 text("""
             SELECT r.id AS run_id,r.session_id,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,
                 r.continuation,r.review,r.skills,r.undo,r.context_window_tokens,
-                r.fork,source.workspace_snapshot AS fork_snapshot,
+                r.web_snapshot,r.fork,source.workspace_snapshot AS fork_snapshot,
                 s.workspace_id,s.isolated,r.member_id::text AS member_id
             FROM sw.run_jobs j JOIN sw.runs r ON (j.tenant_id,j.run_id)=(r.tenant_id,r.id)
             JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)

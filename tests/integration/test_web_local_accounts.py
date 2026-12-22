@@ -42,6 +42,7 @@ def test_experiment_file_is_visible_only_to_initial_local_owner(tmp_path, monkey
     monkeypatch.setattr(web_app, "session_member", lambda _, cookie: identity.get(cookie))
     monkeypatch.setattr(web_app.local_accounts, "lookup", lambda *_: "Local Admin")
     monkeypatch.setattr(web_app.local_accounts, "projects", lambda *_: [])
+    monkeypatch.setattr(web_app.prefs, "read", lambda *_: {})
     report = tmp_path / "report.json"
     report.write_text(
         '{"schema_version":1,"instance_id":"trial","api_key":"fixture-secret","log":"Authorization: Bearer sensitive-log"}',
@@ -431,16 +432,52 @@ def test_password_accounts_workspace_selection_archives_and_chat(
             assert start(other, ws[1]["id"], "blocked project").status_code == 404
             assert start(other, ws[-1]["id"], "blocked chat").status_code == 404
             assert start(owner, ws[-1]["id"], "no tools", mode="repair").status_code == 422
+            prefs_url = "/api/v1/settings"
+            body = {"revision": 0, "preferences": {"profile": "enhanced", "auto_title": False}}
+            assert owner.put(prefs_url, json=body).status_code == 403
+            assert owner.put(prefs_url, headers=HEADERS, json=body).json()["revision"] == 1
+            assert other.get(prefs_url).json()["revision"] == 0
+            scope = prefs_url + "?workspace=" + ws[1]["id"]
+            assert other.get(scope).status_code == 404
+            assert (
+                owner.put(
+                    scope,
+                    json={"revision": 1, "preferences": {"commands": [["arbitrary"]]}},
+                    headers=HEADERS,
+                ).status_code
+                == 422
+            )
+            options = {
+                "profile": "standard",
+                "source": "local",
+                "untracked": True,
+                "auto_title": False,
+                "reuse_grants": False,
+                "budget": {"minutes": 30},
+                "window": 64000,
+            }
+            scoped = owner.put(scope, json={"revision": 1, "preferences": options}, headers=HEADERS)
+            assert scoped.is_success and scoped.json()["overridden"], scoped.text
+            assert owner.get(prefs_url).json()["preferences"]["profile"] == "enhanced"
+            assert owner.get(scope).json()["preferences"]["source"] == "local"
             project = start(owner, ws[1]["id"], "project fixture")
             chat = start(owner, ws[-1]["id"], "chat fixture")
             assert project.status_code == chat.status_code == 202, (project.text, chat.text)
             completed(owner, project.json()["run_id"])
+            result = owner.get("/api/v1/runs/" + project.json()["run_id"]).json()
+            assert result["context_window_tokens"] == 64000
+            assert owner.get(scope).json()["last"]["harness"]["subagent_exploration"] is False
+            assert owner.put(scope,json={"revision":2,"reset":True,"preferences":{}},headers=HEADERS).is_success
+            assert owner.get(scope).json()["preferences"]["profile"]=="enhanced"
             chat_id = chat.json()["run_id"]
             session_id = chat.json()["session_id"]
             completed(owner, chat_id)
             chat_events = owner.get(f"/api/v1/runs/{chat_id}/events").text
             assert "tool.completed" not in chat_events
             assert "离线普通对话" in chat_events
+            assert "thread.title_updated" not in chat_events
+            latest = owner.get(prefs_url).json()["last"]
+            assert latest["revision"] == 2 and latest["harness"]["task_evidence"] is False
             assert start(owner, ws[1]["id"], "wrong project", session_id).status_code == 409
             archive = f"/api/v1/threads/{session_id}"
             assert owner.patch(archive, headers=HEADERS, json={"archived": True}).status_code == 204
@@ -749,3 +786,106 @@ def test_local_account_feedback_reverification_and_ide_handoff(
         worker.join(15)
         engine.dispose()
         assert not worker.is_alive()
+
+
+def test_local_owner_writeback(tmp_path, monkeypatch):
+    from stellarweaver.web import writeback
+
+    dsn = os.getenv("STELLARWEAVER_WRITEBACK_TEST_DSN")
+    image = os.getenv("STELLARWEAVER_G4_TEST_IMAGE")
+    if not dsn or not image:
+        pytest.skip("requires fresh database and local Docker test image")
+    monkeypatch.setenv("SW_WEB_WRITEBACK", "1")
+    engine = db.engine_for(dsn)
+    roots = tmp_path / "repos"
+    roots.mkdir()
+    git_repo(roots, "test")
+    config = LocalConfig(roots, "D:/Repos", LOCAL_TENANT, uuid4(), str(uuid4()), "test")
+    state = tmp_path / "state"
+    stop = Event()
+    check = ("python", "-c", "assert open('created.txt').read()")
+    isolation = Isolation(image, (check,), f"test-{uuid4().hex}")
+    monkeypatch.setattr(
+        "stellarweaver.web.worker.RemoteRunner", lambda root, iso, *_: DockerRunner(root, iso)
+    )
+
+    def fake(commands):
+        return FakeModel(
+            [
+                AssistantReply(
+                    tool_calls=(
+                        ToolCall(
+                            "create",
+                            "create_file",
+                            json.dumps({"path": "created.txt", "content": "created"}),
+                        ),
+                    )
+                ),
+                AssistantReply(
+                    tool_calls=(ToolCall("test", "run_command", json.dumps({"argv": commands[0]})),)
+                ),
+                AssistantReply("done"),
+            ]
+        )
+
+    monkeypatch.setattr("stellarweaver.web.execution.offline_repair_model", fake)
+    app = create_app(
+        engine, {}, state, queued=True, isolated=True, enable_repair=True, local=config
+    )
+    worker = Thread(
+        target=run_team_worker,
+        args=(engine, {}, state),
+        kwargs=dict(
+            provider="fake",
+            api_key=None,
+            enable_repair=True,
+            isolation=isolation,
+            remote=("http://127.0.0.1:1", "fixture"),
+            slots=1,
+            shutdown=stop,
+            local=config,
+        ),
+    )
+    worker.start()
+    try:
+        with TestClient(app, base_url="http://127.0.0.1") as api:
+            assert api.post(
+                "/api/v1/auth/register",
+                headers=HEADERS,
+                json={"username": "owner-test", "password": "local-fixture-password"},
+            ).is_success
+            url = "/api/v1/settings?workspace=" + config.legacy_workspace
+            for i, policy in enumerate(("manual", "auto")):
+                saved = api.put(
+                    url, headers=HEADERS, json={"revision": i, "preferences": {"delivery": policy}}
+                )
+                assert saved.is_success, saved.text
+                response = start(api, config.legacy_workspace, "make note", mode="auto")
+                rid = response.json()["run_id"]
+                completed(api, rid)
+                path = "/api/v1/runs/" + rid
+                task = api.get(path).json()
+                assert task["writeback"]["verified"], api.get(path + "/report").text
+                target = roots / "test" / "created.txt"
+                assert not target.exists()
+                if policy == "manual":
+                    assert task["writeback"]["status"] == "ready"
+                    assert api.post(path + "/writeback", headers=HEADERS).is_success
+                else:
+                    assert task["writeback"]["status"] == "queued"
+                assert writeback.process_one(
+                    engine,
+                    str(LOCAL_TENANT),
+                    str(config.legacy_member),
+                    roots,
+                    state,
+                    tmp_path / "backups",
+                )
+                assert api.get(path).json()["writeback"]["status"] == "applied"
+                assert target.read_text() == "created"
+                assert api.post(path + "/writeback", headers=HEADERS).status_code == 409
+                target.unlink()
+    finally:
+        stop.set()
+        worker.join(12)
+        engine.dispose()

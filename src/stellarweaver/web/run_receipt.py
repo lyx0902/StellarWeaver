@@ -36,6 +36,7 @@ def run_settings(
     approval_ttl: float,
     metered: bool,
     capability_snapshot: JSONDict | None = None,
+    web_snapshot: JSONDict | None = None,
 ) -> JSONDict:
     is_agent = purpose == "agent"
     is_online = is_agent and config.model.provider != "fake"
@@ -112,6 +113,25 @@ def run_settings(
         if isolation is not None and purpose != "undo"
         else None,
     }
+    if web_snapshot:
+        settings["preferences"] = _pick(
+            web_snapshot,
+            "profile",
+            "revision",
+            "native_search",
+            "tavily",
+            "auto_title",
+            "workspace",
+            "delivery",
+            "source",
+            "untracked",
+            "commands",
+            "recall",
+            "discover_skills",
+            "chat_skills",
+            "reuse_grants",
+            "budget",
+        )
     return {
         **settings,
         "config_sha256": fingerprint(settings),

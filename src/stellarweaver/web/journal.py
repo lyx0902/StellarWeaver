@@ -81,6 +81,8 @@ class PgJournal:
         self.engine, self.tenant = engine, tenant
         self.session_id, self.run_id = session_id, run_id
         self.workspace = workspace
+        self.auto_title = True
+        self.writeback_policy="isolated"
         self.member_id, self.metered = member_id, metered
         self.chat = chat
         self.pending_acceptance: JSONDict | None = None
@@ -660,11 +662,20 @@ class PgJournal:
                     clear_snapshot_binding=True,
                     force_unsafe=True,
                 )
+        from stellarweaver.web.writeback import request_for
+
+        request = request_for(
+            self.writeback_policy,
+            self.delivery.baseline if self.delivery else None,
+            report,
+            workspace_snapshot,
+            outcome,
+        )
         if (
             conn.execute(
                 text("""
             UPDATE sw.runs SET status=:status,outcome=CAST(:outcome AS jsonb),report=CAST(:report AS jsonb),
-                workspace_snapshot=CAST(:workspace_snapshot AS jsonb)
+                workspace_snapshot=CAST(:workspace_snapshot AS jsonb),writeback=CAST(:writeback AS jsonb)
             WHERE id=:run AND status='active' RETURNING id
         """),
                 {
@@ -672,7 +683,10 @@ class PgJournal:
                     "status": outcome["run_status"],
                     "outcome": pack(outcome),
                     "report": pack(report) if report is not None else None,
-                    "workspace_snapshot": pack(workspace_snapshot) if workspace_snapshot is not None else None,
+                    "workspace_snapshot": pack(workspace_snapshot)
+                    if workspace_snapshot is not None
+                    else None,
+                    "writeback": pack(request) if request else None,
                 },
             ).scalar_one_or_none()
             is None
@@ -720,6 +734,7 @@ class PgJournal:
             event_type == "run.completed"
             and not outcome.get("unfinished_tools")
             and not outcome.get("error_code")
+            and self.auto_title
             and outcome.get("task_assessment") != "partial"
         ):
             title = update_thread_title(

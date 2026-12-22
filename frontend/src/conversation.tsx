@@ -126,11 +126,12 @@ function modelRequestDetail(event: RunEvent) {
   return parts.join(' · ')
 }
 
-function Process({ events, settled, onLogs }: {
+function Process({ events, settled, onLogs, collapse }: {
+  collapse?: boolean
   events: RunEvent[]; settled: boolean; onLogs: () => void
 }) {
   const [choice, setChoice] = useState<{ settled: boolean; open: boolean }>()
-  const open = choice?.settled === settled ? choice.open : !settled
+  const open = choice?.settled === settled ? choice.open : !settled || collapse === false
   if (!events.length) return null
   const tools = events.filter(event => event.type === 'tool.completed').length
   const entries = groupProcessEvents(events)
@@ -243,9 +244,10 @@ export function ApprovalCard({ item, busy, onDecision }: {
   </section>
 }
 
-export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs, onReview, onChecks, onAcceptance }: {
+export function Turn({ collapse, run, events, focused, approval, hasReport, onOpen, onLogs, onReview, onChecks, onAcceptance }: {
   run: Run; events?: RunEvent[]; focused: boolean; approval?: React.ReactNode; hasReport: boolean
   onAcceptance: () => void
+  collapse?: boolean
   onOpen: () => void; onLogs: () => void; onReview: () => void; onChecks: () => void
 }) {
   const updates = run.inputs?.filter(i => i.kind === 'steer' && ['injected', 'requested'].includes(i.state)) ?? []
@@ -290,7 +292,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         const update = updates.find(item => item.id === event.payload.id)
         const from = boundaries[index - 1]?.seq ?? 0
         return <div key={event.seq}>
-          <Process events={interim.filter(row => row.seq > from && row.seq < event.seq)} settled onLogs={onLogs} />
+          <Process collapse={collapse} events={interim.filter(row => row.seq > from && row.seq < event.seq)} settled onLogs={onLogs} />
           {update && <div className="turn-user steering"><span>你 · 追加指令 · {update.state === 'requested'
             ? '已随模型请求发送' : run.status === 'active' ? '已加入本轮' : '未发起后续请求'}</span>
             <div className="user-text">{update.content}</div></div>}
@@ -299,7 +301,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
       {!focused && run.updates?.map((content, index) => <div className="turn-user steering" key={index}>
         <span>你 · 追加指令</span><div className="user-text">{content}</div>
       </div>)}
-      {focused && <Process events={interim.filter(row => row.seq > lastUpdate)}
+      {focused && <Process collapse={collapse} events={interim.filter(row => row.seq > lastUpdate)}
         settled={Boolean(final) || run.status !== 'active'} onLogs={onLogs} />}
       {approval}
       {result && <Answer text={result} />}
@@ -310,6 +312,7 @@ export function Turn({ run, events, focused, approval, hasReport, onOpen, onLogs
         {({
           RUNNER_CLEANUP_UNCONFIRMED: '执行服务未确认验证结果及清理状态。',
           WEEKLY_MODEL_QUOTA: '已达到工作台本周模型额度。',
+          CREDENTIAL_CHANGED: '提交后个人密钥已更改或无法读取，请检查设置并重新提交。',
           MODEL_RETIRED: '原模型已移除。请选择可用模型，再发起新一轮。',
           MODEL_UNAVAILABLE: '执行服务无法使用这个模型，请检查配置或选择其他模型。',
           MODEL_EFFORT_UNSUPPORTED: '原思考档位不受支持，请重新选择档位。',

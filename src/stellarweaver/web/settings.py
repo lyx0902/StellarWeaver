@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from stellarweaver.config import ContextConfig, HarnessConfig, RetryConfig
 
@@ -306,6 +306,9 @@ class WebDeploymentSettings(BaseModel):
     verify_commands_json: str = '[["python","-m","unittest","-q"]]'
     development_tools: bool = False
     sandbox_profile: str = "sandbox-workspace"
+    writeback_enabled: bool = False
+    tavily_enabled: bool = False
+    preferences_key: str = Field(default="", repr=False)
     build_revision: str = ""
 
     @classmethod
@@ -341,6 +344,9 @@ class WebDeploymentSettings(BaseModel):
             ),
             development_tools=os.getenv("SW_WEB_DEVELOPMENT_TOOLS", "0") == "1",
             sandbox_profile=os.getenv("SW_WEB_SANDBOX_PROFILE", "sandbox-workspace"),
+            writeback_enabled=env_bool("SW_WEB_WRITEBACK",False),
+            tavily_enabled=env_bool("SW_WEB_TAVILY_ENABLED", False),
+            preferences_key=os.getenv("SW_WEB_PREFERENCES_KEY", ""),
             build_revision=os.getenv("SW_WEB_BUILD_REVISION", ""),
         )
 

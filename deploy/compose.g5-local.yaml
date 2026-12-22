@@ -8,6 +8,7 @@ x-projects: &projects
     create_host_path: false
 
 x-local: &local
+  SW_WEB_WRITEBACK: ${SW_WORKBENCH_WRITEBACK:-0}
   SW_WEB_LOCAL_OWNER_ID: ${SW_G5_LOCAL_OWNER_ID:?set SW_G5_LOCAL_OWNER_ID}
   SW_WEB_PROJECTS_ROOT: /projects
   SW_WEB_PROJECTS_HOST_ROOT: ${SW_WORKBENCH_PROJECTS_ROOT:?set SW_WORKBENCH_PROJECTS_ROOT}
@@ -32,6 +33,27 @@ x-codex-skills: &codex-skills
     create_host_path: false
 
 services:
+  writer:
+    profiles: ["writeback"]
+    image: ${SW_WORKBENCH_IMAGE:-stellarweaver-workbench:local}
+    entrypoint: ["python", "-m", "stellarweaver.web.writeback"]
+    environment:
+      SW_WEB_DB_HOST: db
+      SW_WEB_DB_PASSWORD: ${SW_PG_APP_PASSWORD:?set SW_PG_APP_PASSWORD}
+      SW_WEB_LOCAL_OWNER_ID: ${SW_G5_LOCAL_OWNER_ID:?set SW_G5_LOCAL_OWNER_ID}
+      SW_WEB_WRITEBACK: ${SW_WORKBENCH_WRITEBACK:-0}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    volumes:
+      - <<: *projects
+        read_only: false
+      - workbench_state:/state:ro
+      - writeback_recovery:/recovery
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
   db:
     ports: !override
       - "127.0.0.1:${SW_PG_PORT:-55434}:5432"
@@ -56,3 +78,6 @@ services:
       - *projects
       - *agent-skills
       - *codex-skills
+
+volumes:
+  writeback_recovery:

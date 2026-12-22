@@ -491,6 +491,22 @@ CLI `resume` 打开原 SQLite 会话并协调未闭合操作。Web worker 重启
 1. **极简容器工具面。** `build_terminal_agent` 在 `policy.preset == "benchmark"` + `allow_terminal_container=True` 下关闭全部宿主机内置文件/Git 工具、`ChangesManager.capture_baseline()`、`RepoMap`、`InstructionLoader` 与 `run_linter`，仅通过 [tools/terminal.py](../src/stellarweaver/tools/terminal.py) 注册单个容器内 `bash` 工具，保留 `sticky_context_checkpoint` 固定前缀、`calibrated_context_budget`、`repair_controller="feedback"`、`length` 安全续写与流式复读检测；启用可选 `completion_evidence_reminder` 时在首次无工具交卷前追加 1 条公开题面复核提示（`protect_initial_user` 防止题面被压缩摘要），且 `terminal-minimal` 无外部校验器时统一记 `verification_status="not_run"`。
 2. **Harbor 原生执行委托。** [evals/terminal_bench.py](../src/stellarweaver/evals/terminal_bench.py) 中的 `StellarWeaverHarborAgent` 直接对接 Harbor `BaseAgent` 与 `BaseEnvironment.exec()` 接口（默认挂载 `long_horizon_deepseek_flash(harness_profile="terminal-minimal")`，3 小时 / `2000` 次调用 / `300M` 输入 / `3M` 输出上限），不自行编排 `docker run` 容器或实现 verifier，同时提供 `preflight` / `run` 开跑前 Docker 内存校验入口与 `summarize` 根锁统一汇总命令；运行结束后在 `logs_dir` 落盘 `manifest.json`（含 Profile、工具清单与 Preamble 估算）与 `trial-report.json`（按 `input_estimated`/`output_estimated` 分离实报/估算/未知用量，支持旧归档 WAL 只读重建、`unexpected_prefix_divergences` 审计计数与 `seq`-based `post_reminder_*` 取消态统计），并由 `collect_harbor_job_reports()` / `summarize_harbor_job()` 以作业根 `lock.json` 的 `TrialLock` 等价语义（缺锁/坏锁均阻断通过率分母）、可选 `verifier/ctrf.json` 诊断与作业级 `job_pending_trials` 完成合并汇总。
 
+### Web 个人配置与任务快照
+
+[设置页](../frontend/src/settings.tsx) 通过 `/api/v1/settings` 读取和更新当前账户的配置。服务端从登录态确定租户和成员，要求队列模式、成员身份和写权限。浏览器写入复用同源检查。保存使用版本号防止并发覆盖。[偏好解析](../src/stellarweaver/web/preferences.py) 只接受 Web 白名单字段，限定范围的测试授权、开发工具、部署和评测开关不能由偏好提升。
+
+提交时，API 把模式、功能值、命名开关、搜索偏好与凭据版本写入运行快照。模型和思考档位沿用已有的运行列。Worker 按成员和版本取出所需个人密钥，构造单次任务配置，依据普通对话、只读或修改模式限制工具。没有个人凭据版本时使用 Worker 部署凭据。自动追问继承快照，撤销和隔离复验不依赖个人模型密钥。收据中记录偏好版本和当前任务配置，排除密钥与凭据版本。
+
+个人凭据经 API 加密写入数据库。API 与 Worker 持有相同的加密主密钥，需要一并纳入信任边界。运行环境的供应商密钥仍只传给 Worker。点按测试连接时，Worker 在独立线程对固定服务地址发出只读请求，写回状态类别。更换密钥会使旧的连接测试结果失效。不接收客户端自定义探测地址。
+
+### 项目设置和原目录写回
+
+`g18_project_settings` 在成员下按工作区 ID 存放差异。项目选择须经工作区授权。解析顺序为部署权限上限、本轮明确选择、项目覆盖、个人默认、服务默认。模型目录与默认档位跟随项目切换，历史轮次保留原模型。运行配置在 API 提交时解析，自动追问继承冻结的预算与配置。Worker 再核对验证命令是否仍属于部署白名单。
+
+[写回模块](../src/stellarweaver/web/writeback.py) 在已有隔离机制上增加新工作树初始化和交付机制。Worker 用本轮前后清单计算变化文件，收尾事务把请求和冻结工作区快照绑定。独立 writer 从本机初始管理员所属项目领取请求，核对授权、工作树版本、归档摘要、文件版本及暂存区。服务只从已保存的历史归档取出目标字节。整批预检通过后保存写前副本，逐文件替换，普通错误尝试逆序恢复。多文件操作不具备跨文件系统事务保证，进程中断会标记为 interrupted，需对照恢复卷检查，避免自动重放。运行时应只启动一个 writer。
+
+本地 writer 挂载可写项目根、只读工作台状态卷和独立恢复卷，具备应用数据库角色。没有 Docker 套接字、模型密钥或个人密钥加密主密钥。此服务仅用于可信本地开发环境。共享部署默认不启用，原 API 与 Worker 的只读项目挂载保持不变。
+
 ### 实验记录发布链路
 
 维护者将报表放入配置的只读目录。FastAPI 通过 `PublishedExperiments` 读取 Terminal-Bench 4.1、SWE-bench Lite、固定安全夹具和历史单题。Terminal-Bench 由 Web 发布器复用 Harbor 的只读汇总并投影成紧凑报告，保留计划分母、逐题 Verifier、用量来源、审校结果和可比性指纹。React 将实验记录作为工作台主内容页，展示分母、题目明细及逐题对照。日常任务及会话事件由 PostgreSQL Journal 记录。 [Terminal-Bench 发布](../src/stellarweaver/web/terminal_experiments.py) · [报告读取](../src/stellarweaver/web/experiment_records.py) · [实验看板](../frontend/src/experiment.tsx)

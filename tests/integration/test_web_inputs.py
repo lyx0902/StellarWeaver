@@ -130,9 +130,22 @@ def test_budget_revision_and_final_acceptance(site, monkeypatch):
     assert short["budget"] == receipt["budget"]
 
 
-def test_chain_no_duplicate_or_mutating_in_flight_inputs(site, monkeypatch):
+@pytest.mark.parametrize("personal", [False, True])
+def test_chain_no_duplicate_or_mutating_in_flight_inputs(site, monkeypatch, personal):
+    from sqlalchemy import text
+
+    from stellarweaver.web import preferences
+
     engine, tenant, api, *_ = site
     journal = start(site)
+    if personal:
+        snapshot = preferences.snapshot({
+            "web_revision": 42, "web_preferences": {"auto_title": False, "profile": "standard"},
+            "web_secrets": {},
+        })
+        with db.scoped(engine, tenant) as conn:
+            conn.execute(text("UPDATE sw.runs SET web_snapshot=CAST(:prefs AS jsonb) WHERE id=:id"),
+                         {"prefs": json.dumps(snapshot), "id": journal.run_id})
     path = f"/api/v1/runs/{journal.run_id}"
     url = path + "/inputs"
     payload = body("limit to calc")
@@ -164,6 +177,14 @@ def test_chain_no_duplicate_or_mutating_in_flight_inputs(site, monkeypatch):
     assert second["prompt"] == "review tests"
     third = execute_one(site)
     assert third["prompt"] == "notes"
+    if personal:
+        assert third["web_snapshot"] == second["web_snapshot"] == {**snapshot, "source": "session"}
+        events = db.event_page(engine, tenant, journal.run_id, 0)
+        assert not any(e["type"] == "thread.title_updated" for e in events)
+        receipt = next(e["payload"] for e in events if e["type"] == "run.settings")
+        assert receipt["preferences"]["revision"] == 42
+        assert receipt["harness"]["subagent_exploration"] is False
+        assert "key_versions" not in str(receipt)
     assert third["session_id"] == second["session_id"] == journal.session_id
     assert db.claim(engine, tenant, str(uuid4())) is None
     assert len(model.requests) == 3

@@ -40,7 +40,7 @@ from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvid
 from stellarweaver.runtime.loop import Agent
 from stellarweaver.runtime.service import build_agent
 from stellarweaver.runtime.soft_budget import SoftBudget
-from stellarweaver.tools.web_search import configured_tavily_api_key
+from stellarweaver.tools.web_search import configured_tavily_api_key, register_tavily_search
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db
 from stellarweaver.web.approval import VERIFY_ARGV, ApprovalGate
@@ -126,11 +126,25 @@ async def run(
     context_window_tokens: int | None = None,
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    web_snapshot: JSONDict | None = None,
+    tavily_key: str | None = None,
 ) -> None:
+    options = web_snapshot or {}
     repair = journal.delivery is not None
     if journal.delivery:
         journal.delivery.begin()
-    harness_settings = WebHarnessSettings.from_env()
+    harness_settings = (
+        WebHarnessSettings.model_validate(web_snapshot["harness"])
+        if web_snapshot
+        else WebHarnessSettings.from_env()
+    )
+    native_search = web_snapshot["native_search"] if web_snapshot else True
+    if web_snapshot:
+        journal.auto_title = web_snapshot["auto_title"]
+    if not web_snapshot:
+        tavily_key = None if provider == "fake" else configured_tavily_api_key()
+    elif not web_snapshot["tavily"] or provider == "fake":
+        tavily_key = None
     config = AppConfig(
         model=web_model_config(
             provider,
@@ -182,6 +196,7 @@ async def run(
                 approval_ttl=approval_ttl,
                 metered=journal.metered and journal.member_id is not None,
                 capability_snapshot=snapshot,
+                web_snapshot=web_snapshot,
             ),
         )
 
@@ -250,23 +265,25 @@ async def run(
                 if runner is not None
                 else None,
                 chat_only=journal.chat,
-                enable_web_search=True,
-                tavily_api_key=(None if provider == "fake" else configured_tavily_api_key()),
+                enable_web_search=native_search,
+                tavily_api_key=tavily_key,
                 enforce_run_budget=ENFORCE_RUN_BUDGET,
                 adaptive_round_retention=ADAPTIVE_ROUND_RETENTION,
             )
+            if not native_search and tavily_key:
+                register_tavily_search(agent.registry,api_key=tavily_key)
             agent.steering = WebInbox(journal)
             agent.soft_budget = budget
             agent.daily_acceptance = not journal.chat
             agent.pin_repo_map_in_prefix = not journal.chat
             agent.acceptance_sink = journal.stage_acceptance
-            if not journal.chat:
+            if not journal.chat and options.get("recall",True):
                 bound_agent = agent
                 register_recall_tool(bound_agent.registry, lambda: bound_agent.messages)
             if repair and runner is not None:
                 register_output_readback(agent.registry, journal)
             prior_grants = journal.prior_test_grants()
-            if prior_grants:
+            if prior_grants and config.harness.scoped_test_grants:
                 dropped = agent.registry.policy.restore_test_grants(
                     prior_grants,
                     command_boundary=agent.registry.command_boundary,
@@ -295,7 +312,7 @@ async def run(
                     'with cwd=".". Respect a denied operation and stop.'
                 )
             history = journal.prior_turns() if continuation == "history" else ()
-            if continuation == "history":
+            if continuation == "history" and options.get("recall",True):
                 items = evidence(journal)
                 if any(items.values()):
                     journal.append_event("context.prior_evidence", items)
@@ -329,9 +346,11 @@ async def run(
             async def run_agent() -> RunOutcome:
                 async with AsyncExitStack() as stack:
                     catalog: tuple[JSONDict, ...] = ()
-                    if roots and not journal.chat:
-                        # Chat-only mode skips automatic global skill catalog discovery;
-                        # explicitly user-selected skills are still injected above.
+                    if (
+                        roots
+                        and options.get("discover_skills", True)
+                        and (not journal.chat or options.get("chat_skills", False))
+                    ):
                         extensions = await stack.enter_async_context(
                             ExtensionManager(agent.registry, journal, configured_skill_roots=roots)
                         )
@@ -472,6 +491,8 @@ def execute(
     context_window_tokens: int | None = None,
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    web_snapshot: JSONDict | None = None,
+    tavily_key: str | None = None,
 ) -> None:
     try:
         asyncio.run(
@@ -493,6 +514,8 @@ def execute(
                 context_window_tokens=context_window_tokens,
                 model_name=model_name,
                 reasoning_effort=reasoning_effort,
+                web_snapshot=web_snapshot,
+                tavily_key=tavily_key,
             )
         )
     except JobOwnershipLost:

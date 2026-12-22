@@ -42,6 +42,7 @@ from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH, TAV_SEARCH
 from stellarweaver.runtime.soft_budget import Targets
 from stellarweaver.tools.workspace import ToolError
 from stellarweaver.web import db, inputs, local_accounts
+from stellarweaver.web import preferences as prefs
 from stellarweaver.web.approval import (
     DecisionConflict,
     decide,
@@ -56,8 +57,9 @@ from stellarweaver.web.experiment_records import (
     redact,
 )
 from stellarweaver.web.identity import Access, Member
+from stellarweaver.web.isolation import Isolation
 from stellarweaver.web.journal import PgJournal
-from stellarweaver.web.models import available_web_providers, catalog_payload, resolve_selection
+from stellarweaver.web.models import available_web_providers, resolve_selection
 from stellarweaver.web.observability import SlidingWindowRateLimiter, WebMetrics, log_structured
 from stellarweaver.web.oidc import (
     CALLBACK,
@@ -77,7 +79,7 @@ from stellarweaver.web.run_export import ExportLimitExceeded
 from stellarweaver.web.run_export import build as build_export
 from stellarweaver.web.run_export import render as render_export
 from stellarweaver.web.run_receipt import model_telemetry, public_receipt_event
-from stellarweaver.web.settings import WebOperationalSettings
+from stellarweaver.web.settings import WebDeploymentSettings, WebOperationalSettings
 from stellarweaver.web.skills import SkillLibrary, project_skill_root
 from stellarweaver.web.undo import latest_edit
 from stellarweaver.web.worker import recover_interrupted
@@ -606,6 +608,8 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation(request: Request, error: RequestValidationError) -> JSONResponse:
+        if request.url.path.startswith("/api/v1/settings"):
+            return JSONResponse({"detail": "设置格式、取值或思考档位不正确。"}, status_code=422)
         if request.method == "POST" and request.url.path in {
             "/api/v1/auth/register",
             "/api/v1/auth/login",
@@ -839,6 +843,93 @@ def create_app(
             media_type="text/plain; version=0.0.4; charset=utf-8",
         )
 
+    def settings_owner(p: Principal) -> tuple[str, str]:
+        require_write(p)
+        if not queued or not p.member_id:
+            raise HTTPException(403, "设置只对队列模式的工作台账户开放。")
+        return str(p.tenant), str(p.member_id)
+
+    def local_owner(p: Principal) -> bool:
+        return bool(
+            local
+            and p.local_projects is not None
+            and p.member
+            and p.member.id == local.legacy_member
+            and p.tenant == local.legacy_tenant
+        )
+
+    def project_scope(p: Principal, workspace: str | None) -> Path | None:
+        if not workspace:
+            return None
+        root = resolve_workspace(p, workspace)
+        if root is None:
+            raise HTTPException(422, "普通会话不支持项目覆盖。")
+        return root
+
+    @app.get("/api/v1/settings")
+    def get_settings(p: Principal = require_principal, workspace: str | None = None) -> JSONDict:
+        from stellarweaver.web import writeback
+
+        tenant, member = settings_owner(p)
+        root = project_scope(p, workspace)
+        data = prefs.describe(engine, tenant, member, provider, enabled_provider_set, workspace)
+        isolation = Isolation.from_environment()
+        usage = db.usage_today(
+            engine,
+            tenant,
+            Access(tuple(p.access.workspace_ids) if p.access else (), member, member),
+        )
+        return {
+            **data,
+            "window_limit": context_window,
+            "repair": enable_repair,
+            "sync": local_owner(p),
+            "writeback": local_owner(p)
+            and enable_repair
+            and WebDeploymentSettings.from_env().writeback_enabled,
+            "repository": writeback.info(root) if root and local_owner(p) else None,
+            "usage": {"today": usage["today"], "quota": usage["quota"]},
+            "sandbox": {
+                "image": isolation.image,
+                "profile": isolation.profile,
+                "development": isolation.development,
+                "commands": isolation.commands,
+            }
+            if isolation
+            else None,
+        }
+
+    @app.put("/api/v1/settings")
+    def save_settings(
+        body: prefs.Update, p: Principal = require_principal, workspace: str | None = None
+    ) -> JSONDict:
+        owner = settings_owner(p)
+        project_scope(p, workspace)
+        prefs.write(
+            engine,
+            *owner,
+            body,
+            provider,
+            enabled_provider_set,
+            workspace=workspace,
+            window=context_window,
+            can_sync=local_owner(p),
+            can_writeback=local_owner(p)
+            and enable_repair
+            and WebDeploymentSettings.from_env().writeback_enabled,
+        )
+        return get_settings(p,workspace)
+
+    @app.post("/api/v1/settings/keys/{service}")
+    def set_key(
+        service: prefs.Service, body: prefs.KeyUpdate, p: Principal = require_principal
+    ) -> JSONDict:
+        owner = settings_owner(p)
+        if provider == "fake" and body.action != "remove":
+            raise HTTPException(409, "离线模式不使用在线凭据。")
+        prefs.key_action(engine, *owner, service, body)
+        return get_settings(p)
+
     @app.get("/api/v1/workspaces")
     async def workspaces(p: Principal = require_principal) -> JSONDict:
         projects: list[JSONDict] = [
@@ -858,8 +949,24 @@ def create_app(
                 }
                 for item in p.local_projects
             ]
-        models, default_model = catalog_payload(provider, available_providers=enabled_provider_set)
+        can_configure = bool(queued and p.member_id and p.can_write)
+        saved = (
+            await asyncio.to_thread(prefs.read, engine, *settings_owner(p)) if can_configure else {}
+        )
+        deployment_models, deployment_model = prefs.catalog({}, provider, enabled_provider_set)
+        models, default_model = prefs.catalog(saved, provider, enabled_provider_set)
         return {
+            "settings_enabled": can_configure,
+            "deployment_model": deployment_model,
+            "deployment_efforts": {m["id"]: m["default_thinking"] for m in deployment_models},
+            "project_preferences": {
+                item["id"]: prefs.scoped_row(saved, item["id"])["web_preferences"]
+                for item in projects
+                if item["id"] in saved.get("web_projects", {})
+            },
+            "preferences": prefs.Preferences.model_validate(
+                saved.get("web_preferences", {})
+            ).model_dump(),
             "provider": provider,
             "default_model": default_model,
             "models": models,
@@ -1026,31 +1133,57 @@ def create_app(
                 {**ref, "name": skill["name"], "source": skill["source"]}
                 for ref, skill in zip(refs, loaded, strict=True)
             ]
+        web_snapshot = None
         if undo is not None:
             run_provider, run_model, run_effort = provider, None, None
-        elif (
-            body.provider is None
-            and body.model is None
-            and body.reasoning_effort is None
-        ):
-            run_provider, run_model, run_effort = resolve_selection(
-                provider, available_providers=enabled_provider_set
-            )
-            if run_provider == "fake":
-                run_model, run_effort = None, None
         else:
+            saved = {}
+            if queued and p.member_id:
+                saved = await asyncio.to_thread(prefs.read, engine, *settings_owner(p))
+                saved = prefs.scoped_row(saved, workspace_id)
+                web_snapshot = prefs.snapshot(saved)
+                if chat or not local_owner(p):
+                    web_snapshot.update(source="head", delivery="isolated")
+                if not repair or not WebDeploymentSettings.from_env().writeback_enabled:
+                    web_snapshot["delivery"] = "isolated"
+                if chat:
+                    web_snapshot.pop("commands", None)
+                if (web_snapshot.get("window") or 0) > context_window:
+                    raise HTTPException(422, "个人上下文窗口超过部署上限，请重新选择。")
+            defaults = prefs.Preferences.model_validate(saved.get("web_preferences", {}))
+            selected_model = body.model
+            if (
+                not body.provider
+                and not body.model
+                and not body.reasoning_effort
+                and provider != "fake"
+            ):
+                selected_model = defaults.model
             try:
                 run_provider, run_model, run_effort = resolve_selection(
                     provider,
                     provider=body.provider,
-                    model=body.model,
-                    reasoning_effort=body.reasoning_effort,
-                    available_providers=enabled_provider_set,
+                    model=selected_model,
+                    reasoning_effort=body.reasoning_effort
+                    if body.reasoning_effort is not None
+                    else defaults.efforts.get(selected_model or ""),
+                    available_providers=enabled_provider_set | set(saved.get("web_secrets", {})),
                 )
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             if run_provider == "fake":
                 run_model, run_effort = None, None
+        targets = (
+            body.soft_budget.model_dump(exclude_none=True)
+            if body.soft_budget
+            else (web_snapshot or {}).get("budget")
+        ) or None
+        if web_snapshot is not None:
+            web_snapshot["budget"] = targets or {}
+            if body.fork_from_run_id:
+                web_snapshot["source"] = "fork"
+            elif body.session_id:
+                web_snapshot["source"]="session"
         async with submission_lock:
             busy = repair and root in repair_roots
             try:
@@ -1073,14 +1206,15 @@ def create_app(
                     member=p.member_id,
                     skills=selected,
                     undo=undo,
-                    context_window_tokens=context_window if undo is None else None,
+                    context_window_tokens=((web_snapshot or {}).get("window") or context_window)
+                    if undo is None
+                    else None,
                     fork_from_run_id=str(body.fork_from_run_id) if body.fork_from_run_id else None,
+                    web_snapshot=web_snapshot,
                     model=run_model,
                     reasoning_effort=run_effort,
                     implicit_model=body.model is None and undo is None,
-                    soft_budget=body.soft_budget.model_dump(exclude_none=True)
-                    if body.soft_budget
-                    else None,
+                    soft_budget=targets,
                 )
             except db.ExplicitModelRequired as exc:
                 raise HTTPException(422, "原模型与默认模型不一致，请明确选择本轮模型。") from exc
@@ -1171,6 +1305,22 @@ def create_app(
         if row["outcome"]:
             row["outcome"] = public_event({"type": "run.end", "payload": row["outcome"]})["payload"]
         return row
+
+    @app.post("/api/v1/runs/{run_id}/writeback")
+    async def request_writeback(run_id: UUID, p: Principal = require_principal) -> JSONDict:
+        from stellarweaver.web import writeback
+
+        tenant, member = settings_owner(p)
+        if (
+            not local_owner(p)
+            or not enable_repair
+            or not WebDeploymentSettings.from_env().writeback_enabled
+        ):
+            raise HTTPException(403, "当前账户或部署未授权写回。")
+        row = await lookup(p, run_id)
+        if not row["can_continue"] or not project_scope(p, row["workspace_id"]):
+            raise HTTPException(403, "只允许写回自己的项目。")
+        return await asyncio.to_thread(writeback.enqueue, engine, tenant, member, str(run_id))
 
     @app.get("/api/v1/runs/{run_id}")
     async def inspect(run_id: UUID, p: Principal = require_principal) -> JSONDict:

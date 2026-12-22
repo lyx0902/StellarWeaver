@@ -22,6 +22,10 @@ export type Workspaces = {
   can_submit?: boolean; account?: { name: string; role: 'admin' | 'member' | 'viewer' } | null
   manage_workspaces?: boolean
   experiment_available?: boolean
+  deployment_model?: string; deployment_efforts?: Record<string,string | null>
+  project_preferences?: Record<string, import('./settings').Preferences>
+  settings_enabled?: boolean
+  preferences?: import("./settings").Preferences
 }
 export type AuthOptions = { oidc: boolean; bearer: boolean; password?: boolean }
 export type Thread = {
@@ -85,7 +89,9 @@ export type RunInput = {
   state: 'pending' | 'injected' | 'requested' | 'scheduled' | 'paused' | 'expired'
   next_run_id?: string | null; reason?: string | null
 }
+export type Writeback = { status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
 export type Run = {
+  writeback?: Writeback | null
   inputs?: RunInput[]; updates?: string[]; inputs_closed?: boolean
   run_id: string; session_id: string; status: string; prompt: string; provider?: string
   model?: string | null; reasoning_effort?: string | null

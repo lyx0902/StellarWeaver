@@ -343,6 +343,13 @@ Web 消息按 `position` 排序，作用域是同一租户、线程和运行。�
 | `g13_history` | 增加历史快照收据和分支来源。旧轮次缺少快照收据时继续支持普通历史查看。 |
 | `g14_thread_title` | 增加 Web 线程标题字段。普通任务的成功终态和命名事件由同一事务写入。 |
 | `g15_run_inputs` | 新增按租户隔离的运行消息队列、收尾标志和审批失效标记。先迁移，再同步启动新版本 API 和 Worker。 |
+| `g16_run_model` | 保存任务选择的模型与思考档位。 |
+| `g17_web_preferences` | 在 `sw.memberships` 保存个人偏好、版本、加密凭据、最近一次连接检查，在 `sw.runs.web_snapshot` 保存提交时的能力配置和随机凭据版本标识。历史行允许无快照。 |
+| `g18_project_settings` | `sw.memberships.web_projects` 保存按成员及项目划分的差异配置，`sw.runs.writeback` 保存写回状态、目标文件与写前哈希。部分索引覆盖待执行请求。 |
+
+本地可选服务 writer 将写前副本保存到 `writeback_recovery` 卷的 `/recovery/<run_id>/` 目录。请单独备份该卷。`manifest.json` 包含按序排列的相对路径、权限、写前与写后哈希。编号文件从 0 开始，保存相应文件写前的内容，写前不存在的文件没有编号副本。恢复前停止写回，先核对当前哈希并保留后来的本地改动。卷可能包含项目源代码，请限制访问。删除会话不会自动清除此卷。
+
+恢复包含个人密钥的备份时，API 与 Worker 必须使用原来的 `SW_WORKBENCH_SETTINGS_KEY`。数据库转储不包含该主密钥。个人密钥使用 AES-256-GCM 加密，绑定租户、成员、服务与版本。备份中仍有密钥后四位，请限制访问。更换主密钥前需要安排用户重录凭据或另行迁移密文。
 
 通过 Compose 启动时，`migrate` 服务先用管理员权限升级，再启动日常服务。开发环境可以用 `STELLARWEAVER_MIGRATION_DSN` 指定管理员 DSN 后运行 `uv run --locked --extra web python -m stellarweaver.web migrate`，并通过 `STELLARWEAVER_DATABASE_DSN` 为 API 或 worker 提供应用账号 DSN。数据库镜像初始化脚本在首次创建空数据卷时建立数据库角色。运行中的密码轮换需同步更新数据库角色与 Compose 配置。
 
