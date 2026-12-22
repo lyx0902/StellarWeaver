@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as SchemaValidationError
 from pydantic import BaseModel, ValidationError
 
-from stellarweaver.config import HarnessConfig
+from stellarweaver.config import ExecutionConfig, HarnessConfig
 from stellarweaver.domain import JSONDict, Message, ToolCall, ToolResult, ToolStatus
 from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH, READ_TOOLS, TAV_SEARCH, PolicyEngine
 from stellarweaver.policy.hooks import Decision, HookEvent, HookManager, Stage
@@ -33,7 +33,7 @@ from stellarweaver.tools.workspace import ToolError, Workspace
 class ToolContext:
     workspace: Workspace
     artifacts_dir: Path
-    execution: Any = None
+    execution: ExecutionConfig | None = None
     operation_id: str = ""
     command_runner: CommandRunner | None = None
     sandbox_commands: tuple[tuple[str, ...], ...] | None = None
@@ -116,7 +116,7 @@ class ToolRegistry:
         self,
         workspace: Path,
         policy: PolicyEngine,
-        execution: Any = None,
+        execution: ExecutionConfig | None = None,
         journal: Journal | None = None,
         artifacts_dir: Path | None = None,
         command_runner: CommandRunner | None = None,
@@ -360,8 +360,6 @@ class ToolRegistry:
                     {"errors": json.loads(exc.json(include_context=False, include_input=False))},
                 ) from exc
             mutating = not tool.read_only
-            if mutating:
-                write_scope.enter_context(workspace_write_lock(self.workspace.root))
             context = ToolContext(
                 self.workspace,
                 self.artifacts_dir,
@@ -462,6 +460,8 @@ class ToolRegistry:
                 }
                 content = decision["reason"]
             else:
+                if mutating:
+                    write_scope.enter_context(workspace_write_lock(self.workspace.root))
                 if self.after_authorize is not None:
                     await self.after_authorize(call, deepcopy(invocation))
                 await revalidate()

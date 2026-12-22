@@ -302,6 +302,7 @@ class _StdioLspSession:
         self._doc_versions: dict[str, int] = {}
         self._supports_pull = False
         self._lock = asyncio.Lock()
+        self._send_lock = asyncio.Lock()
 
     async def start(self, budget_seconds: float) -> None:
         if self._proc is not None and self._proc.returncode is None:
@@ -337,10 +338,11 @@ class _StdioLspSession:
         await self._notify("initialized", {})
 
     async def _send(self, payload: JSONDict) -> None:
-        if self._proc is None or self._proc.stdin is None or self._proc.returncode is not None:
-            raise RuntimeError("LSP server is not running")
-        self._proc.stdin.write(_encode_lsp_message(payload))
-        await self._proc.stdin.drain()
+        async with self._send_lock:
+            if self._proc is None or self._proc.stdin is None or self._proc.returncode is not None:
+                raise RuntimeError("LSP server is not running")
+            self._proc.stdin.write(_encode_lsp_message(payload))
+            await self._proc.stdin.drain()
 
     async def _notify(self, method: str, params: JSONDict) -> None:
         await self._send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -440,6 +442,7 @@ class _StdioLspSession:
             return fut
 
         try:
+            self._published.pop(uri, None)
             waiter = _new_waiter()
             if version == 1:
                 await self._notify(
@@ -480,6 +483,9 @@ class _StdioLspSession:
                     pass
             try:
                 while True:
+                    cached = self._published.get(uri)
+                    if cached is not None and (cached[0] is None or cached[0] >= version):
+                        return cached[1], False
                     push_rem = deadline - loop.time()
                     if push_rem <= 0:
                         return [], True

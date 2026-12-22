@@ -6,6 +6,7 @@ TaskEvidence and benchmark evaluation pipelines untouched.
 
 from __future__ import annotations
 
+import ast
 import re
 import shlex
 from collections.abc import Mapping, Sequence
@@ -468,6 +469,59 @@ def check_identity_from_record(
     )
 
 
+def _is_constant_expr(node: ast.AST) -> bool:
+    """Return True if an AST expression contains only literal constants (e.g. True, 1 == 1)."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp):
+        return _is_constant_expr(node.operand)
+    if isinstance(node, ast.BinOp):
+        return _is_constant_expr(node.left) and _is_constant_expr(node.right)
+    if isinstance(node, ast.BoolOp):
+        return all(_is_constant_expr(v) for v in node.values)
+    if isinstance(node, ast.Compare):
+        return _is_constant_expr(node.left) and all(_is_constant_expr(c) for c in node.comparators)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_is_constant_expr(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(
+            (k is None or _is_constant_expr(k)) and _is_constant_expr(v)
+            for k, v in zip(node.keys, node.values, strict=True)
+        )
+    return False
+
+
+def extract_python_snippet_code(data: Mapping[str, object] | None) -> str | None:
+    """Extract the Python source passed to `run_python_snippet` from its argv."""
+    if not isinstance(data, Mapping):
+        return None
+    raw_argv = data.get("argv")
+    if isinstance(raw_argv, (list, tuple)) and len(raw_argv) >= 2:
+        if str(raw_argv[-2]) == "run_python_snippet" and isinstance(raw_argv[-1], str):
+            return raw_argv[-1]
+    return None
+
+
+def snippet_has_substantive_assertion(code: str | None) -> bool:
+    """Return True iff Python snippet imports code and executes at least one non-constant assert."""
+    if not isinstance(code, str) or not code.strip() or len(code) > 32768:
+        return False
+    try:
+        tree = ast.parse(code)
+    except (RecursionError, SyntaxError, ValueError):
+        return False
+    has_import = False
+    has_real_assert = False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            has_import = True
+        elif isinstance(node, ast.Assert) and not _is_constant_expr(node.test):
+            has_real_assert = True
+        if has_import and has_real_assert:
+            return True
+    return False
+
+
 def classify_delivery_check(
     check: Mapping[str, object],
     *,
@@ -521,6 +575,15 @@ def classify_delivery_check(
     # Valid exit_code == 0 and status == "ok":
     if tool_name in {"check_syntax", "run_linter"}:
         return "passed", False, False
+    if tool_name == "run_python_snippet":
+        if (
+            snippet_has_substantive_assertion(extract_python_snippet_code(check))
+            and isolated
+            and check.get("cleanup_confirmed")
+            and check.get("input_sha256")
+        ):
+            return "passed", False, False
+        return "unconfirmed", False, False
     if type(test_count) is int and test_count > 0:
         return "passed", False, False
     if isolated and check.get("cleanup_confirmed") and check.get("input_sha256"):
@@ -560,6 +623,10 @@ def parse_tool_receipt(result: ToolResult, seq_index: int) -> VerificationReceip
     elif tool == "check_syntax":
         is_verification = True
         categories = frozenset({"syntax"})
+    elif tool == "run_python_snippet":
+        if snippet_has_substantive_assertion(extract_python_snippet_code(data)):
+            is_verification = True
+            categories = frozenset({"generic"})
     elif tool == "run_command":
         raw_argv = data.get("argv")
         argv_list = [str(p) for p in raw_argv] if isinstance(raw_argv, list) else None

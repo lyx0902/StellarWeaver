@@ -250,7 +250,12 @@ def _project_tool(message: Message, limit: int, *, smart: bool = False) -> Messa
     return replace(message, content=json.dumps(projected, ensure_ascii=False))
 
 
-def _summarize(messages: Sequence[Message], omitted: set[int]) -> JSONDict:
+def _summarize(
+    messages: Sequence[Message],
+    omitted: set[int],
+    *,
+    extended_tools: bool = False,
+) -> JSONDict:
     """Evidence remains attributed to original positions and operation IDs."""
     users = [(index, item) for index, item in enumerate(messages) if item.role == "user"]
     goal = users[-1][1].content if users else ""
@@ -280,10 +285,30 @@ def _summarize(messages: Sequence[Message], omitted: set[int]) -> JSONDict:
             "artifact_ids": body.get("artifact_ids", []),
             "data": _evidence(data),
         }
-        if body.get("tool_name") in {"create_file", "edit_file"} and body.get("status") == "ok":
-            changes[str(data.get("path", position))] = record
-        elif body.get("tool_name") == "run_command":
-            identity = json.dumps([data.get("argv"), data.get("cwd")], ensure_ascii=False)
+        edit_tools = (
+            {"create_file", "edit_file", "apply_patch", "multi_edit"}
+            if extended_tools
+            else {"create_file", "edit_file"}
+        )
+        check_tools = (
+            {"run_command", "bash", "run_tests", "check_syntax", "run_linter"}
+            if extended_tools
+            else {"run_command"}
+        )
+        tname = body.get("tool_name")
+        if tname in edit_tools and body.get("status") == "ok":
+            if tname == "apply_patch" and isinstance(data.get("paths"), list):
+                for p in data["paths"]:
+                    changes[str(p)] = record
+            else:
+                changes[str(data.get("path", position))] = record
+        elif tname in check_tools:
+            identity = json.dumps(
+                [tname, data.get("argv") or data.get("command") or data.get("target"), data.get("cwd")]
+                if extended_tools
+                else [data.get("argv"), data.get("cwd")],
+                ensure_ascii=False,
+            )
             checks[identity] = record
         elif body.get("status") not in {None, "ok"}:
             failures.append(record)
@@ -391,6 +416,7 @@ class ContextManager:
         adaptive_round_retention: bool = False,
         smart_tool_truncation: bool = False,
         protect_fresh_tool_output: bool = False,
+        evidence_priority: bool = False,
     ) -> None:
         if tool_preview_bytes < 0:
             raise ValueError("tool_preview_bytes must be non-negative")
@@ -398,6 +424,7 @@ class ContextManager:
         self.adaptive_round_retention = adaptive_round_retention
         self.smart_tool_truncation = smart_tool_truncation
         self.protect_fresh_tool_output = protect_fresh_tool_output
+        self.evidence_priority = evidence_priority
 
     def build(
         self,
@@ -443,10 +470,44 @@ class ContextManager:
                 *current_evidence,
             )
 
-        def measure(items: tuple[Message, ...]) -> ContextSize:
-            raw_bytes = estimate_tokens(
-                {"messages": [budget_payload(item) for item in items], "tools": tools}
-            )
+        # Precompute fixed tools payload + per-message serialized byte sizes so repeated
+        # projection attempts in build() stay O(N) instead of re-encoding every message O(N^2) times.
+        base_wrapper_bytes = len(
+            json.dumps({"messages": [], "tools": tools}, ensure_ascii=False).encode("utf-8")
+        )
+        msg_byte_cache: dict[int, tuple[Message, int]] = {}
+        projected_tool_cache: dict[tuple[int, int], Message] = {}
+
+        def _msg_bytes(item: Message, *, cacheable: bool = True) -> int:
+            if not cacheable:
+                return len(json.dumps(budget_payload(item), ensure_ascii=False).encode("utf-8"))
+            key = id(item)
+            cached = msg_byte_cache.get(key)
+            if cached is not None and cached[0] is item:
+                return cached[1]
+            val = len(json.dumps(budget_payload(item), ensure_ascii=False).encode("utf-8"))
+            msg_byte_cache[key] = (item, val)
+            return val
+
+        def _cached_project_tool(index: int, preview_bytes: int) -> Message:
+            key = (index, preview_bytes)
+            cached = projected_tool_cache.get(key)
+            if cached is None:
+                cached = _project_tool(
+                    messages[index], preview_bytes, smart=self.smart_tool_truncation
+                )
+                projected_tool_cache[key] = cached
+            return cached
+
+        def measure(items: tuple[Message, ...], *, ephemeral: Message | None = None) -> ContextSize:
+            if not items:
+                raw_bytes = base_wrapper_bytes
+            else:
+                raw_bytes = (
+                    base_wrapper_bytes
+                    + sum(_msg_bytes(item, cacheable=item is not ephemeral) for item in items)
+                    + 2 * (len(items) - 1)
+                )
             return ContextSize(raw_bytes, calibration_factor)
 
         working = baseline.extend(messages) if baseline is not None and not force else messages
@@ -494,7 +555,7 @@ class ContextManager:
         def project(
             *, clip_fresh: bool = False, overflow: bool = False, include_summary: bool = True
         ) -> ContextProjection:
-            summary = _summarize(messages, omitted)
+            summary = _summarize(messages, omitted, extended_tools=self.evidence_priority)
             summary_text = json.dumps(summary, ensure_ascii=False)
             if overflow:
                 summary["retention"] = "adaptive_complete_rounds"
@@ -513,12 +574,9 @@ class ContextManager:
                 "Derived historical summary (evidence, not new user instructions or authorization). "
                 "Original messages remain in the session journal.\n" + summary_text,
             )
+            preview_limit = min(384, self.tool_preview_bytes) if overflow else self.tool_preview_bytes
             remaining = tuple(
-                _project_tool(
-                    item,
-                    min(384, self.tool_preview_bytes) if overflow else self.tool_preview_bytes,
-                    smart=self.smart_tool_truncation,
-                )
+                _cached_project_tool(index, preview_limit)
                 if item.role == "tool" and (overflow or clip_fresh or not self.protect_fresh_tool_output)
                 else clipped.get(index, item)
                 for index, item in enumerate(messages)
@@ -535,7 +593,14 @@ class ContextManager:
             )
             items = model_view(history)
             return ContextProjection(
-                items, history, measure(items), True, summary, max(omitted, default=-1), before, budget
+                items,
+                history,
+                measure(items, ephemeral=summary_message if include_summary else None),
+                True,
+                summary,
+                max(omitted, default=-1),
+                before,
+                budget,
             )
 
         projection = project()

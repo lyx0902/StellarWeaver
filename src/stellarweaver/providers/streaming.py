@@ -153,6 +153,7 @@ class ChatCompletionAccumulator:
         self._capture_provider_extra = capture_provider_extra
         self._normalize_tool_finish = normalize_tool_finish
         self._reasoning: list[str] = []
+        self._reasoning_tail = ""
         self._provider_extra: JSONDict | None = None
         self._detect_repetition = detect_repetition
         self._repetition_min_chars = repetition_min_chars
@@ -213,10 +214,11 @@ class ChatCompletionAccumulator:
                 self.partial |= bool(reasoning)
                 if self._detect_repetition and reasoning:
                     self._reasoning_chars += len(reasoning)
+                    self._reasoning_tail = (self._reasoning_tail + reasoning)[-4096:]
                     if self._reasoning_chars >= self._next_repetition_check:
                         self._next_repetition_check = self._reasoning_chars + 256
                         if _has_reasoning_repetition(
-                            "".join(self._reasoning),
+                            self._reasoning_tail,
                             min_chars=self._repetition_min_chars,
                             min_repeats=self._repetition_min_repeats,
                         ):

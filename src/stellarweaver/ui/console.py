@@ -80,6 +80,31 @@ class TerminalUI:
             self.notice("Retrying the model request within the remaining budget.")
         elif event.type == "model.started" and event.payload.get("stream_fallback"):
             self.notice("Provider streaming unavailable; using a complete response.")
+        elif event.type == "budget.progress" and event.payload.get("threshold_changed"):
+            self.notice(
+                f"软预算 {event.payload['resource']} 已用 {event.payload['percent']}%，可继续运行。"
+            )
+        elif event.type == "acceptance.finalized":
+            data = event.payload
+            counts = data["counts"]
+            passed = counts.get("verified", 0)
+            pending = data["pending"]
+            effective = [
+                f"{c['tool']}#{c['event_seq']}" for c in data["checks"] if c["state"] == "passed"
+            ]
+            scope = " · 有效检查 " + ", ".join(effective[:3]) if effective else ""
+            self.notice(
+                f"验收 · 验证 {data['verification']} · 有证据 {passed}/{data['total']} · 待确认 {pending}"
+                + scope
+                + (
+                    " · 请复核未完成要求和检查范围"
+                    if pending
+                    or data["coverage_incomplete"]
+                    or data["gap_codes"]
+                    or data["verification"] not in {"passed", "not_run"}
+                    else ""
+                )
+            )
         elif event.type == "plan.updated":
             self._close_line()
             steps = event.payload.get("steps")

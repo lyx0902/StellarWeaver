@@ -294,13 +294,31 @@ class OpenAICompatibleChatProvider:
     """One request per complete call; SDK retries disabled for visible budget accounting."""
 
     def __init__(
-        self, config: ModelConfig, api_key: str, *, client: AsyncOpenAI | None = None
+        self,
+        config: ModelConfig,
+        api_key: str,
+        *,
+        client: AsyncOpenAI | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("An API key is required for the real model provider")
         self.config = config
         self._api_key = api_key
         self._owns_client = client is None
+        self._owns_http_client = client is None and http_client is None
+        self._http_client: httpx.AsyncClient | None = (
+            http_client
+            if http_client is not None
+            else (
+                httpx.AsyncClient(
+                    timeout=config.request_timeout_seconds,
+                    follow_redirects=False,
+                )
+                if client is None
+                else None
+            )
+        )
         self._client = (
             client.with_options(max_retries=0)
             if client is not None
@@ -309,6 +327,7 @@ class OpenAICompatibleChatProvider:
                 base_url=config.base_url,
                 timeout=config.request_timeout_seconds,
                 max_retries=0,
+                http_client=self._http_client,
             )
         )
 
@@ -386,8 +405,11 @@ class OpenAICompatibleChatProvider:
             "x-goog-api-key": self._api_key,
             "Content-Type": "application/json",
         }
+        http_client = self._http_client or getattr(self._client, "_client", None)
+        if not isinstance(http_client, httpx.AsyncClient):
+            raise ProviderError("Gemini Google Search requires an async HTTP client")
         try:
-            response = await self._client._client.post(
+            response = await http_client.post(
                 self._gemini_generate_content_url(),
                 headers=headers,
                 json=payload,
@@ -555,7 +577,7 @@ class OpenAICompatibleChatProvider:
                 "Model response tool calls do not match its stop reason", usage=usage
             )
         reasoning = None
-        if self._thinking_enabled and request.tools:
+        if self._thinking_enabled and not request.disable_thinking and request.tools:
             value = getattr(choice.message, "reasoning_content", None)
             if isinstance(value, str):
                 reasoning = value
@@ -628,5 +650,9 @@ class OpenAICompatibleChatProvider:
         yield ModelStreamEvent("response.completed", reply=reply)
 
     async def aclose(self) -> None:
-        if self._owns_client:
-            await self._client.close()
+        try:
+            if self._owns_client:
+                await self._client.close()
+        finally:
+            if self._owns_http_client and self._http_client is not None:
+                await self._http_client.aclose()

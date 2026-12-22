@@ -43,6 +43,7 @@ from stellarweaver.providers.openai_compatible import OpenAICompatibleChatProvid
 from stellarweaver.runtime.budget import finish_cleanup
 from stellarweaver.runtime.loop import Agent
 from stellarweaver.runtime.service import attach_harness, build_agent
+from stellarweaver.runtime.soft_budget import SoftBudget, cli_budget, rate_for
 from stellarweaver.session.store import SCHEMA_VERSION, SessionBusy, SessionStore
 from stellarweaver.session.views import render_jsonl, render_markdown
 from stellarweaver.tools.registry import ToolRegistry
@@ -55,6 +56,15 @@ app = typer.Typer(no_args_is_help=True, help="StellarWeaver: an explicit local c
 console = Console(stderr=True)
 ProviderName = Literal["fake", "deepseek", "gemini", "openai-compatible-chat"]
 PolicyName = Literal["ask", "read-only", "workspace-edit"]
+
+
+def _task_budget(model: str) -> SoftBudget | None:
+    try:
+        return cli_budget(model)
+    except ValueError as exc:
+        raise typer.BadParameter(
+            "SW_CLI_SOFT_BUDGET must be a JSON object with positive minutes, input_tokens, output_tokens or usd."
+        ) from exc
 
 
 def version_callback(value: bool) -> None:
@@ -405,6 +415,7 @@ async def execute_task(
         )
     protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
     has_extensions = extensions is not None or trust_workspace or bool(skill_dirs)
+    budget = _task_budget(config.model.model)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
     ui = TerminalUI(json_output=json_output)
     agent: Agent | None = None
@@ -423,7 +434,7 @@ async def execute_task(
                 on_event=on_event,
                 on_delta=ui.delta,
                 interactive=interactive and sys.stdin.isatty() and sys.stdout.isatty(),
-                approval=ui.approve,
+                approval=budget.track(ui.approve) if budget else ui.approve,
                 policy_file=policy_file,
                 stream=stream is not False,
                 enable_web_search=True,
@@ -445,6 +456,9 @@ async def execute_task(
                     )
                 ),
             )
+            agent.daily_acceptance = True
+            agent.pin_repo_map_in_prefix = True
+            agent.soft_budget = budget
             outcome = await agent.run(task)
             ui.outcome(outcome)
             return outcome_exit_code(outcome, fail_on_verification_error)
@@ -503,6 +517,7 @@ async def execute_chat(
             replace(settings.provenance, cli_overrides=tuple(overrides)),
         )
     protected = active_control_paths(workspace, config_path, policy_file, env_file, extensions)
+    budget = _task_budget(config.model.model)
     model = build_provider(config, workspace, provider, script, env_file, stream=stream)
     ui = TerminalUI()
     last: RunOutcome | None = None
@@ -515,7 +530,7 @@ async def execute_chat(
                 policy or config.policy.preset,
                 workspace=workspace,
                 interactive=True,
-                approval=focus.approve,
+                approval=budget.track(focus.approve) if budget else focus.approve,
                 policy_file=policy_file,
                 scoped_test_grants=config.harness.scoped_test_grants,
             )
@@ -561,6 +576,9 @@ async def execute_chat(
                     else None
                 ),
             )
+            agent.daily_acceptance = True
+            agent.pin_repo_map_in_prefix = True
+            agent.soft_budget = budget
             agent.steering = inbox
             changes = ChangesManager(registry.workspace, store, engine, on_event=ui.event)
             build_preset = engine.preset
@@ -648,6 +666,9 @@ async def execute_chat(
                         previous = model
                         agent.set_provider(candidate)
                         model, config = candidate, next_config
+                        if budget:
+                            budget.model = config.model.model
+                            budget.rate = rate_for(config.model.model)
                         provenance = settings.provenance
                         overrides = (*provenance.cli_overrides, "model.model")
                         settings = LoadedConfig(
@@ -740,8 +761,10 @@ async def execute_chat(
                     focus=focus,
                 ).run()
             finally:
-                await finish_cleanup(extension_manager.aclose())
-                await finish_cleanup(registry.aclose())
+                try:
+                    await finish_cleanup(extension_manager.aclose())
+                finally:
+                    await finish_cleanup(registry.aclose())
     finally:
         if isinstance(model, OpenAICompatibleChatProvider):
             await model.aclose()
@@ -806,13 +829,15 @@ async def execute_resume(
     ui = TerminalUI(json_output=json_output)
     with SessionStore.open(session_id, workspace=root, data_dir=data_dir) as store:
         store.protect_recovery_paths(protected)
+        budget = _task_budget(config.model.model)
         model = build_provider(config, root, provider, script, env_file, stream=stream)
+        registry: ToolRegistry | None = None
         try:
             engine = PolicyEngine(
                 policy or config.policy.preset,
                 workspace=root,
                 interactive=sys.stdin.isatty() and sys.stdout.isatty() and not json_output,
-                approval=ui.approve,
+                approval=budget.track(ui.approve) if budget else ui.approve,
                 policy_file=policy_file,
                 scoped_test_grants=config.harness.scoped_test_grants,
             )
@@ -873,12 +898,19 @@ async def execute_resume(
                     else None
                 ),
             )
+            agent.daily_acceptance = True
+            agent.pin_repo_map_in_prefix = True
+            agent.soft_budget = budget
             outcome = await agent.resume(task)
             ui.outcome(outcome)
             return outcome_exit_code(outcome, fail_on_verification_error)
         finally:
-            if isinstance(model, OpenAICompatibleChatProvider):
-                await model.aclose()
+            try:
+                if registry is not None:
+                    await finish_cleanup(registry.aclose())
+            finally:
+                if isinstance(model, OpenAICompatibleChatProvider):
+                    await model.aclose()
 
 
 sessions_app = typer.Typer(no_args_is_help=True, help="Inspect recorded local sessions.")

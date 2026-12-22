@@ -73,7 +73,15 @@ class ModelConfig(StrictConfig):
             raise ValueError("DeepSeek cannot use a Gemini model or endpoint")
         if self.max_output_tokens >= self.context_window_tokens:
             raise ValueError("max_output_tokens must be smaller than context_window_tokens")
-        if not self.base_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        parsed_url = urlsplit(self.base_url)
+        host = (parsed_url.hostname or "").lower()
+        is_local_http = (
+            parsed_url.scheme == "http"
+            and host in {"localhost", "127.0.0.1", "::1"}
+            and parsed_url.username is None
+            and parsed_url.password is None
+        )
+        if not host or (parsed_url.scheme != "https" and not is_local_http):
             raise ValueError("base_url must use HTTPS (HTTP is allowed for local testing)")
         return self
 

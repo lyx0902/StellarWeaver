@@ -208,6 +208,7 @@ class CompletionGateReport:
     requirements: tuple[RequirementStatus, ...]
     gaps: tuple[CompletionGap, ...]
     coverage_incomplete: bool = False
+    zero_tests_observed: bool = False
 
     def telemetry(self) -> JSONDict:
         return {
@@ -265,6 +266,13 @@ class CompletionGateReport:
             if len(ordered) > len(shown_reqs):
                 lines.append(f"- ... ({len(ordered) - len(shown_reqs)} more item(s) omitted)")
         lines.append("")
+        if self.zero_tests_observed and any(
+            gap.code == "MISSING_VERIFICATION_EVIDENCE" for gap in self.gaps
+        ):
+            lines.append(
+                "Note: the configured test runner discovered 0 tests in this repository; do not repeat empty test-runner calls. "
+                "Use an explicit assertion-checked verification (e.g. run_python_snippet with import + assert) or clearly report that no test suite exists."
+            )
         lines.append(
             "Verify or fix only the flagged items above on the current candidate without repeating already-passing checks. "
             "If an item cannot be verified under the current permissions or environment, state that explicitly instead of claiming it passed."
@@ -723,7 +731,15 @@ def extract_public_requirements(
                     seen_in_source=seen_in_source,
                 )
                 emitted_any = True
-            elif not emitted_any and _VERIFY_REQUEST_RE.search(verify_text):
+            elif (
+                not emitted_any
+                and _VERIFY_REQUEST_RE.search(verify_text)
+                and not re.match(
+                    r"^\s*(?:验证状态(?:为|是)|verification\s+status\s+(?:is|:))",
+                    body,
+                    re.IGNORECASE,
+                )
+            ):
                 if source_index > 0:
                     end_forbid_verification(cats, after_idx)
                 req_after = after_idx if _RERUN_RE.search(body) else 0
@@ -886,10 +902,13 @@ def evaluate_completion_gate(
     unresolved_identities: dict[CheckIdentity, str] = {}
     unresolved_labels: dict[str, str] = {}
 
+    zero_tests_observed = False
     for idx, result in enumerate(results):
         receipt = parse_tool_receipt(result, idx)
         if not receipt.is_verification:
             continue
+        if receipt.zero_tests and receipt.observed == "unconfirmed":
+            zero_tests_observed = True
         parsed_operation_ids.add(receipt.operation_id)
         if receipt.identity.kind == "structured":
             parsed_legacy_keys.add(
@@ -1256,6 +1275,7 @@ def evaluate_completion_gate(
         requirements=tuple(statuses),
         gaps=tuple(gaps),
         coverage_incomplete=coverage_incomplete,
+        zero_tests_observed=zero_tests_observed,
     )
 
 

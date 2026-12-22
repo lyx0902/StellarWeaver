@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
@@ -19,19 +20,38 @@ TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 DEFAULT_TAVILY_TIMEOUT_SECONDS = 30.0
 
 
+_PRIVATE_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".lan", ".home.arpa")
+
+
 def sanitize_public_url(url: object) -> str | None:
-    """Validate and return a safe public HTTP(S) URL without credentials or whitespace."""
+    """Validate and return a safe public HTTP(S) URL without credentials, whitespace, or private hosts."""
     if not isinstance(url, str) or not url or len(url) > 2000 or any(c.isspace() for c in url):
         return None
     try:
         parts = urlsplit(url)
     except ValueError:
         return None
+    host = (parts.hostname or "").rstrip(".").lower()
     if (
         parts.scheme not in {"http", "https"}
-        or not parts.hostname
+        or not host
         or parts.username is not None
         or parts.password is not None
+    ):
+        return None
+    if host == "localhost" or any(host.endswith(suffix) for suffix in _PRIVATE_HOST_SUFFIXES):
+        return None
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+    if addr is not None and (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
     ):
         return None
     return url
@@ -162,7 +182,7 @@ async def tavily_lookup(
                 base_url, headers=headers, json=payload, timeout=timeout_seconds
             )
         else:
-            async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False) as client:
                 response = await client.post(base_url, headers=headers, json=payload)
     except httpx.TimeoutException as exc:
         raise ToolError("TAVILY_SEARCH_FAILED", "Tavily web search timed out.") from exc

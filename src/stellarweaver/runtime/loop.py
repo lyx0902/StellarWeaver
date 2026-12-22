@@ -53,8 +53,9 @@ from stellarweaver.instructions import (
     InstructionLoadError,
     InstructionProjection,
 )
-from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH
+from stellarweaver.policy import DS_SEARCH, GOOGLE_SEARCH, TAV_SEARCH
 from stellarweaver.providers.base import ModelProvider, ProviderError
+from stellarweaver.runtime.acceptance import daily_requirements, final_acceptance, reconcile
 from stellarweaver.runtime.budget import Preflight, empty_preflight, finish_cleanup
 from stellarweaver.runtime.repair import RepairController
 from stellarweaver.runtime.requirement_gate import (
@@ -62,6 +63,7 @@ from stellarweaver.runtime.requirement_gate import (
     evaluate_terminal_verification_gate,
     extract_public_requirements,
 )
+from stellarweaver.runtime.soft_budget import SoftBudget
 from stellarweaver.runtime.task_evidence import TaskEvidence
 from stellarweaver.session.journal import RunJournal
 from stellarweaver.session.store import SessionBusy, SessionStore
@@ -339,6 +341,7 @@ class Agent:
         self._context_baseline: ContextBaseline | None = None
         self.set_provider(provider)
         if self._enable_web_search and tavily_api_key:
+            self.registry.unregister(TAV_SEARCH)
             register_tavily_search(self.registry, api_key=tavily_api_key)
         self.limits = limits or LimitsConfig()
         self.enforce_run_budget = enforce_run_budget
@@ -368,6 +371,9 @@ class Agent:
         self.context_config = context_config or ContextConfig()
         self.preflight = preflight or empty_preflight
         self.completion_check = completion_check
+        self.daily_acceptance = False
+        self.acceptance_sink: Callable[[JSONDict], None] | None = None
+        self.soft_budget: SoftBudget | None = None
         self.completion_critic = completion_critic
         # Harbor installs this callback before run(), which resets per-run state.
         self._v2_candidate_change_classifier: Callable[[], Awaitable[str | None]] | None = None
@@ -401,7 +407,9 @@ class Agent:
         if self.project_context and self.harness_config.subagent_exploration:
             from stellarweaver.runtime.exploration import register_exploration
 
+            self.registry.unregister("delegate_exploration")
             register_exploration(self)
+        self.pin_repo_map_in_prefix: bool = False
         self._reset_run()
 
     @property
@@ -409,7 +417,10 @@ class Agent:
         return self._context.adaptive_round_retention
 
     def _reset_run(self) -> None:
+        if self.soft_budget:
+            self.soft_budget.reset()
         self.results = []
+        self._result_sequences: dict[str, int] = {}
         self._task_inputs = []
         self._public_prompt = None
         self._steering_events = []
@@ -460,6 +471,7 @@ class Agent:
         self._budget_phase: tuple[str, bool] | None = None
         self._cache_auditor = PrefixCacheAuditor()
         self._compacted_since_last_audit = False
+        self._pinned_repo_map: Message | None = None
         self._repair = (
             RepairController(enforce=self.harness_config.repair_controller == "enforce")
             if self.harness_config.repair_controller != "off"
@@ -467,6 +479,8 @@ class Agent:
         )
 
     async def _emit(self, kind: str, payload: JSONDict) -> None:
+        if self.soft_budget and kind in {"model.completed", "model.failed"}:
+            self.soft_budget.observe(payload, kind == "model.failed")
         await self._publish(self.store.append_event(kind, payload))
 
     async def _publish(self, event: AgentEvent) -> None:
@@ -597,6 +611,8 @@ class Agent:
         event = self._record_tool_result(result, model_message if terminal_bash else None)
         if self._task_evidence is not None:
             self._task_evidence.observe(result, event.seq)
+        if self.daily_acceptance:
+            self._result_sequences[result.operation_id] = event.seq
         self.results.append(result)
         self._pending_calls = [
             call for call in self._pending_calls if call.call_id != result.call_id
@@ -677,6 +693,32 @@ class Agent:
                 if all(r.status == "ok" and r.data["exit_code"] == 0 for r in checks.values())
                 else "failed"
             )
+        if self.soft_budget:
+            await self._budget_progress(None)
+        if self.daily_acceptance:
+            summary = final_acceptance(
+                self._public_prompt or "",
+                self._steering_events,
+                self.results,
+                final_text,
+                self.registry.workspace,
+                self._task_evidence,
+            )
+            summary.update(run_id=self.store.run_id, revision=len(self._steering_events) + 1)
+            if self._recovery_report is not None and not self.results:
+                summary["coverage_incomplete"] = True
+            for check in summary["checks"]:
+                check["event_seq"] = self._result_sequences.get(check["operation_id"])
+            if self.acceptance_sink:
+                self.acceptance_sink(summary)
+            else:
+                reconcile(summary, status)
+                verification = "not_run"
+                if summary["verification"] == "failed":
+                    verification = "failed"
+                elif summary["verification"] == "passed":
+                    verification = "passed"
+                await self._emit("acceptance.finalized", summary)
         outcome = RunOutcome(
             run_status=status,
             task_assessment="unknown",
@@ -1443,6 +1485,10 @@ class Agent:
                     )
                 if remaining is not None and delay >= remaining:
                     raise BudgetExceeded("max_wall_seconds during Retry-After/backoff") from None
+                if remaining is None:
+                    if not math.isfinite(delay):
+                        raise error from None
+                    delay = min(delay, self.max_retry_delay_seconds)
                 await self._emit(
                     "model.retry_scheduled",
                     {
@@ -1647,16 +1693,23 @@ class Agent:
                 if not frame.startswith("/") and ":" not in frame:
                     paths.add(frame)
             keywords = [*signals.symbols, *signals.errors, *keywords][:54]
-        repo = (
-            self._repo_map.build(
-                explicit_paths=sorted(paths),
-                visited_paths=sorted(self._scope_paths),
-                keywords=keywords,
-                max_tokens=min(2048, window // 10),
+        pin_repo_in_prefix = bool(self.pin_repo_map_in_prefix and sticky)
+        if pin_repo_in_prefix and self._pinned_repo_map is not None and not force:
+            repo = None
+        else:
+            repo = (
+                await asyncio.to_thread(
+                    self._repo_map.build,
+                    explicit_paths=sorted(paths),
+                    visited_paths=sorted(self._scope_paths),
+                    keywords=keywords,
+                    max_tokens=min(2048, window // 10),
+                )
+                if self.project_context
+                else None
             )
-            if self.project_context
-            else None
-        )
+            if pin_repo_in_prefix and repo is not None and repo.message is not None:
+                self._pinned_repo_map = repo.message
         derived = list(instructions.messages)
         extension_context = getattr(self.registry, "extension_context", None)
         if isinstance(extension_context, Message):
@@ -1676,8 +1729,13 @@ class Agent:
 
         def project(include_map: bool) -> ContextProjection:
             extra = []
-            if include_map and repo is not None and repo.message is not None:
-                extra.append(repo.message)
+            instructions_for_view = list(derived)
+            if include_map:
+                if pin_repo_in_prefix:
+                    if self._pinned_repo_map is not None:
+                        instructions_for_view.append(self._pinned_repo_map)
+                elif repo is not None and repo.message is not None:
+                    extra.append(repo.message)
             if (
                 include_map
                 and self.harness_config.profile != "terminal-minimal"
@@ -1709,7 +1767,9 @@ class Agent:
                 )
             # Refresh evidence after complete groups so it does not rewrite the cached prefix.
             source = (
-                history if sticky else (*history[:insertion], *derived, *extra, *history[insertion:])
+                history
+                if sticky
+                else (*history[:insertion], *instructions_for_view, *extra, *history[insertion:])
             )
             return self._context.build(
                 source,
@@ -1720,7 +1780,7 @@ class Agent:
                 force=force,
                 calibration_factor=calibration_factor,
                 baseline=self._context_baseline if sticky else None,
-                current_instructions=derived if sticky else (),
+                current_instructions=instructions_for_view if sticky else (),
                 current_evidence=extra if sticky else (),
                 shrink_from=shrink_from,
                 # Keep the public task available after the reminder or critic handoff becomes the latest user message.
@@ -1777,10 +1837,15 @@ class Agent:
             )
             key = json.dumps(projection.summary, ensure_ascii=False, sort_keys=True)
             if sticky or key != self._last_projection_key:
-                events = self.store.load_events()
+                latest_seq_fn = getattr(self.store, "latest_event_seq", None)
+                if callable(latest_seq_fn):
+                    last_seq = int(latest_seq_fn())
+                else:
+                    events = self.store.load_events()
+                    last_seq = events[-1].seq if events else 0
                 checkpoint = self.store.write_checkpoint(
                     {**projection.summary, "projection_includes_derived_system_messages": not sticky},
-                    events[-1].seq if events else 0,
+                    last_seq,
                 )
                 await self._publish(self.store.last_event)
                 await self._emit(
@@ -2023,7 +2088,26 @@ class Agent:
                         },
                     )
                     if recovering and local_store is not None:
-                        seen = {event.seq for event in self.store.load_events()}
+                        previous = self.store.load_events()
+                        seen = {event.seq for event in previous}
+                        if self.daily_acceptance and task is None:
+                            prior = [e for e in previous if e.run_id != self.store.run_id]
+                            if prior:
+                                prior_run = prior[-1].run_id
+                                for old in reversed(prior):
+                                    if old.run_id != prior_run:
+                                        continue
+                                    if old.type == "run.started":
+                                        self._public_prompt = old.payload.get("task") or ""
+                                        break
+                                if self.soft_budget:
+                                    for old in reversed(prior):
+                                        if (
+                                            old.run_id == prior_run
+                                            and old.type == "budget.progress"
+                                        ):
+                                            self.soft_budget.restore(old.payload)
+                                            break
                         self._recovery_report = local_store.reconcile()
                         self._restore_history(local_store)
                         self._save_task(task)
@@ -2032,6 +2116,7 @@ class Agent:
                             if event.seq not in seen:
                                 await self._publish(event)
                         await self._emit("run.resumed", self._recovery_report)
+                    self._context.evidence_priority = bool(self.daily_acceptance)
                     self._remaining()
                     stopped = self._resume_completion(task) if recovering else None
                     if stopped is not None:
@@ -2160,6 +2245,7 @@ class Agent:
             self.completion_check is not None
             or not self.harness_config.soft_test_failure_reminder
             or self._soft_reminder_sent
+            or (self.daily_acceptance and self._requirement_gate_reminded)
             or self._task_evidence is None
             or not self._task_evidence.unresolved_failures
         ):
@@ -2408,6 +2494,7 @@ class Agent:
     ) -> bool:
         if (
             not self.harness_config.requirement_completion_gate
+            or (self.daily_acceptance and self.registry.policy.preset == "read-only")
             or self._requirement_gate_reminded
             or self._pending_calls
             or self._time_exhausted()
@@ -2427,7 +2514,8 @@ class Agent:
             if self._steering_events
             else [item.content for item in self._task_inputs[1:]]
         )
-        requirements = extract_public_requirements(primary_prompt, steering_updates)
+        extract = daily_requirements if self.daily_acceptance else extract_public_requirements
+        requirements = extract(primary_prompt, steering_updates)
         report = evaluate_completion_gate(
             requirements,
             self.results,
@@ -2509,6 +2597,45 @@ class Agent:
             },
         )
         return True
+
+    async def _budget_progress(self, schemas: tuple[JSONDict, ...] | None) -> None:
+        budget = self.soft_budget
+        if budget is None:
+            return
+        data = budget.snapshot()
+        threshold = min(data["level"], 95)
+        if (
+            schemas is not None
+            and threshold >= 80
+            and threshold > budget.notified
+            and not self._cancel_requested
+            and not self._pending_calls
+            and self._model_calls
+            and not self._time_exhausted()
+            and self.messages
+            and self.messages[-1].role != "user"
+            and not (self._wall_clock_reminded and data["resource"] == "minutes")
+            and not (self.steering and self.steering.pending())
+        ):
+            notice = Message(
+                "user",
+                f"[Soft budget] {data['resource']} reached {threshold}% of the user's target. "
+                "Prioritize remaining deliverables and permitted essential verification. "
+                "Summarize incomplete work. This is advisory and grants no permissions.",
+            )
+            try:
+                request, projection = await self._prepare_context(schemas, preview_message=notice)
+                self._checked_request(request, projection.estimated_tokens)
+            except (BudgetExceeded, ContextBudgetExceeded):
+                pass
+            else:
+                self.store.append_message(notice)
+                self.messages.append(notice)
+                budget.notified = threshold
+        data["notified"] = budget.notified
+        data["threshold_changed"] = data["level"] > budget.announced
+        budget.announced = max(budget.announced, data["level"])
+        await self._emit("budget.progress", data)
 
     async def _maybe_remind_wall_clock_budget(self, schemas: tuple[JSONDict, ...]) -> None:
         """Append at most one tail `user` convergence notice when elapsed wall time crosses ratio."""
@@ -2658,6 +2785,8 @@ class Agent:
                 self._drain_steering()
             schemas = tuple(self.registry.schemas())
             await self._maybe_remind_wall_clock_budget(schemas)
+            if self.soft_budget:
+                await self._budget_progress(schemas)
             request, projection = await self._prepare_context(schemas)
             if self.steering is not None and self._drain_steering():
                 continue

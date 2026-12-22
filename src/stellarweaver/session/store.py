@@ -404,6 +404,8 @@ class SessionStore:
         self.connection.executescript("""
             PRAGMA foreign_keys=ON;
             PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA busy_timeout=5000;
             CREATE TABLE runs (run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, workspace TEXT NOT NULL, outcome_json TEXT);
             CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT,event_json TEXT NOT NULL);
             CREATE TABLE messages (message_id TEXT PRIMARY KEY,position INTEGER NOT NULL UNIQUE,body_json TEXT NOT NULL);
@@ -419,6 +421,8 @@ class SessionStore:
     def _migrate(self) -> None:
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute("PRAGMA synchronous=NORMAL")
+        self.connection.execute("PRAGMA busy_timeout=5000")
         version = int(self.connection.execute("PRAGMA user_version").fetchone()[0])
         if version == SCHEMA_VERSION:
             return
@@ -650,6 +654,11 @@ class SessionStore:
         if row is None:
             raise SessionError("Tool call was not planned in a persisted assistant message")
         return str(row[0])
+
+    def latest_event_seq(self) -> int:
+        return int(
+            self.connection.execute("SELECT COALESCE(MAX(seq),0) FROM events").fetchone()[0]
+        )
 
     def _event(self, kind: str, payload: JSONDict) -> AgentEvent:
         seq = int(
@@ -986,9 +995,13 @@ class SessionStore:
                 elif row["tool_name"] in {"create_file", "edit_file"}:
                     status, content, details = inspect_file(self._recovery_workspace(), intent)
                     data.update(details)
-                elif row["tool_name"] == "run_command":
+                elif (
+                    row["tool_name"] in {"run_command", "bash"}
+                    or intent.get("authorization_tool") == "run_command"
+                    or (bool(intent.get("remote")) and not bool(intent.get("confirmed_read_only")))
+                ):
                     status = "unknown"
-                    content = "Command started without a final result. Its effects are unknown; it was not rerun."
+                    content = "Command or mutating tool started without a final result. Its effects are unknown; it was not rerun."
                     data.update(
                         {
                             "code": "RECOVERY_COMMAND_UNKNOWN",
