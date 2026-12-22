@@ -1,5 +1,33 @@
 # 使用与部署
 
+## 任务验收与单任务软预算
+
+### 怎样查看交付证据
+
+Web 项目任务结束后，点击会话下方的「验收」或右侧检查器的「验收」。运行中只展示已有工具结果和最近一次预检，结束后按最终交付快照核对。初始任务与追加指令按注入顺序编号。排队的下一轮追问不算本轮要求。旧记录、无项目聊天及单独复验没有普通项目任务的验收时，面板显示未采集。
+
+- 点击检查可跳到「验证」，核对命令、范围、输出和测试快照。原始通过后改了文件，证据可能过期。仅执行部分测试、全部跳过或缺少正式检查时，请查看范围和原因。没有可用明细的引用会明确提示。
+- 「继续处理缺口」将建议追加到当前输入框，现有草稿保留。检查后手动发送才会启动普通任务。可复验的完整补丁仍由原入口在独立工作区复验，沿用既有权限和版本检查。
+- 运行收据里的「执行与预算明细」列出计划更新、工具、审批和模型标识等。JSON 和 HTML 导出包含终态验收，仍受既有导出体积与条数限制。未采集的历史记录不追溯补写。
+
+CLI 的 `exec`、`chat` 和 `resume` 输出简短摘要。JSONL 及 SQLite 事件保留 `acceptance.finalized`。原有 `verification_status` 继续使用 `passed`、`failed` 和 `not_run`。只有实际有效的检查可支持通过，超时、跳过、取消、过期或缺少必要信息的检查都不能单独支持通过。CLI 依据本轮可观察的工具记录判断，不保证本地工作树未被外部进程修改。恢复时不会自动重跑任何旧检查。
+
+### 怎样设预算
+
+在 Web 输入框上方展开「软预算」，可按本次任务设置主动分钟、输入 Token、输出 Token 或估算美元。选项留空即不限制该维度。运行中可以修改或清除后按「更新预算」。同时编辑发生冲突时，放弃本地编辑并核对最新目标后重试。目标只属于该轮，下一轮重新设置。
+
+CLI 从启动进程的 `SW_CLI_SOFT_BUDGET` 读取相同的 JSON 对象。例如在 PowerShell 中设置 `$env:SW_CLI_SOFT_BUDGET='{"minutes":30,"output_tokens":12000}'`。用 `Remove-Item Env:SW_CLI_SOFT_BUDGET` 取消。分钟取 1–10080 的整数，Token 目标取 1–10000000000 的整数，费用目标大于 0 且不超过 100000 美元。
+
+- 主动时长从 Agent 开始执行计时，排除排队和审批等待。界面随正常请求边界和结束事件刷新，长命令执行中数值可能滞后。
+- 70% 提醒用户，80% 和 95% 在后续正常请求前提示 Agent 收敛。同一次跨越多档只提示最高档，100% 不强制终止。已有硬限额、周额度、审批时效和取消功能保持有效。未配置目标时不注入预算提示。
+- 费用需要运维在 Worker 或 CLI 环境设置 `SW_SOFT_BUDGET_RATES`。按精确模型名索引，每项包含价格版本、带时区的生效和到期时间，以及每百万 Token 的未缓存输入、缓存输入、输出美元单价。以下仅示范格式，数值为虚构示例。
+
+```json
+{"example-model":{"version":"example-v1","valid_from":"2026-01-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","input":1.0,"cached":0.25,"output":2.0}}
+```
+
+价格缺失、过期、用量不完整或不能区分适用的缓存单价时，费用显示未知。估算只用于提示，不等同账单。此功能无需数据库迁移。重建工作台时须同步更新 API、Worker 和前端，便于展示新事件和调用调整接口。
+
 ## CLI
 
 项目从源码安装，运行需要 Python 3.12+、uv 和 Git。文件搜索优先使用 `rg`，缺少时使用内置 Python 搜索。离线命令要求依赖已经同步或缓存在本机。
@@ -186,41 +214,47 @@ Docker Desktop 使用 Linux 容器。先拉取验证镜像 `docker pull python:3
 | `SW_WORKBENCH_EXTERNAL_VOLUMES`、`SW_WORKBENCH_POSTGRES_VOLUME`、`SW_WORKBENCH_STATE_VOLUME` | 首次启动使用默认新卷。复用迁移自旧项目的卷时设置 `true` 和两个实际卷名。 |
 | `SW_WORKBENCH_HTTPS_PROXY` | worker 需要通过宿主代理访问模型时设置，例如 `http://host.docker.internal:7890`。 |
 
-### Harness 增强开关速查
+### Harness 增强能力与开关速查
 
-所有 Harness 增强开关默认关闭以保证评测基线可复现。Web 工作台在 `.stellarweaver/workbench.compose.env` 中设为 `1`（或指定值）并重启 `api` / `worker` / `executor` 生效。CLI 在显式选择或授信的 TOML 中配置 `[harness]` 与 `[context]`。SWE-bench 批量入口通过对应连字符参数（如 `--multi-edit-tools`、`--sticky-context-checkpoint`）启用。
+为兼顾**日常工作台开箱即用**与**基准评测严格可复现**，Web 与评测入口采用明确分层：
+- **评测与共享 `HarnessConfig` 默认值**：共享类 [HarnessConfig](../src/stellarweaver/config.py) 默认保持保守关闭，确保 Terminal-Bench / SWE-bench 冻结基线不受影响；CLI 在显式选择或授信的 TOML 中配置 `[harness]` 与 `[context]`；SWE-bench 批量入口通过对应连字符参数启用。
+- **Web 工作台默认内置能力**（单一事实源见 [settings.py](../src/stellarweaver/web/settings.py)）：
+  - **全部 Web 模式默认开启（含纯对话）**：`smart_tool_truncation`、`calibrated_context_budget`、`sticky_context_checkpoint`、`protect_fresh_tool_output`（`fresh_tool_rounds=2`）、`stream_repetition_detection`、`max_length_continuations=3`、`repeated_failure_soft/hard=3/6`、`max_retries=4`、`pipeline_metrics`。
+  - **项目任务模式默认开启（纯对话自动关闭以节省 Token）**：代码导航与并发（`issue_navigation`、`navigation_prefilter`、`import_aware_repomap`、`parallel_read_tools`、`task_plan_tool`、`subagent_exploration` 及其 `20/60/300s/3` 安全预算、确定性历史召回 `recall_evidence`）；在项目修改模式（`repair` / `auto`）进一步默认开启 `multi_edit_tools`、`multi_file_apply`、`post_edit_syntax_hook`、`post_edit_lsp_diagnostics`、`include_linter`、`scoped_test_grants`、`incremental_sandbox_snapshots`、`soft_test_failure_reminder`、`requirement_completion_gate`。
+  - **仍默认关闭（按需显式启用）**：`SW_WEB_DEVELOPMENT_TOOLS`（安全约束：要求 `SW_RUNNER_IMAGE` 固定 `@sha256:` 摘要）、`SW_WEB_REPAIR_CONTROLLER=off`、`SW_WEB_PATCH_STAGING=0`、`SW_WEB_TASK_EVIDENCE=0`、`SW_WEB_BUDGET_GUIDANCE=0`（已被 P0 单任务软预算取代）。
+  - **紧急降级**：上述默认内置能力均保留同名 `SW_WEB_*` 环境变量覆盖能力（例如设 `SW_WEB_POST_EDIT_LSP_DIAGNOSTICS=0` 可在不改代码的前提下临时关闭单项能力），Compose 文件不再冗余罗列几十行 `:-0` 透传。
 
-| Web 环境变量 | CLI `[harness]` 字段 | 作用与依赖说明 |
-| --- | --- | --- |
-| `SW_WEB_DEVELOPMENT_TOOLS` | `development_tools` | 开放隔离沙箱内的 `run_tests`（支持 `selector`/`keyword` 细粒度过滤）、`run_python_snippet`（断网一次性复现脚本）、`discover_tests`、`check_syntax`、`run_linter`（要求固定摘要的验证镜像）。 |
-| `SW_WEB_ISSUE_NAVIGATION` | `issue_navigation` | 启用题面信号提取与 `find_symbol`、`find_references`、`find_related_tests`。 |
-| `SW_WEB_REPAIR_CONTROLLER` | `repair_controller` | 设为 `feedback`（提供错误分类与建议）或 `enforce`（同候选连续 3 次同签名失败停机），默认 `off`。 |
-| `SW_WEB_PATCH_STAGING` | `patch_staging` | 开放只读暂存多文件补丁工具 `stage_patch`（仅导出审阅，不改工作区）。 |
-| `SW_WEB_TASK_EVIDENCE` | `task_evidence` | 在上下文中维护运行内已核验的文件哈希、测试状态与暂存补丁证据。 |
-| `SW_WEB_TASK_PLAN_TOOL` | `task_plan_tool` | 注册 L0 只读元工具 `update_plan`（1–12 步，最多 1 步 `in_progress`），实时向 Web 对话区和 CLI 终端推送 `plan.updated` 任务进度。Web 与 CLI `chat`/`exec` 默认启用（Web 设 `0`、CLI 传 `--no-plan-tool` 可关闭）；评测入口默认关闭。 |
-| `SW_WEB_BUDGET_GUIDANCE` | `budget_guidance` | 阶段与余量提示依赖运行累计预算。当前 Web 关闭累计预算，开启此项时运行收据显示「已配置，当前不适用」。 |
-| `SW_WEB_PIPELINE_METRICS` | `pipeline_metrics` | 记录本地输入估算与服务端真实 token 的误差比，以及沙箱打包、校验、创建、执行与清理分段耗时。 |
-| `SW_WEB_MULTI_EDIT_TOOLS` | `multi_edit_tools` | 扩展 `edit_file` 支持单文件一次最多 64 处非重叠精确替换，一次原子落盘。 |
-| `SW_WEB_POST_EDIT_SYNTAX_HOOK` | `post_edit_syntax_hook` | 写入 `.py` 文件后执行内存 `ast.parse`，语法错误随当次工具结果返回并在压缩时保留。 |
-| `SW_WEB_POST_EDIT_LSP_DIAGNOSTICS` | `post_edit_lsp_diagnostics` | 语法检查通过后调用本机或隔离环境中的 Python（`basedpyright`/`pyright`/`pylsp`）或 TypeScript（`typescript-language-server`）stdio LSP 获取增量写后语义诊断，自动过滤编辑前已有报错、受超时与条数上限约束、并在缺少语言服务器或异常时零阻塞降级（可通过 `post_edit_lsp_timeout_seconds` / `post_edit_lsp_max_diagnostics` 调节）。 |
-| `SW_WEB_SMART_TOOL_TRUNCATION` | `smart_tool_truncation` | 上下文压缩时对超长工具输出按 35% 头 + 65% 尾保留，并为 `stdout`/`stderr` 双流分配配额。 |
-| `SW_WEB_NAVIGATION_PREFILTER` | `navigation_prefilter` | 超过 100 个 `.py` 文件时先按符号名全仓库预筛并缓存源文件元数据，再做 AST 解析（依赖 `issue_navigation`）。 |
-| `SW_WEB_MULTI_FILE_APPLY` | `multi_file_apply` | 开放跨文件事务写回工具 `apply_patch`（最多 12 文件，支持修改/新建/删除、I/O 补偿回滚与成组撤销）。 |
-| `SW_WEB_PARALLEL_READ_TOOLS` | `parallel_read_tools` | 对连续的内置只读工具启用最多 4 路并发执行，同时保持 Journal 事件顺序与串行完全一致。 |
-| `SW_WEB_SCOPED_TEST_GRANTS` | `scoped_test_grants` | 沙箱开发工具授予会话权限后，同工作区、沙箱边界与框架内可切换目标路径复用授权（依赖 `development_tools`）。 |
-| `SW_WEB_INCREMENTAL_SANDBOX_SNAPSHOTS` | `incremental_sandbox_snapshots` | Worker→Broker 之间复用内容寻址基线缓存，仅上传变更文件与删除清单，摘要不符自动回退全量。 |
-| `SW_WEB_IMPORT_AWARE_REPOMAP` | `import_aware_repomap` | RepoMap 对当前相关文件的直接导入方与被导入方加权，提高邻居模块进入预算窗口的召回。 |
-| `SW_WEB_SUBAGENT_EXPLORATION` | `subagent_exploration` | 开放只读探索委派工具 `delegate_exploration`（Web 下最多 3 路滑动并发、支持静默流式与无 Thinking 收尾总结、最多 32 份文件哈希；可通过 `SW_WEB_EXPLORATION_MAX_MODEL_CALLS=20`、`SW_WEB_EXPLORATION_MAX_TOOL_CALLS=60`、`SW_WEB_EXPLORATION_TIMEOUT_SECONDS=300`、`SW_WEB_EXPLORATION_STALL_ROUNDS=3` 调整安全熔断）。 |
-| `SW_WEB_CALIBRATED_CONTEXT_BUDGET` | `calibrated_context_budget` | 按最近 6 个服务端真实 `prompt_tokens` 样本动态校准本地估算系数，避免 200k 窗口过早压缩。 |
-| `SW_WEB_STICKY_CONTEXT_CHECKPOINT` | `sticky_context_checkpoint` | 压缩后固定历史前缀检查点，可变证据置于末尾，减少重复压缩并提升前缀缓存稳定性。 |
-| `SW_WEB_PROTECT_FRESH_TOOL_OUTPUT` | `protect_fresh_tool_output` | 压缩时逐字节保留最近 `SW_WEB_FRESH_TOOL_ROUNDS`（CLI `[context].fresh_tool_rounds`，默认 `2`）轮完整工具输出。 |
-| `SW_WEB_INCLUDE_LINTER` | `include_linter` | 默认 `1`；设为 `0` 时跳过注册 `run_linter`（适用于验证镜像未安装 `ruff` 的场景；保留 `1` 时缺 `ruff` 也会优雅降级）。 |
-| `SW_WEB_SOFT_TEST_FAILURE_REMINDER` | `soft_test_failure_reminder` | 当存在尚未复测通过的失败测试且模型试图结束时，最多注入 1 次轻量软提醒（`convergence.reminder`）。 |
-| `SW_WEB_REQUIREMENT_COMPLETION_GATE` | `requirement_completion_gate` | 交卷前基于公开题面与运行中补充确定性提取需求清单，对照当前候选快照与真实执行收据检查过期验证、未解失败、负约束冲突、缺失交付物与无据宣称通过；仅在发现缺口时一次性注入结构化复核提醒（`requirement_gate.evaluated` / `requirement_gate.reminded`），零缺口不增加模型调用。 |
-| `SW_WEB_MAX_LENGTH_CONTINUATIONS` | `max_length_continuations` | 触发 `length`/`max_tokens` 截断时的安全续写上限（默认 `0` 关闭，推荐 `3`；丢弃不完整工具调用并防止空助手消息）。 |
-| `SW_WEB_STREAM_REPETITION_DETECTION` | `stream_repetition_detection` | 仅针对 `reasoning_content` 尾部启用低开销流式复读检测，命中后触发可重试中断并退避重试。 |
-| `SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD` / `SW_WEB_REPEATED_FAILURE_HARD_THRESHOLD` | `repeated_failure_soft_threshold` / `repeated_failure_hard_threshold` | 双级重复失败阈值（默认 `3` / `3`，推荐 `3` / `6`）；达到软阈值时在工具结果尾部追加软引导，达到硬阈值后停机（须满足 `hard >= soft`）。 |
-| `SW_WEB_MAX_RETRIES` | `[retry].max_retries` | 模型瞬态断连/限流的最大重试次数（默认 `2`，合法范围 `0–8`，推荐 `4`）。 |
+| Web 环境变量 | Web 默认值 | CLI `[harness]` 字段 | 作用与依赖说明 |
+| --- | --- | --- | --- |
+| `SW_WEB_DEVELOPMENT_TOOLS` | `0`（显式） | `development_tools` | 开放隔离沙箱内的 `run_tests`（支持 `selector`/`keyword` 细粒度过滤）、`run_python_snippet`、`discover_tests`、`check_syntax`、`run_linter`（强制要求固定 `@sha256:` 摘要的验证镜像）。 |
+| `SW_WEB_ISSUE_NAVIGATION` | `1`（项目内置） | `issue_navigation` | 启用题面信号提取与 `find_symbol`、`find_references`、`find_related_tests`（纯对话自动关闭）。 |
+| `SW_WEB_REPAIR_CONTROLLER` | `off`（显式） | `repair_controller` | 设为 `feedback` 或 `enforce`；日常工作台已有交卷需求复核与任务验收，默认保持 `off`。 |
+| `SW_WEB_PATCH_STAGING` | `0`（显式） | `patch_staging` | 开放只读暂存多文件补丁工具 `stage_patch`；Web 工作台已有 worktree 与 `apply_patch` 逐块审阅，默认关闭。 |
+| `SW_WEB_TASK_EVIDENCE` | `0`（显式） | `task_evidence` | 每轮尾部动态注入摘要块；与粘性压缩及证据优先摘要重叠，默认关闭。 |
+| `SW_WEB_TASK_PLAN_TOOL` | `1`（项目内置） | `task_plan_tool` | 注册 L0 只读元工具 `update_plan`（1–12 步，最多 1 步 `in_progress`），实时向 Web 对话区和 CLI 终端推送 `plan.updated` 任务进度（纯对话自动关闭）。 |
+| `SW_WEB_BUDGET_GUIDANCE` | `0`（显式） | `budget_guidance` | 依赖硬累计预算；当前 Web 已由 P0 软预算（SoftBudget）接管，默认关闭。 |
+| `SW_WEB_PIPELINE_METRICS` | `1`（内置） | `pipeline_metrics` | 记录本地输入估算与服务端真实 token 的误差比，以及沙箱分段耗时。 |
+| `SW_WEB_MULTI_EDIT_TOOLS` | `1`（修改内置） | `multi_edit_tools` | 扩展 `edit_file` 支持单文件一次最多 64 处非重叠精确替换，一次原子落盘。 |
+| `SW_WEB_POST_EDIT_SYNTAX_HOOK` | `1`（修改内置） | `post_edit_syntax_hook` | 写入 `.py` 文件后执行内存 `ast.parse`，语法错误随当次工具结果返回并在压缩时保留。 |
+| `SW_WEB_POST_EDIT_LSP_DIAGNOSTICS` | `1`（修改内置） | `post_edit_lsp_diagnostics` | 语法检查通过后调用 Python（`basedpyright`）或 TypeScript（`typescript-language-server`）stdio LSP 获取增量写后语义诊断，自动过滤旧报错、与落盘取消解耦、受 6s 共享预算约束并在缺服务时零阻塞降级。 |
+| `SW_WEB_SMART_TOOL_TRUNCATION` | `1`（内置） | `smart_tool_truncation` | 上下文压缩时对超长工具输出按 35% 头 + 65% 尾保留，并为 `stdout`/`stderr` 双流分配配额。 |
+| `SW_WEB_NAVIGATION_PREFILTER` | `1`（项目内置） | `navigation_prefilter` | 超过 100 个 `.py` 文件时先按符号名全仓库预筛并缓存源文件元数据，再做 AST 解析。 |
+| `SW_WEB_MULTI_FILE_APPLY` | `1`（修改内置） | `multi_file_apply` | 开放跨文件事务写回工具 `apply_patch`（最多 12 文件，支持修改/新建/删除、I/O 补偿回滚与成组撤销）。 |
+| `SW_WEB_PARALLEL_READ_TOOLS` | `1`（项目内置） | `parallel_read_tools` | 对连续的内置只读工具启用最多 4 路并发执行，同时保持 Journal 事件顺序与串行完全一致。 |
+| `SW_WEB_SCOPED_TEST_GRANTS` | `1`（修改内置） | `scoped_test_grants` | 沙箱测试授予会话权限后，同工作区、沙箱边界与框架内可切换目标路径复用授权，减少重复审批弹窗。 |
+| `SW_WEB_INCREMENTAL_SANDBOX_SNAPSHOTS` | `1`（修改内置） | `incremental_sandbox_snapshots` | Worker→Broker 之间复用内容寻址基线缓存，仅上传变更文件与删除清单，摘要不符自动回退全量。 |
+| `SW_WEB_IMPORT_AWARE_REPOMAP` | `1`（项目内置） | `import_aware_repomap` | RepoMap 对当前相关文件的直接导入方与被导入方加权，提高邻居模块进入预算窗口的召回。 |
+| `SW_WEB_SUBAGENT_EXPLORATION` | `1`（项目内置） | `subagent_exploration` | 开放只读探索委派工具 `delegate_exploration`（默认预算 `20 / 60 / 300s / stall=3`；纯对话自动关闭）。 |
+| `SW_WEB_CALIBRATED_CONTEXT_BUDGET` | `1`（内置） | `calibrated_context_budget` | 按最近 6 个服务端真实 `prompt_tokens` 样本动态校准本地估算系数，避免 200k 窗口过早压缩。 |
+| `SW_WEB_STICKY_CONTEXT_CHECKPOINT` | `1`（内置） | `sticky_context_checkpoint` | 压缩后固定历史前缀检查点；Web 项目模式同时将 `RepoMap` 固定在前缀指令区跨回合复用，消除每轮尾部 `cache.prefix_diverged` 并进一步提升前缀缓存命中率。 |
+| `SW_WEB_PROTECT_FRESH_TOOL_OUTPUT` | `1`（内置） | `protect_fresh_tool_output` | 压缩时逐字节保留最近 `SW_WEB_FRESH_TOOL_ROUNDS`（默认 `2`）轮完整工具输出。 |
+| `SW_WEB_INCLUDE_LINTER` | `1`（修改内置） | `include_linter` | 默认 `1`；设为 `0` 时跳过注册 `run_linter`（保留 `1` 时缺 `ruff` 也会优雅降级）。 |
+| `SW_WEB_SOFT_TEST_FAILURE_REMINDER` | `1`（修改内置） | `soft_test_failure_reminder` | 当存在尚未复测通过的失败测试且模型试图结束时，最多注入 1 次轻量软提醒（`convergence.reminder`）。 |
+| `SW_WEB_REQUIREMENT_COMPLETION_GATE` | `1`（修改内置） | `requirement_completion_gate` | 交卷前基于公开题面与运行中补充确定性提取需求清单（自动忽略状态回显句，支持断网沙箱内含真实 `import` + 非常量 `assert` 的 `run_python_snippet` 作为有效通用验证，并在检测到 `Ran 0 tests` 时引导改用断言核验而非重复跑空 `unittest`）；仅在发现缺口时一次性注入结构化复核提醒，零缺口不增加模型调用。 |
+| `SW_WEB_MAX_LENGTH_CONTINUATIONS` | `3`（内置） | `max_length_continuations` | 触发 `length`/`max_tokens` 截断时的安全续写上限（Web 默认 `3`；丢弃不完整工具调用并防止空助手消息）。 |
+| `SW_WEB_STREAM_REPETITION_DETECTION` | `1`（内置） | `stream_repetition_detection` | 针对 `reasoning_content` 4096 字符滑动尾部启用 O(1) 流式复读检测，命中后触发可重试中断并退避重试。 |
+| `SW_WEB_REPEATED_FAILURE_SOFT_THRESHOLD` / `HARD_THRESHOLD` | `3` / `6`（内置） | `repeated_failure_soft_threshold` / `hard_threshold` | 双级重复失败阈值（Web 默认 `3` 次软提醒换思路、`6` 次硬停；须满足 `hard >= soft`）。 |
+| `SW_WEB_MAX_RETRIES` | `4`（内置） | `[retry].max_retries` | 模型瞬态断连/限流的最大重试次数（Web 默认 `4`，合法范围 `0–8`）。 |
 
 本机 `.stellarweaver/workbench.members.json` 的最小示例。`id` 与 `SW_G5_LOCAL_OWNER_ID` 相同，初始租户使用源码定义的本机租户 UUID。准备好文件后按上面的 `$dc` 命令执行 `up -d --build --wait`。
 

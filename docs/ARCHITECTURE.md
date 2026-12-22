@@ -143,7 +143,7 @@ flowchart TB
     Container["Harbor 持久 Docker 容器<br/>完整 Linux 任务环境 · 支持常驻进程"]
     Adapter["StellarWeaverHarborAgent<br/>原生 BaseAgent · terminal-minimal 预设"]
     Agent["build_terminal_agent → Agent<br/>512k 窗口 · 64k 输出 · 续写与复读重试"]
-    Model["DeepSeek-V4.1-Flash-1017<br/>Thinking max · 粘性前缀缓存"]
+    Model["DeepSeek-V4.1-Flash-1214<br/>Thinking max · 粘性前缀缓存"]
     BashTool["ToolRegistry（仅注册单 bash 工具）<br/>关闭宿主文件 / Git / RepoMap / Linter"]
     SQLite[("SQLite SessionStore<br/>短路径归档 logs_dir/sw")]
     Verifier["Harbor 官方 Verifier<br/>独立隐藏测试集 · ctrf.json & reward"]

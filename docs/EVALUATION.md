@@ -37,7 +37,7 @@ uv run --locked --extra web mypy src/stellarweaver
 Push-Location frontend; npm exec -- tsc --noEmit; Pop-Location
 ```
 
-> 本地工具安全边界与固定安全夹具复现命令见 [SECURITY.md](SECURITY.md#本地工具边界评测)。注意在受限容器/沙箱内跑 `pytest` 时，需确保工作区外临时目录与 Git 路径可读；本机 Windows 环境默认 `D:\Git\cmd` 不在受限沙箱 PATH 时，可前置加入 PATH 后运行。
+> 本地工具安全边界与固定安全夹具复现命令见 [SECURITY.md](SECURITY.md#本地工具边界评测)。注意在受限容器/沙箱内跑 `pytest` 时，需确保工作区外临时目录与 Git 路径可读；Windows 环境下若 Git 不在默认 PATH，可将其 `cmd` 目录前置加入 PATH 后运行。
 
 ---
 
@@ -59,8 +59,7 @@ Push-Location frontend; npm exec -- tsc --noEmit; Pop-Location
 常用离线命令（常规 `pytest` 严格只读，绝不自动覆盖基线）：
 
 ```powershell
-# 运行全部 P2.1 离线评测行为回归（~8 秒，零 API 费用）
-$env:PATH = "D:\Git\cmd;" + $env:PATH
+# 运行全部 P2.1 离线评测行为回归（~15 秒，零 API 费用；若 Windows 默认 PATH 不含 Git 请先前置加入 PATH）
 .\.venv\Scripts\python.exe -m pytest -m eval_regression -q
 
 # 仅干跑比对 5 套基线差异（不写文件，存在漂移返回退出码 1）
@@ -131,13 +130,13 @@ flowchart LR
 | `datasets[].name` / `version` | `terminal-bench/terminal-bench` · `"4.1.0"` | 指定拉取 Harbor Hub 上冻结的 Terminal-Bench 4.1.0 官方任务定义与官方 Verifier。 |
 | `datasets[].task_names` | `terminal-bench/<slug>` 列表 | 显式枚举待测题号，严禁中途随意增删以保证同分母对齐。 |
 | `agents[].name` | `stellarweaver.evals.terminal_bench:StellarWeaverHarborAgent` | Harbor 动态加载的 Agent 类入口。 |
-| `agents[].model_name` | `deepseek/deepseek-flash` | 传入 Harbor 模型标识；`_strip_provider_prefix()` 会剥离前缀映射为 `model="deepseek-flash"`（DeepSeek-V4.1-Flash-1017）。 |
+| `agents[].model_name` | `deepseek/deepseek-flash` | 传入 Harbor 模型标识；`_strip_provider_prefix()` 会剥离前缀映射为 `model="deepseek-flash"`（对应 DeepSeek-V4.1-Flash，早期基线为 `1017`，2026-12-20 起为 `1214`）。 |
 | `agents[].kwargs.reasoning_effort` | `max`（可选 `low \| high \| max`） | 对齐 Harbor Hub 上同模型高分基线的思考强度。 |
 | `agents[].kwargs.completion_evidence_reminder` | `true` / `false`（默认 `false`） | **交卷前通用复核提醒开关**。开启后，当模型首次准备无工具交卷且剩余预算充足时，最多追加 1 条仅引用公开题面的通用复核提示，让模型用原任务剩余预算补测并修掉漏网 Bug；压缩时由 `protect_initial_user` 保护初始题面不丢失，并按事件 `seq` 统计 `CancelledError`-safe 的 `post_reminder_*` 增量耗时与调用数。与 `fresh_context_critic` **严格互斥**。 |
 | `agents[].kwargs.fresh_context_critic` | `true` / `false`（默认 `false`） | **独立新鲜上下文对抗审校开关**。开启后派生零历史 `FreshContextCriticAgent` 对候选交付执行反例核验，并执行前后跨根目录审计与 `/tmp/.sw_critic_*` 清理。 |
 | `agents[].kwargs.fresh_context_critic_mode` | `shadow`（默认） \| `active` | `shadow` 只旁路记录裁决不回传父 Agent；`active` 在工作区 `unchanged` 且 `cleanup_ok=True` 时将带收据的 `fail` 报告交回父 Agent 补修（异常状态强制拦截）。 |
 | `agents[].kwargs.fresh_context_critic_budget_mode` | `limited`（默认） \| `shared` | `limited` 启用 Critic 5 项独立上限（`12 / 18 / 300s / 2M / 120K`）；`shared` 取消独立硬上限、统一受父预算池约束并分三段截止（探索 / 总结 / 清理审计），`shared + active` 动态预留父级补修额度。 |
-| `agents[].kwargs.fresh_context_critic_handoff_policy` | `blocking_only`（默认） \| `verified_warnings` \| `always_report` | 独立控制有效审阅报告的回传路由：`blocking_only` 仅回传有效 `fail`；`verified_warnings` 额外回传逐条验过单收据的 `warning`；`always_report`（实验配置见 [harbor-tb41-fast19-always-report.yaml](../deploy/harbor-tb41-fast19-always-report.yaml)，仅离线验收完毕、待授权实测）将所有通过安全与审计校验的 `pass`/`fail`/`inconclusive` 报告统一回传父 Agent 自行决断。 |
+| `agents[].kwargs.fresh_context_critic_handoff_policy` | `blocking_only`（默认） \| `verified_warnings` \| `always_report` | 独立控制有效审阅报告的回传路由：`blocking_only` 仅回传有效 `fail`；`verified_warnings` 额外回传逐条验过单收据的 `warning`；`always_report`（实验配置见 [harbor-tb41-fast19-always-report.yaml](../deploy/harbor-tb41-fast19-always-report.yaml) 与 [harbor-tb41-fast19-v2.yaml](../deploy/harbor-tb41-fast19-v2.yaml)，已完成三题小试与全量 19 题实测，见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）将所有通过安全与审计校验的 `pass`/`fail`/`inconclusive` 报告统一回传父 Agent 自行决断。 |
 | `agents[].kwargs.fresh_context_critic_max_rounds` | `1` 或 `2` | 轮次上限。两份实验配置都设为 2，`always_report` 在两轮模式要求候选变化。 |
 | `fresh_context_critic_require_candidate_change` / `fresh_context_critic_source_isolation` / `fresh_context_critic_independent_verification` | `true` / `provenance` / `true` | 仅用于 `agents[].kwargs` 中的 `always_report`。控制候选变化检查、T0 来源标注与独立验证提示。禁止同时启用旧防锚定开关。 |
 | `agents[].kwargs.fresh_context_critic_review_profile` | 省略（v1） \| `evidence_v2` | 仅在 `handoff_policy=always_report` 且 `mode=active` 下允许设为 `evidence_v2`（否则启动期校验拦截），开启 `always_report_v2` 证据化二版全套能力；旧版省略该字段。显式填写 `standard` 或未知值会被拒绝。 |
@@ -152,7 +151,7 @@ flowchart LR
 
 | 维度 | 参数 | 冻结值 | 设计依据 |
 | :--- | :--- | :--- | :--- |
-| **模型与思考** | `provider` / `model` / `thinking` / `reasoning_effort` | `deepseek` / `deepseek-flash` / `enabled` / `max` | 对应线上 `DeepSeek-V4.1-Flash-1017` 最大推理深度。 |
+| **模型与思考** | `provider` / `model` / `thinking` / `reasoning_effort` | `deepseek` / `deepseek-flash` / `enabled` / `max` | 对应线上 `DeepSeek-V4.1-Flash`（历史基线 `1017` / 当前 `1214`）最大推理深度。 |
 | **窗口与生成** | `context_window_tokens` / `max_output_tokens` | `512,000` / `65,536` | 经实测 API 探针确认的 512k 窗口与 64k 单次输出上限，避免长思考/大脚本生成被过早截断。 |
 | **网络超时与重试** | `request_timeout_seconds` / `RetryConfig` | `240s` / `max_retries=5`（退避 `1s–60s`） | 覆盖 1017 ~40s 首字延迟与跨国长程流式瞬态断连。 |
 | **总运行预算** | `max_model_calls` / `max_tool_calls` / `max_wall_seconds` | `None` / `2000` / `10800s`（3 小时） | 对标 Ante 0.3.5 / Claude Code 长程实耗（重题原生耗时 2–3 小时），解除 1h 与 300 次调用瓶颈；仍受 Harbor trial 原生超时约束。 |

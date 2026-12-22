@@ -60,6 +60,50 @@
 
 ## 新周期实施与验收记录（2026-12-20 起）
 
+### 全仓四域 P0–P2 工程加固、GPT 可采纳项与本地 G5 重部署（2026-12-22）
+
+在 `7f03ff2` + Web/CLI 交付 P0 基础上完成全仓四域（Runtime 核心、Critic 与评测计费、Web 后端与安全、前端/CI/文档）集中加固，并同步落地上下文证据优先摘要与确定性历史召回工具 `recall_evidence`、CLI 资源清理一致性，严格保持冻结评测配置与 11 份三层基线零改动：
+
+| 验收维度 | 已验证行为与改动 |
+| --- | --- |
+| Runtime、工具与 CLI | 修复无运行预算模式下 `Retry-After` 无限等待、`complete()` 关思考时误报 DeepSeek `reasoning_content`、Gemini 网页搜索移除对 `openai` 私有 `_client` 依赖并统一关闭自建 `httpx.AsyncClient`；写入锁延后至审批通过后获取；`SessionStore` 开启 `busy_timeout=5000` / `synchronous=NORMAL`、新增 `latest_event_seq()` 并修正 `bash`/`run_tests`/非只读远程 MCP 中断恢复为 `unknown`；LSP 补齐 `_send_lock` 与旧诊断防竞态；`RepoMap.build()` 卸载至线程；`cli.py` `resume`/`chat` 补齐 `registry.aclose()` 与 `extension_manager.aclose()` 嵌套清理。 |
+| Critic 与评测计费 | 修复 `critic.py` `runtime_inconclusive` 静默丢弃 `cov_records` 与无分隔符非零探针退出码被吞的缺陷；v2 探针单行脚本支持 `python3`/`python` 回退；`submit_critique` 增加连续拒收熔断上限；新增 `shell_ast.py` 识别显式 `set -o pipefail` 管道防误降级；拆出 `harbor_pricing.py` 按真实模型家族计费（非 DeepSeek 返回 `None`）。 |
+| Web 后端、安全与可观测性 | 收紧 `ModelConfig.base_url` 明文 HTTP 主机/认证校验与 `sanitize_public_url()` 私网/环回/元数据 SSRF 防护；将全部 `SW_WEB_*` 环境变量统一收敛至 Pydantic `web/settings.py` 单一事实源，内化 19 项无冲突成熟能力（含 `scoped_test_grants`、`recall_evidence` 与 `max_length_continuations=3` / `3/6` 重复失败阈值 / `max_retries=4`）为 Web 项目任务默认开启、纯对话自动保持轻量、`SW_WEB_DEVELOPMENT_TOOLS` 保持固定 `@sha256:` 安全约束，精简三份 Compose 文件 41 行冗余开关透传并将数据库连接池参数接入 `db.engine_for()`；新增 `web/observability.py`、扩容 PG 连接池与独立迁移超时；`worker.py` 隔离单任务异常并增加 30s 僵尸任务回收；`journal.py` 将重 I/O 移出 `FOR UPDATE` 行锁；`oidc.py` 改为最旧条目淘汰防 503 DoS；`app.py` 补齐 `tav_search` 来源透出、SSE 自适应退避与并发上限、注册/登录限流、安全响应头、`/readyz` 与 `/metrics`；Compose 增加 `no-new-privileges:true` 与 `worker` 健康检查。 |
+| 上下文、前端、CI 与包装 | `streaming.py` 复读检测改为 4096 字符 O(1) 滑动尾窗；`ContextManager.build()` 预计算消息字节（跳过临时摘要防 `id()` 复用，逐字节对齐冻结基线）并在日常模式启用 `evidence_priority` 扩展工具摘要；新增 `context/recall.py` 确定性召回工具；Web 项目模式与交互 CLI 新增 `pin_repo_map_in_prefix`（将 `RepoMap` 固定在前缀指令区跨回合复用，消除粘性模式下每轮尾部 `cache.prefix_diverged` 并保持 `swe_full` 冻结基线零漂移）；验证/验收管线（`verification_receipts.py`、`acceptance.py`、`delivery.py`、`requirement_gate.py`）支持断网沙箱 `run_python_snippet` 的 AST 真实断言校验（须含真实 `import` + 非常量 `assert`，拦截纯打印/`assert True` 造假）、跳过“验证状态为未确认”状态回显误抽，并在发现 `Ran 0 tests` 时引导改用断言验证而非循环重跑空 `unittest`；前端增加 `ErrorBoundary`、SSE `rAF` 批渲染、隐藏页签停轮询、4 个次级视图 `React.lazy` 懒加载、`aria-live` 及跨平台 Playwright 配置；`benchmark-site` 脱敏泛化与 Markdown XSS 加固；新增 `.github/workflows/ci.yml`、`LICENSE`、`CONTRIBUTING.md`、`tests/conftest.py` 与 `tests/unit/test_audit_p0_p1_fixes.py`（22 项定向回归）。 |
+| 离线门禁与线上 G5 验活 | `ruff check src tests benchmark-site/scripts` 0 错、`mypy src/stellarweaver`（130 文件）0 错、`git diff --check` 0 错；全量 `tests/unit` 首轮 `897 passed, 6 skipped, 10 failed`，3 处根因修复后定向复测对应 6 个测试文件全绿（`82 passed, 1 skipped` + `24 passed`），完整 `pytest -m eval_regression -q` **`158 passed, 1 skipped`**，`refresh_baselines.py` 干跑 **11/11 PASS**；`frontend` 与 `benchmark-site` 均构建通过；`Dockerfile`/`.dockerignore` 补齐 `LICENSE` 后完成本地 G5 四层 Compose 原地重建，`api`/`worker`/`executor`/`db` **4/4 healthy**，`127.0.0.1:8787` 的 `/healthz`、`/readyz`、`/metrics` 与安全响应头均已在线验活。 |
+
+---
+
+### Web 和 CLI 工程交付 P0（2026-12-22）
+
+[具体任务与源码索引](WEB_CLI_DELIVERY_IMPLEMENTATION_PLAN.md) · [用户操作与预算配置](USAGE.md)
+
+本批在 `7f03ff2` 基线上实施。Web 项目任务、CLI `exec`、`chat`、`resume` 显式启用终态验收。普通聊天、撤销、独立复验沿用原路径。没有修改评测 YAML、冻结样本、共用 HarnessConfig 默认值或 Critic 策略。
+
+| 验收点 | 已验证行为 |
+|---|---|
+| 验证语义 | Git 查询、打印通过文字、全跳过、零测试均无法单独证明通过。真实失败跨编辑保留。显式 Python 断言检查仍能支持对应局部验证 |
+| 生效顺序 | 已注入的新增验证要求只接受生效后的检查。之前违反禁测约束的记录保留。终态计算不重开采样 |
+| 版本与中断 | Web 先按交付报告和最终状态校准，再在同一事务写入验收与收据。保留原有队列决策。CLI 使用可观察的本轮操作，恢复时不会把历史成功直接升级为当前通过 |
+| 消费端 | 初始任务与追加指令分别标记。支持定位过期检查、保留已有草稿、刷新和乱序事件去重。CLI JSONL、SQLite 回放、Web JSON 和 HTML 导出均保留结构化结果 |
+| 运行收据 | 统计请求、探索、工具、计划与审批，分开记录实报、估算和缺失的用量。汇总最多扫描 20,000 条所选事件，并独立取最新终态。通过把上限设为 1 验证尾部可达性 |
+| 软预算 | 假时钟覆盖审批扣时、重复计量、调低目标、恢复和缺价。数据库覆盖初始提交去重、版本竞争、终态拒绝和非指令事件。没有启用 Web 硬限额 |
+
+#### 本机离线复核结果
+
+| 复核范围 | 结果 |
+|---|---|
+| 完整单元测试 `pytest -q -rs tests/unit` | 888 通过，6 跳过。5 项涉及 Windows 符号链接权限，1 项依赖 POSIX 文件权限 |
+| 单独运行 `pytest -m eval_regression -q` | 158 通过，1 跳过。与上行有重叠，不合并计数。冻结评测样本和 YAML 未重写 |
+| PostgreSQL 17 集成测试 | `test_web_inputs.py`、`test_web_model_selection.py`、`test_web_recovery_consistency.py` 共 23 通过。在临时数据库完成迁移和验证，容器已移除 |
+| Edge Playwright 模拟接口 | 22 个不同用例通过。覆盖验收和软预算、运行中输入、实时计划和 Diff、模型选择、桌面与移动端布局、工作台兼容。验收两例在增加证据定位断言后复跑，按唯一用例计数 |
+| 静态与构建 | Ruff、mypy、前端 TypeScript 和 Vite 构建通过。主 JavaScript 包约 532 kB，Vite 提示超过 500 kB |
+
+复跑过程修复了 CLI 显式断言检查的兼容性和测试替身缺少预算读取接口的问题。仓库内临时目录影响非 Git 工作区用例，沙箱内本地 Git 克隆受限，并发复测曾触发时间探针失败。上表采用系统临时目录、独立测试库和串行复跑的最终结果，未放宽断言和超时。
+
+**证据边界**　每轮明细最多展示 64 项要求、64 项检查，每项要求最多关联 8 条操作，另记省略数量。未采集的计数和不可靠的范围不作为完整证据。收据汇总上限与原始导出上限独立，超大导出仍沿用既有拒绝机制。预算按请求边界刷新，费用依赖运维提供的生效价格。测试使用脚本模型和隔离环境，未发布工作台，未接入真实收费模型或重跑基准。
+
+
 > 本节自 2026-12-20 起按实际交付顺序追加新的验收条目；2026-12-19 及之前的完整逐批次证据请查阅 [archive/07_ACCEPTANCE.md](archive/07_ACCEPTANCE.md)、[archive/07_SUMMARY.md](archive/07_SUMMARY.md) 与 [archive/07_DETAILS.md](archive/07_DETAILS.md)。
 
 ### Terminal-Bench 4.1 两组独立实验与第三轮复审（2026-12-20）
