@@ -7,7 +7,7 @@ import json
 import os
 import time
 from collections.abc import Mapping
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -86,6 +86,7 @@ class Preferences(Form):
     source: Literal["head", "local"] = "head"
     untracked: bool = False
     delivery: Literal["isolated", "manual", "auto", "direct"] = "isolated"
+    requirement_gate_mode: Literal["off", "record_only", "smart", "strict"] = "smart"
     native_search: bool = True
     tavily: bool = True
 
@@ -116,9 +117,76 @@ class Preferences(Form):
         return self
 
 
+_GATE_MODES = ("off", "record_only", "smart", "strict")
+
+
+def resolve_requirement_gate(
+    raw: Mapping[str, Any],
+    *,
+    deployment_enabled: bool | None = None,
+) -> JSONDict:
+    """Resolve requested vs effective 4-mode requirement gate from raw preference dict."""
+    dep_on = (
+        WebHarnessSettings.from_env().requirement_completion_gate
+        if deployment_enabled is None
+        else deployment_enabled
+    )
+    raw_overrides = raw.get("overrides")
+    overrides: Mapping[str, Any] = raw_overrides if isinstance(raw_overrides, Mapping) else {}
+    legacy_flag = overrides.get("requirement_completion_gate")
+    explicit_mode = raw.get("requirement_gate_mode")
+    has_explicit = explicit_mode in _GATE_MODES
+
+    if has_explicit:
+        if explicit_mode == "smart" and legacy_flag is False:
+            requested = "off"
+            source = "migrated_legacy_false"
+        else:
+            requested = str(explicit_mode)
+            source = "explicit"
+    elif legacy_flag is False:
+        requested = "off"
+        source = "migrated_legacy_false"
+    elif legacy_flag is True:
+        requested = "smart"
+        source = "migrated_legacy_true"
+    else:
+        requested = "smart"
+        source = "default"
+
+    if not dep_on:
+        return {
+            "requested": requested,
+            "effective": "off",
+            "source": source,
+            "reason": "deployment_disabled",
+        }
+    return {
+        "requested": requested,
+        "effective": requested,
+        "source": source,
+        "reason": None,
+    }
+
+
+def _normalize_raw_gate_mode(raw: JSONDict) -> JSONDict:
+    """Migrate legacy requirement_completion_gate boolean into single requirement_gate_mode."""
+    if not isinstance(raw, Mapping):
+        return raw
+    resolved = resolve_requirement_gate(raw, deployment_enabled=True)
+    cleaned = dict(raw)
+    cleaned["requirement_gate_mode"] = resolved["requested"]
+    if isinstance(cleaned.get("overrides"), Mapping) and "requirement_completion_gate" in cleaned["overrides"]:
+        new_overrides = {
+            k: v for k, v in cleaned["overrides"].items() if k != "requirement_completion_gate"
+        }
+        cleaned["overrides"] = new_overrides
+    return cleaned
+
+
 def stored(raw: JSONDict) -> Preferences:
     """Historical catalog IDs remain readable. New settings and model choices stay strict."""
-    return Preferences.model_validate(raw, context={"stored": True})
+    return Preferences.model_validate(_normalize_raw_gate_mode(raw), context={"stored": True})
 
 
 def invalid_models(prefs: Preferences) -> list[str]:
@@ -196,13 +264,19 @@ def profiles() -> dict[str, JSONDict]:
 
 def effective(prefs: Preferences) -> WebHarnessSettings:
     base = WebHarnessSettings.from_env().model_dump()
-    values = profiles().get(prefs.profile, prefs.overrides)
+    dep_gate_enabled = bool(base.get("requirement_completion_gate", True))
+    values = dict(profiles().get(prefs.profile, prefs.overrides))
+    values.pop("requirement_completion_gate", None)
     settings = WebHarnessSettings.model_validate({**base, **values}, strict=True)
     settings.to_harness_config(repair=True, development_tools=False)
     settings.to_retry_config()
     settings.to_context_config()
+    effective_gate = dep_gate_enabled and prefs.requirement_gate_mode != "off"
     return settings.model_copy(
-        update={"scoped_test_grants": settings.scoped_test_grants and prefs.reuse_grants}
+        update={
+            "scoped_test_grants": settings.scoped_test_grants and prefs.reuse_grants,
+            "requirement_completion_gate": effective_gate,
+        }
     )
 
 
@@ -244,6 +318,7 @@ def scoped_row(row: JSONDict, workspace: str | None) -> JSONDict:
 
 
 def snapshot(row: JSONDict) -> JSONDict:
+    gate_info = resolve_requirement_gate(row["web_preferences"])
     prefs = stored(row["web_preferences"])
     return {
         "revision": row["web_revision"],
@@ -265,6 +340,8 @@ def snapshot(row: JSONDict) -> JSONDict:
             },
             exclude_none=True,
         ),
+        "requirement_gate_mode": gate_info["effective"],
+        "requirement_gate": gate_info,
         "harness": effective(prefs).model_dump(),
         "auto_title": prefs.auto_title,
         "native_search": prefs.native_search,
@@ -299,6 +376,14 @@ def write(
     can_direct: bool = False,
 ) -> None:
     prefs = change.preferences
+    if "requirement_completion_gate" in prefs.overrides:
+        prefs = prefs.model_copy(
+            update={
+                "overrides": {
+                    k: v for k, v in prefs.overrides.items() if k != "requirement_completion_gate"
+                }
+            }
+        )
     row = read(engine, tenant, member)
     projects = dict(row["web_projects"])
     previous = stored(scoped_row(row, workspace)["web_preferences"]).model_dump()
@@ -326,7 +411,14 @@ def write(
                 projects[workspace] = diff
             else:
                 projects.pop(workspace, None)
-    if prefs.delivery == "direct" and not (workspace and can_direct and change.confirm_direct):
+    already_direct = bool(
+        workspace
+        and row["web_projects"].get(workspace, {}).get("delivery") == "direct"
+        and row["web_projects"].get(workspace, {}).get("_direct_revision") is not None
+    )
+    if prefs.delivery == "direct" and not (
+        workspace and can_direct and (change.confirm_direct or already_direct)
+    ):
         raise HTTPException(403, "直接编辑仅限本机所有者在指定项目明确确认后启用。")
     current = stored(
         {**defaults.model_dump(), **projects.get(workspace, {})}
@@ -610,6 +702,7 @@ def describe(
     return {
         "revision": row["web_revision"],
         "preferences": prefs.model_dump(),
+        "requirement_gate": resolve_requirement_gate(row["web_preferences"]),
         "invalid_models": invalid_models(prefs),
         "personal_defaults": defaults.model_dump(),
         "project_fields": sorted(overrides),

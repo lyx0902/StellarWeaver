@@ -173,8 +173,14 @@ def final_acceptance(
     final_text: str,
     workspace: Workspace | None,
     evidence: TaskEvidence | None = None,
+    *,
+    requirements_override: tuple[RequirementItem, ...] | None = None,
 ) -> JSONDict:
-    requirements = daily_requirements(prompt, updates)
+    requirements = (
+        requirements_override
+        if requirements_override is not None
+        else daily_requirements(prompt, updates)
+    )
     report = evaluate_completion_gate(
         requirements, results, final_text=final_text, workspace=workspace, evidence=evidence
     )

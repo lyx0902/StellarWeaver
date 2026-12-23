@@ -221,6 +221,11 @@ a { color: var(--accent); }
 .answer-table :is(th, td) { max-width: 24rem; padding: 6px 10px; border: 1px solid var(--line); vertical-align: top; }
 .answer-table th { background: #edf1f8; text-align: start; }
 .answer-table tbody tr:nth-child(even) { background: var(--canvas); }
+.answer-supplements { border: 1px solid var(--line); background: #f9fbfd; border-radius: 8px; padding: 6px 11px; color: var(--muted); font-size: 13px; }
+.answer-supplements summary { cursor: pointer; font-size: 12px; font-weight: 500; }
+.answer-supplements-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); }
+.answer-supplements-prominent { border: 1px solid #ead6ac; background: #fffbf0; border-radius: 8px; padding: 10px 12px; color: #5c3d0e; font-size: 13px; display: grid; gap: 6px; }
+.answer-supplements-prominent > strong { font-size: 12px; }
 .live-answer { min-width: 0; border-left: 2px solid #8496e0; padding-left: 11px; }
 .wait-state { color: var(--muted); }
 .turn-actions { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -10,7 +10,7 @@ import random
 import re
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
@@ -59,6 +59,8 @@ from stellarweaver.runtime.acceptance import daily_requirements, final_acceptanc
 from stellarweaver.runtime.budget import Preflight, empty_preflight, finish_cleanup
 from stellarweaver.runtime.repair import RepairController
 from stellarweaver.runtime.requirement_gate import (
+    CompletionGateReport,
+    RequirementItem,
     evaluate_completion_gate,
     evaluate_terminal_verification_gate,
     extract_public_requirements,
@@ -410,6 +412,13 @@ class Agent:
             self.registry.unregister("delegate_exploration")
             register_exploration(self)
         self.pin_repo_map_in_prefix: bool = False
+        self.cache_auditor_factory: Callable[[], PrefixCacheAuditor] | None = None
+        self.repair_controller_factory: Callable[[bool], RepairController] | None = None
+        self.requirement_extractor: (
+            Callable[[str, Sequence[str | tuple[int, str]]], tuple[RequirementItem, ...]] | None
+        ) = None
+        self.requirement_gate_policy: Any | None = None
+        self.answer_selector: Any | None = None
         self._reset_run()
 
     @property
@@ -425,6 +434,7 @@ class Agent:
         self._public_prompt = None
         self._steering_events = []
         self._assistant_id = ""
+        self._last_assistant_event_seq: int | None = None
         self._pending_calls: list[ToolCall] = []
         self._operations: dict[str, str] = {}
         self._terminal_feedback: dict[str, tuple[_ToolFeedback, Message]] = {}
@@ -469,14 +479,24 @@ class Agent:
         )
         self._last_evidence = ""
         self._budget_phase: tuple[str, bool] | None = None
-        self._cache_auditor = PrefixCacheAuditor()
+        self._cache_auditor = (
+            self.cache_auditor_factory()
+            if self.cache_auditor_factory is not None
+            else PrefixCacheAuditor()
+        )
         self._compacted_since_last_audit = False
         self._pinned_repo_map: Message | None = None
         self._repair = (
-            RepairController(enforce=self.harness_config.repair_controller == "enforce")
+            (
+                self.repair_controller_factory(self.harness_config.repair_controller == "enforce")
+                if self.repair_controller_factory is not None
+                else RepairController(enforce=self.harness_config.repair_controller == "enforce")
+            )
             if self.harness_config.repair_controller != "off"
             else None
         )
+        if self.answer_selector is not None:
+            self.answer_selector.reset()
 
     async def _emit(self, kind: str, payload: JSONDict) -> None:
         if self.soft_budget and kind in {"model.completed", "model.failed"}:
@@ -695,7 +715,26 @@ class Agent:
             )
         if self.soft_budget:
             await self._budget_progress(None)
+        answer_selection: JSONDict | None = None
+        system_supplements: list[JSONDict] = []
+        if self.answer_selector is not None:
+            final_text, answer_selection, system_supplements, selection_event = (
+                self.answer_selector.resolve(
+                    status=status,
+                    reason=reason,
+                    latest_text=final_text,
+                    latest_seq=self._last_assistant_event_seq,
+                    results=self.results,
+                )
+            )
+            if selection_event is not None:
+                await self._emit("assistant.answer_selected", selection_event)
         if self.daily_acceptance:
+            req_override = (
+                self.requirement_extractor(self._public_prompt or "", self._steering_events)
+                if self.requirement_extractor is not None
+                else None
+            )
             summary = final_acceptance(
                 self._public_prompt or "",
                 self._steering_events,
@@ -703,6 +742,7 @@ class Agent:
                 final_text,
                 self.registry.workspace,
                 self._task_evidence,
+                requirements_override=req_override,
             )
             summary.update(run_id=self.store.run_id, revision=len(self._steering_events) + 1)
             if self._recovery_report is not None and not self.results:
@@ -737,8 +777,13 @@ class Agent:
             state_path=str(self.store.path),
             usage_incomplete=self._usage_incomplete,
         )
+        outcome_payload: JSONDict = asdict(outcome)
+        if answer_selection is not None:
+            outcome_payload["answer_selection"] = answer_selection
+        if system_supplements:
+            outcome_payload["system_supplements"] = system_supplements
         event = self.store.finish_run(
-            asdict(outcome),
+            outcome_payload,
             {
                 "completed": "run.completed",
                 "blocked": "run.blocked",
@@ -2492,8 +2537,11 @@ class Agent:
     async def _maybe_run_requirement_completion_gate(
         self, schemas: tuple[JSONDict, ...], final_text: str
     ) -> bool:
+        gate_policy = self.requirement_gate_policy
+        if gate_policy is not None and not gate_policy.should_evaluate():
+            return False
         if (
-            not self.harness_config.requirement_completion_gate
+            (gate_policy is None and not self.harness_config.requirement_completion_gate)
             or (self.daily_acceptance and self.registry.policy.preset == "read-only")
             or self._requirement_gate_reminded
             or self._pending_calls
@@ -2514,17 +2562,27 @@ class Agent:
             if self._steering_events
             else [item.content for item in self._task_inputs[1:]]
         )
-        extract = daily_requirements if self.daily_acceptance else extract_public_requirements
+        extract = (
+            self.requirement_extractor
+            if self.requirement_extractor is not None
+            else (daily_requirements if self.daily_acceptance else extract_public_requirements)
+        )
         requirements = extract(primary_prompt, steering_updates)
-        report = evaluate_completion_gate(
+        report: CompletionGateReport = evaluate_completion_gate(
             requirements,
             self.results,
             final_text=final_text,
             evidence=self._task_evidence,
             workspace=self.registry.workspace,
         )
-        await self._emit("requirement_gate.evaluated", report.telemetry())
-        if report.passed:
+        telemetry = report.telemetry()
+        if gate_policy is not None:
+            telemetry.update(gate_policy.telemetry())
+        await self._emit("requirement_gate.evaluated", telemetry)
+        if gate_policy is not None:
+            if not gate_policy.should_remind(report, requirements, self.results):
+                return False
+        elif report.passed:
             return False
 
         model_limit = self.limits.max_model_calls
@@ -2542,16 +2600,26 @@ class Agent:
         except (BudgetExceeded, ContextBudgetExceeded):
             return False
 
+        primary_seq = self._last_assistant_event_seq
         self._requirement_gate_reminded = True
         self.store.append_message(message)
         self.messages.append(message)
-        await self._emit(
-            "requirement_gate.reminded",
-            {
-                **report.telemetry(),
-                "monotonic_ns": time.monotonic_ns(),
-            },
-        )
+        reminded_payload: JSONDict = {
+            **report.telemetry(),
+            "monotonic_ns": time.monotonic_ns(),
+        }
+        if gate_policy is not None:
+            reminded_payload.update(gate_policy.telemetry())
+        await self._emit("requirement_gate.reminded", reminded_payload)
+        if self.answer_selector is not None:
+            reminded_seq = self.store.last_event.seq if self.store.last_event is not None else None
+            self.answer_selector.on_gate_reminded(
+                source="requirement_gate",
+                primary_text=final_text,
+                primary_seq=primary_seq,
+                reminded_seq=reminded_seq,
+                results_before_count=len(self.results),
+            )
         return True
 
     async def _maybe_run_terminal_verification_gate(
@@ -2764,12 +2832,16 @@ class Agent:
             for call in assistant.tool_calls
         }
         self._pending_calls = list(assistant.tool_calls)
+        if self.store.last_event is not None:
+            self._last_assistant_event_seq = self.store.last_event.seq
         await self._publish(self.store.last_event)
 
     def _drain_steering(self, *, closing: bool = False) -> bool:
         if self.steering is None:
             return False
         batch = self.steering.drain(closing=closing)
+        if batch and self.answer_selector is not None:
+            self.answer_selector.on_steering(None)
         self.messages.extend(batch)
         self._task_inputs.extend(batch)
         current_result_count = len(self.results)

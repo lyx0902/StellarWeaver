@@ -54,7 +54,7 @@ from stellarweaver.web.output_archive import register_output_readback
 from stellarweaver.web.remote_runner import RemoteRunner
 from stellarweaver.web.review import apply_selection
 from stellarweaver.web.run_receipt import ADAPTIVE_ROUND_RETENTION, ENFORCE_RUN_BUDGET, run_settings
-from stellarweaver.web.settings import WebHarnessSettings
+from stellarweaver.web.settings import WebDeploymentSettings, WebHarnessSettings
 from stellarweaver.web.skills import SkillLibrary, configured_skill_roots, project_skill_root
 from stellarweaver.web.undo import undo_edit
 
@@ -272,16 +272,78 @@ async def run(
             )
             if not native_search and tavily_key:
                 register_tavily_search(agent.registry,api_key=tavily_key)
-            if getattr(journal,"direct",False):
+            is_direct = bool(getattr(journal, "direct", False))
+            is_isolated = bool(getattr(journal, "isolated", False))
+            if is_direct:
                 from stellarweaver.web.direct import install
                 install(agent.registry,journal,options["checkout"])
+            dep_settings = WebDeploymentSettings.from_env()
+            writeback_available = bool(dep_settings.writeback_enabled)
             from stellarweaver.web import command_policy
-            command_policy.install(agent.registry, gate, bool(getattr(journal, "direct", False)))
+            from stellarweaver.web.requirement_policy import (
+                RequirementGateMode,
+                WebRequirementGatePolicy,
+                extract_web_requirements,
+            )
+            from stellarweaver.web.runtime_adapters import (
+                WebAnswerSelector,
+                WebPrefixCacheAuditor,
+                WebRepairController,
+            )
+            command_policy.install(
+                agent.registry,
+                gate,
+                is_direct,
+                isolated=is_isolated,
+                writeback_available=writeback_available,
+            )
             agent.steering = WebInbox(journal)
             agent.soft_budget = budget
             agent.daily_acceptance = not journal.chat
             agent.pin_repo_map_in_prefix = not journal.chat
+            agent.cache_auditor_factory = WebPrefixCacheAuditor
+            agent.repair_controller_factory = lambda enforce: WebRepairController(enforce=enforce)
+            if not journal.chat:
+                agent.requirement_extractor = (
+                    lambda p, u: extract_web_requirements(p, u, workspace=agent.registry.workspace)
+                )
+                gate_meta = options.get("requirement_gate")
+                gate_reason: str | None = None
+                if not config.harness.requirement_completion_gate:
+                    eff_mode: RequirementGateMode = "off"
+                    gate_source = (
+                        str(gate_meta.get("source"))
+                        if isinstance(gate_meta, dict) and gate_meta.get("source")
+                        else "harness_disabled"
+                    )
+                    gate_reason = (
+                        str(gate_meta.get("reason"))
+                        if isinstance(gate_meta, dict) and gate_meta.get("reason")
+                        else "disabled"
+                    )
+                else:
+                    raw_gate_mode = options.get("requirement_gate_mode")
+                    eff_mode = (
+                        cast(RequirementGateMode, raw_gate_mode)
+                        if raw_gate_mode in {"off", "record_only", "smart", "strict"}
+                        else "smart"
+                    )
+                    gate_source = (
+                        str(gate_meta.get("source"))
+                        if isinstance(gate_meta, dict) and gate_meta.get("source")
+                        else "default"
+                    )
+                    gate_reason = (
+                        str(gate_meta.get("reason"))
+                        if isinstance(gate_meta, dict) and gate_meta.get("reason")
+                        else None
+                    )
+                agent.requirement_gate_policy = WebRequirementGatePolicy(
+                    mode=eff_mode, source=gate_source, reason=gate_reason
+                )
+                agent.answer_selector = WebAnswerSelector()
             agent.acceptance_sink = journal.stage_acceptance
+            agent._reset_run()
             if not journal.chat and options.get("recall",True):
                 bound_agent = agent
                 register_recall_tool(bound_agent.registry, lambda: bound_agent.messages)
@@ -311,15 +373,29 @@ async def run(
                     if auto
                     else "Supported edits and checks request browser permission."
                 )
-                scope = ("Direct: approved edits already affect the original directory."
-                         if getattr(journal, "direct", False) else
-                         "Isolated: edits stay in this session. For delivery to the original project, use 历史文件交付 in the Web UI without model calls."
-                         if journal.isolated else "Local workspace.")
+                if is_direct:
+                    scope = (
+                        "Direct: confirmed edits already apply directly to the original project directory; "
+                        "the user can inspect them in their IDE or local Git. Direct editing has no 历史文件交付 entry—"
+                        "do not direct the user to 历史文件交付. If no file changed or a write conflicted/failed/interrupted, "
+                        "state that accurately without claiming writes succeeded or rolled back automatically."
+                    )
+                elif is_isolated and writeback_available:
+                    scope = (
+                        "Isolated: edits stay in this isolated worktree. For delivery of existing edits to the original project "
+                        "without model calls, direct the user to 历史文件交付 or writeback in the Web UI."
+                    )
+                elif is_isolated:
+                    scope = (
+                        "Isolated: edits stay in this isolated worktree. Writeback is disabled in this deployment; "
+                        "direct the user to inspect or download the diff patch in the Web UI rather than promising writeback or 历史文件交付."
+                    )
+                else:
+                    scope = "Local workspace."
                 prompt += (
                     f"\n\n{scope} Read Git with git_status, git_diff, git_log, git_show. "
                     "git branch -a and git worktree list return scoped metadata only. "
                     "No Git add/commit/merge/push or arbitrary shell. Do not request permission or retry unsupported commands. "
-                    "When asked to deliver an existing file, direct the user to 历史文件交付. "
                     f"\n\nWorkbench repair mode: {permissions} "
                     f"Configured verification argv choices: {json.dumps(commands)} "
                     'with cwd=".". Respect a denied operation and stop.'

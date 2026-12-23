@@ -12,6 +12,7 @@ export type Preferences = {
   window?: number | null; budget?: Targets; recall?: boolean; reuse_grants?: boolean
   discover_skills?: boolean; chat_skills?: boolean; commands?: string[][] | null
   source?: 'head' | 'local'; untracked?: boolean; delivery?: 'isolated' | 'manual' | 'auto' | 'direct'
+  requirement_gate_mode?: 'off' | 'record_only' | 'smart' | 'strict'
   theme?: 'light' | 'dark' | 'system'; density?: 'compact' | 'standard' | 'relaxed'; notify?: boolean
   profile: Profile; overrides: Fields; mode: Mode; history: 'history' | 'fresh'
   auto_title: boolean; auto_scroll: boolean; focus: boolean; collapse: boolean
@@ -19,6 +20,7 @@ export type Preferences = {
 }
 type Data = Resources & {
   personal_defaults?: Preferences; project_fields?:string[]
+  requirement_gate?: { requested: string; effective: string; source: string; reason?: string | null }
   invalid_models?: string[]; admin?: boolean; history?: HistoryEntry[]
   revision: number; preferences: Preferences; deployment: Fields; builtin: Fields; effective: Fields
   profiles: Record<string, Fields>; bounds: Record<string, [number, number]>
@@ -113,10 +115,12 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
   const custom=(k:string)=>pins.includes(k) || JSON.stringify(draft[k as keyof Preferences])!==JSON.stringify(defaults?.[k as keyof Preferences])
   const dirty = JSON.stringify(pins)!==JSON.stringify(data.project_fields??[]) || JSON.stringify(draft) !== JSON.stringify(data.preferences)
   const values: Fields = { ...data.deployment, ...data.profiles[draft.profile], ...draft.overrides }
-  const changes = Object.keys(values).filter(key => data.effective[key] !== values[key])
-  const matching = Object.keys(values).filter(key => (labels[key] + ' SW_WEB_' + key).toLowerCase().includes(query.trim().toLowerCase()))
+  const visibleKeys = Object.keys(values).filter(key => key !== 'requirement_completion_gate')
+  const changes = visibleKeys.filter(key => data.effective[key] !== values[key])
+  const matching = visibleKeys.filter(key => (labels[key] + ' SW_WEB_' + key).toLowerCase().includes(query.trim().toLowerCase()))
+  const gateLabels: Record<string, string> = { off: '关闭', record_only: '仅记录', smart: '智能提醒', strict: '严格验收' }
   function profile(p: Profile) {
-    change({ profile: p, overrides: p === 'custom' ? Object.fromEntries(Object.entries(values).filter(([k]) => !locked.includes(k))) : {} })
+    change({ profile: p, overrides: p === 'custom' ? Object.fromEntries(Object.entries(values).filter(([k]) => !locked.includes(k) && k !== 'requirement_completion_gate')) : {} })
   }
   async function save(service?: string, action?: string, reset = false) {
     if (!data || busy) return
@@ -131,8 +135,8 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
       setError('连续失败阻断阈值不能低于提醒阈值')
       return
     }
-    const direct = !service && !reset && draft?.delivery === 'direct'
-    if (direct && !confirm('确认允许直接编辑「' + projects.find(p => p.id === scope)?.label + '」？新建修改任务将立即更改原目录，可能修改未提交文件。请先备份，避免与 IDE 并发编辑。')) return
+    const enablingDirect = !service && !reset && draft?.delivery === 'direct' && data.preferences.delivery !== 'direct'
+    if (enablingDirect && !confirm('确认允许直接编辑「' + projects.find(p => p.id === scope)?.label + '」？新建修改任务将立即更改原目录，可能修改未提交文件。请先备份，避免与 IDE 并发编辑。')) return
     if (!service && !reset && draft?.delivery === 'auto' && data.preferences.delivery !== 'auto' && !confirm('确认启用验证后自动写回？')) return
     if (reset && !confirm('清除此项目的所有覆盖，恢复跟随个人设置？')) return
     if (action === 'remove' && !confirm('移除个人密钥？后续任务将使用部署密钥（如有）。使用旧密钥的排队任务需重新提交。')) return
@@ -140,7 +144,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
     try {
       const next = await api<Data>(token, service ? 'settings/keys/' + service : url, {
         method: service ? 'POST' : 'PUT', body: JSON.stringify({ revision: data.revision,
-          ...(service ? { action, secret: action === 'replace' ? secret : undefined } : { preferences: draft, reset, ...(scope ? {pins} : {}), ...(direct ? {confirm_direct:true} : {}) }) }),
+          ...(service ? { action, secret: action === 'replace' ? secret : undefined } : { preferences: draft, reset, ...(scope ? {pins} : {}), ...(enablingDirect ? {confirm_direct:true} : {}) }) }),
       })
       accept(next)
       setSecret(''); setEditing('')
@@ -284,12 +288,24 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
             </button>)}</div>
           {changes.length > 0 && <div className="pref-diff"><b>保存后将调整 {changes.length} 项能力</b>
             {changes.map(k => <div key={k}>{labels[k]}　{display(data.effective[k])} → {display(values[k])}</div>)}</div>}
+          <h3>需求完成检查模式</h3>
+          <label className="pref-row"><div>检查策略<small>单一控制入口。智能提醒仅在存在高置信度真实遗漏时追加检查，避免纯阅读/分析任务被无意义打断。</small></div>
+            <select aria-label="需求完成检查模式" disabled={data.deployment.requirement_completion_gate === false}
+              value={data.deployment.requirement_completion_gate === false ? 'off' : (draft.requirement_gate_mode ?? 'smart')}
+              onChange={e => change({ requirement_gate_mode: e.target.value as Preferences['requirement_gate_mode'] })}>
+              <option value="off">关闭（不触发检查）</option>
+              <option value="record_only">仅记录（生成验收证据，不追加调用）</option>
+              <option value="smart">智能提醒（默认，仅高置信度缺口追加）</option>
+              <option value="strict">严格验收（任何缺口均追加提醒）</option>
+            </select></label>
+          {data.deployment.requirement_completion_gate === false && <p className="muted">当前部署已通过环境变量禁用了主动需求检查，生效模式固定为「关闭」。</p>}
           <h3>能力明细</h3>
           <p>修改任一项将切换到自定义模式。授权和预算策略由部署管理。</p>
         </>}
         {tab === 7 && <>
           <p>左起为代码默认、服务环境、当前已保存设置，以及最近一次实际运行。项目、只读和普通对话启用的能力不同。</p>
           <div className="pref-diff">当前使用 {modes[data.preferences.profile]} · v{data.revision}
+            {data.requirement_gate && <div>需求完成检查 · 希望使用 {gateLabels[data.requirement_gate.requested] ?? data.requirement_gate.requested} · 实际生效 {gateLabels[data.requirement_gate.effective] ?? data.requirement_gate.effective}{data.requirement_gate.reason === 'deployment_disabled' ? '（部署已禁用）' : data.requirement_gate.source === 'migrated_legacy_false' ? '（沿用旧版关闭设置）' : ''}</div>}
             {data.last?.direct_lsp && <p>最近直接编辑 · Worker 诊断完成 {data.last.direct_lsp.completed} 个文件 · 未启用 {data.last.direct_lsp.disabled} · 超时 {data.last.direct_lsp.timeout} · 已过期 {data.last.direct_lsp.stale} · 耗时 {data.last.direct_lsp.elapsed_ms} ms</p>}
             <div>{data.last ? '最近运行 · ' + data.last.mode + ' · ' + (data.last.revision == null ? '旧版收据' : 'v' + data.last.revision) : '还没有可供对比的运行收据'}</div>
           </div>

@@ -14,7 +14,7 @@ export const fieldNames: Labels = {
   profile:'能力预设', overrides:'自定义能力', model:'默认模型', efforts:'思考档位', mode:'运行模式', history:'历史上下文',
   auto_title:'自动命名', auto_scroll:'跟随滚动', focus:'自动聚焦', collapse:'折叠过程', window:'上下文窗口', budget:'任务预算',
   recall:'历史召回', reuse_grants:'验证授权复用', discover_skills:'发现技能', chat_skills:'对话技能', commands:'验证命令',
-  source:'工作区起点', delivery:'工作区策略', untracked:'包含未跟踪文件', theme:'主题', density:'密度', notify:'桌面通知',
+  source:'工作区起点', delivery:'工作区策略', requirement_gate_mode:'需求检查模式', untracked:'包含未跟踪文件', theme:'主题', density:'密度', notify:'桌面通知',
   native_search:'原生搜索', tavily:'Tavily',
 }
 function show(value: unknown) {

@@ -226,17 +226,20 @@ class PgJournal:
 
     def prior_turns(self) -> tuple[Message, ...]:
         """Include finished user-visible exchanges without reintroducing old tool calls."""
+        from stellarweaver.web.answer_resolution import resolve_runs_in_connection
+
         with scoped(self.engine, self.tenant) as conn:
             rows = (
                 conn.execute(
                     text(f"""
-                SELECT left(r.prompt,8000) AS prompt,
+                SELECT r.id::text AS run_id, r.status, r.outcome,
+                    left(r.prompt,8000) AS prompt,
                     ARRAY(SELECT i.content FROM sw.run_inputs i WHERE i.run_id=r.id
                           AND i.kind='steer' AND i.message_id IS NOT NULL ORDER BY i.position) AS updates,
-                    (SELECT left(m.body->>'content',12000) FROM sw.messages m
+                    (SELECT m.body->>'content' FROM sw.messages m
                      WHERE m.run_id=r.id AND m.body->>'role'='assistant'
                        AND m.body->'tool_calls'='[]'::jsonb
-                     ORDER BY m.position DESC LIMIT 1) AS answer
+                     ORDER BY m.position DESC LIMIT 1) AS fallback_answer
                 FROM sw.runs r WHERE r.session_id=:session AND r.id<>:run
                     AND r.status='completed' AND r.review IS NULL AND r.undo IS NULL
                     {AFTER_CONTEXT_RESET}
@@ -247,16 +250,34 @@ class PgJournal:
                 .mappings()
                 .all()
             )
-        return tuple(
-            message
-            for row in reversed(rows)
-            if row["answer"]
-            for message in (
-                Message("user", row["prompt"]),
-                *(Message("user", update) for update in row["updates"]),
-                Message("assistant", row["answer"]),
+            inputs = [
+                {
+                    "run_id": row["run_id"],
+                    "status": row["status"],
+                    "outcome": row["outcome"],
+                    "final_text": row["fallback_answer"],
+                    "is_review": False,
+                    "is_undo": False,
+                }
+                for row in rows
+            ]
+            resolved_map = resolve_runs_in_connection(conn, self.tenant, inputs)
+        exchanges: list[Message] = []
+        for row in reversed(rows):
+            resolved = resolved_map.get(row["run_id"])
+            raw_answer = (
+                resolved.effective_continuation()
+                if resolved is not None
+                else (row["fallback_answer"] or "")
             )
-        )
+            answer = raw_answer[:12000] if raw_answer else ""
+            if not answer:
+                continue
+            exchanges.append(Message("user", row["prompt"]))
+            for update in row["updates"]:
+                exchanges.append(Message("user", update))
+            exchanges.append(Message("assistant", answer))
+        return tuple(exchanges)
 
     def selected_skills(self) -> list[JSONDict]:
         with scoped(self.engine, self.tenant) as conn:

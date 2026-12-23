@@ -94,6 +94,25 @@ export type WriteIssue = {
   files?:{path:string;state:string;expected?:string|null;after?:string|null;actual?:string|null}[]
 }
 export type Writeback = { historical?: boolean; prior_receipts?:{recovery_id:string;status:string}[]; recovery_id?: string; checkpoint?:boolean; detail?:WriteIssue; source_rounds?:number; actions?:Record<string,string>; cumulative?:boolean; reason?:string; status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
+export type AnswerSelection = {
+  schema_version?: number
+  source?: string
+  mode?: string
+  reason?: string
+  trigger_source?: string | null
+  primary_seq?: number | null
+  original_primary_seq?: number | null
+  reminded_seq?: number | null
+  followup_seq?: number | null
+}
+export type SystemSupplement = {
+  kind: string
+  source?: string
+  content: string
+  prominent?: boolean
+  promoted_to_primary?: boolean
+  seq?: number | null
+}
 export type Run = {
   write_issues?:WriteIssue[]
   can_deliver_history?: boolean
@@ -116,6 +135,8 @@ export type Run = {
   is_undo?: boolean
   skills?: SkillSelection[]
   final_text?: string | null
+  answer_selection?: AnswerSelection | null
+  system_supplements?: SystemSupplement[]
   created_at?: string
   requires_acknowledgement?: boolean
   unconfirmed_operations?: RecoveryOperation[]
@@ -124,6 +145,8 @@ export type Run = {
     budget_reason?: string
     failure_phase?: string; unfinished_tools?: number; recorded_results?: number
     recovery?: { operations: RecoveryOperation[]; cancelled_approvals: number; requires_attention: boolean }
+    answer_selection?: AnswerSelection | null
+    system_supplements?: SystemSupplement[]
   } | null
 }
 export type PlanStep = {
@@ -196,6 +219,8 @@ export type RunEvent = {
     input_tokens?: number; context_window_tokens?: number; input_estimated?: boolean; estimated?: boolean
     has_tools?: boolean
     purpose?: string
+    mode?: string
+    divergence_kind?: string
     sources?: { url: string; title?: string }[]
   }
 }

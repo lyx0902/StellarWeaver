@@ -54,6 +54,7 @@ const eventNames: Record<string, string> = {
   'repair.diagnostic': '修复诊断', 'harness.profile': '运行配置',
   'plan.updated': '更新任务计划', 'diff.updated': '实时更新改动',
   'requirement_gate.evaluated': '交卷需求复核', 'requirement_gate.reminded': '交卷前缺口提醒',
+  'assistant.answer_selected': '选定主回答',
   'task.evidence': '任务证据', 'budget.guidance': '预算提示',
   'skill.selected': '指定技能', 'context.prior_evidence': '复核续接证据',
   'changes.undo.started': '开始撤销文件修改', 'changes.undo.completed': '已撤销文件修改',
@@ -61,6 +62,9 @@ const eventNames: Record<string, string> = {
 }
 
 export function eventLabel(event: RunEvent) {
+  if (event.type === 'cache.prefix_diverged' && event.payload.divergence_kind === 'ephemeral_tail_refresh') {
+    return '尾部证据刷新'
+  }
   if (event.payload.code === 'SUPERSEDED_BY_USER_INPUT') return (event.payload.tool_name ?? '操作') + ' · 已按补充要求跳过'
   if (event.type === 'exploration.tool') {
     return event.payload.tool_name ? '子 Agent · ' + event.payload.tool_name : '子 Agent 工具'
@@ -254,13 +258,33 @@ export function Turn({ collapse, run, events, focused, approval, hasReport, onOp
   const plan = focused ? extractTaskPlan(events) : null
   const boundaries = events?.filter(event => event.type === 'input.injected') ?? []
   const lastUpdate = boundaries.at(-1)?.seq ?? 0
-  const final = events?.filter(event => event.seq > lastUpdate &&
-    event.type === 'assistant.completed' && !event.payload.has_tools && Boolean(event.payload.content)).at(-1)
+  const answers = events?.filter(event => event.seq > lastUpdate &&
+    event.type === 'assistant.completed' && !event.payload.has_tools && Boolean(event.payload.content)) ?? []
+  const selection = run.answer_selection ?? run.outcome?.answer_selection ?? null
+  const supplements = ((run.system_supplements?.length
+    ? run.system_supplements
+    : run.outcome?.system_supplements) ?? []).filter(item => Boolean(item.content))
+  const prominentSupplements = supplements.filter(item => item.prominent)
+  const foldedSupplements = supplements.filter(item => !item.prominent)
+  const primaryFromSeq = selection?.primary_seq
+    ? answers.find(event => event.seq === selection.primary_seq)
+    : undefined
+  const hiddenAssistantSeqs = new Set<number>()
+  if (primaryFromSeq) hiddenAssistantSeqs.add(primaryFromSeq.seq)
+  for (const item of supplements) {
+    if (typeof item.seq === 'number') hiddenAssistantSeqs.add(item.seq)
+  }
+  const final = run.status === 'active'
+    ? answers.at(-1)
+    : (primaryFromSeq ?? (run.final_text ? answers.find(event => event.payload.content === run.final_text) : answers.at(-1)))
+  if (final) hiddenAssistantSeqs.add(final.seq)
   const explorationResults = new Set(events?.filter(event =>
     event.type === 'tool.completed' && event.payload.tool_name === 'delegate_exploration'
       && event.payload.completion_status).map(event => event.payload.operation_id))
   const interim = events?.filter(event => {
-    if (event.type === 'assistant.completed') return event !== final && Boolean(event.payload.content)
+    if (event.type === 'assistant.completed') {
+      return !hiddenAssistantSeqs.has(event.seq) && Boolean(event.payload.content)
+    }
     if (event.type === 'exploration.completed') return !explorationResults.has(event.payload.exploration_id)
     return ['tool.completed', 'model.started', 'model.failed', 'context.compacted',
       'approval.requested', 'approval.decided', 'approval.expired', 'approval.invalidated', 'review.applied',
@@ -268,7 +292,9 @@ export function Turn({ collapse, run, events, focused, approval, hasReport, onOp
       'requirement_gate.evaluated', 'requirement_gate.reminded',
       'changes.undo.started', 'changes.undo.completed', 'exploration.started'].includes(event.type)
   }) ?? []
-  const result = final?.payload.content ?? run.final_text
+  const result = run.status === 'active'
+    ? (final?.payload.content ?? run.final_text)
+    : (run.final_text || final?.payload.content || null)
   const recovery = run.outcome?.recovery
   const recoveryOperations = recovery?.operations ?? run.unconfirmed_operations
   let live = ''
@@ -305,6 +331,18 @@ export function Turn({ collapse, run, events, focused, approval, hasReport, onOp
         settled={Boolean(final) || run.status !== 'active'} onLogs={onLogs} />}
       {approval}
       {result && <Answer text={result} />}
+      {prominentSupplements.length > 0 && <section className="answer-supplements-prominent" aria-label="重要复核更正与状态提示">
+        <strong>{prominentSupplements[0]?.kind === 'incomplete_followup' ? '后续验收状态提示' : '后续复核更正'}</strong>
+        {prominentSupplements.map((item, idx) => <Answer key={idx} text={item.content} />)}
+      </section>}
+      {foldedSupplements.length > 0 && <details className="answer-supplements">
+        <summary>{foldedSupplements[0]?.kind === 'superseded_draft'
+          ? `查看验收前初版回答 · ${foldedSupplements.length} 条`
+          : `系统验收补充 · ${foldedSupplements.length} 条`}</summary>
+        <div className="answer-supplements-body">
+          {foldedSupplements.map((item, idx) => <Answer key={idx} text={item.content} />)}
+        </div>
+      </details>}
       {live && <div className="live-answer" aria-label="实时回复" aria-live="polite"><Answer text={live} /></div>}
       {focused && !result && !live && run.status === 'active' && !approval &&
         <p className="wait-state" role="status">{run.job_state === 'queued' ? '已排队，等待执行' : '正在处理任务…'}</p>}
@@ -313,8 +351,8 @@ export function Turn({ collapse, run, events, focused, approval, hasReport, onOp
           RUNNER_CLEANUP_UNCONFIRMED: '执行服务未确认验证结果及清理状态。',
           WEEKLY_MODEL_QUOTA: '已达到工作台本周模型额度。',
           CREDENTIAL_CHANGED: '提交后个人密钥已更改或无法读取，请检查设置并重新提交。',
-          LEGACY_COMMAND_UNAVAILABLE: '旧版工作台拦截了未登记的命令，未向你发起审批。取回已有文件请使用历史文件交付。',
-          COMMAND_NOT_CONFIGURED: '该命令不在验证列表中，继续请求审批无效。交付已有改动可使用历史文件交付，无需模型调用。',
+          LEGACY_COMMAND_UNAVAILABLE: '旧版工作台拦截了未登记的命令，未向你发起审批。请查看差异补丁或使用当前会话可用的交付方式。',
+          COMMAND_NOT_CONFIGURED: '该命令不在验证列表中，继续请求审批无效。',
           APPROVAL_EXPIRED: '审批已过期，操作未执行。',
           APPROVAL_INVALIDATED: '审批已失效，操作未执行。',
           USER_DENIED: '你已拒绝该操作。',

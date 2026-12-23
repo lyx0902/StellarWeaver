@@ -123,6 +123,8 @@ def run_settings(
             "auto_title",
             "workspace",
             "delivery",
+            "requirement_gate_mode",
+            "requirement_gate",
             "source",
             "untracked",
             "commands",
@@ -281,7 +283,9 @@ def public_receipt_event(kind: str, payload: JSONDict) -> JSONDict | None:
             "common_prefix_messages",
             "first_diff_section",
             "first_diff_offset_chars",
+            "prev_message_count",
             "messages_shrunk",
+            "divergence_kind",
         )
     if kind == "model.retry_scheduled":
         return _pick(payload, "after_request_index", "delay_seconds", "next_retry_index", "purpose")
@@ -331,6 +335,16 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
     }
     accounting = []
     partial = False
+    tail_refreshes = 0
+    in_gate_followup = False
+    followup_stats: JSONDict = {
+        "count": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_hit_tokens": 0,
+        "tool_calls": 0,
+        "substantive_edits": 0,
+    }
     details: JSONDict = {
         "plans": 0,
         "tools": 0,
@@ -367,10 +381,26 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             seen.add(identity)
         if kind == "plan.updated":
             details["plans"] += 1
+        elif kind == "input.injected":
+            in_gate_followup = False
+        elif kind == "requirement_gate.reminded":
+            in_gate_followup = True
+            followup_stats["count"] += 1
+        elif kind == "cache.prefix_diverged":
+            if payload.get("divergence_kind") == "ephemeral_tail_refresh":
+                tail_refreshes += 1
         elif kind == "approval.requested":
             details["approvals"] += 1
         elif kind == "tool.completed":
             details["tools"] += 1
+            if in_gate_followup:
+                followup_stats["tool_calls"] += 1
+                if payload.get("status") == "ok" and payload.get("tool_name") in {
+                    "create_file",
+                    "edit_file",
+                    "apply_patch",
+                }:
+                    followup_stats["substantive_edits"] += 1
             lsp=payload.get("direct_lsp") or (payload.get("data") or {}).get("direct_lsp")
             if isinstance(lsp,dict):
                 from stellarweaver.web.direct_diagnostics import STATS
@@ -405,9 +435,53 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             counts[kind] += 1
         if kind in {"model.completed", "model.failed"}:
             accounting.append(payload)
+            if in_gate_followup:
+                in_tok = _amount(payload.get("input_tokens"))
+                out_tok = _amount(payload.get("output_tokens"))
+                hit_tok = _amount(payload.get("prompt_cache_hit_tokens"))
+                if in_tok is not None:
+                    followup_stats["input_tokens"] += in_tok
+                if out_tok is not None:
+                    followup_stats["output_tokens"] += out_tok
+                if hit_tok is not None:
+                    followup_stats["cache_hit_tokens"] += hit_tok
     if settings is None:
         return None
     requests = max(counts["model.started"], len(accounting), len(request_keys))
+    cache_reported = 0
+    cache_covered_input = 0
+    cache_hit_total = 0
+    for line in accounting:
+        in_tok = _amount(line.get("input_tokens"))
+        hit_tok = _amount(line.get("prompt_cache_hit_tokens"))
+        if in_tok is not None and hit_tok is not None:
+            cache_reported += 1
+            cache_covered_input += in_tok
+            cache_hit_total += hit_tok
+    details["cache_efficiency"] = {
+        "reported_requests": cache_reported,
+        "total_requests": requests,
+        "covered_input_tokens": cache_covered_input,
+        "cache_hit_tokens": cache_hit_total,
+        "hit_rate": (
+            round(cache_hit_total / cache_covered_input, 4) if cache_covered_input > 0 else None
+        ),
+    }
+    if followup_stats["count"] > 0:
+        details["system_followups"] = followup_stats
+    raw_selection = outcome.get("answer_selection")
+    if isinstance(raw_selection, dict):
+        details["answer_selection"] = _pick(
+            raw_selection,
+            "schema_version",
+            "source",
+            "mode",
+            "reason",
+            "trigger_source",
+            "primary_seq",
+            "reminded_seq",
+            "followup_seq",
+        )
     result = _pick(
         outcome,
         "run_status",
@@ -457,6 +531,8 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             "context_compactions": counts["context.compacted"],
             "context_retries": counts["context.retry"],
             "cache_prefix_divergences": counts["cache.prefix_diverged"],
+            "cache_tail_refreshes": tail_refreshes,
+            "cache_unexpected_divergences": max(0, counts["cache.prefix_diverged"] - tail_refreshes),
         },
         "usage": {
             "input": _tokens(accounting, requests, "input_tokens", "input_estimated"),
@@ -478,6 +554,7 @@ def read_run_receipt(conn: Connection, run_id: str, outcome: JSONDict) -> JSONDi
           AND event->>'type' IN ('run.settings', 'model.started', 'model.completed', 'model.failed',
               'model.retry_scheduled', 'model.length_continuation', 'model.truncated_thinking',
               'context.compacted', 'context.retry', 'cache.prefix_diverged',
+              'requirement_gate.reminded',
               'tool.completed','plan.updated','approval.requested',
               'input.injected','input.requested','input.scheduled','input.expired','input.paused')
         ORDER BY seq LIMIT :limit

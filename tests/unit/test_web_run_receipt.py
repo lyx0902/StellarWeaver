@@ -114,6 +114,8 @@ def test_receipt_and_export_share_projected_evidence():
         "context_compactions": 1,
         "context_retries": 0,
         "cache_prefix_divergences": 1,
+        "cache_tail_refreshes": 0,
+        "cache_unexpected_divergences": 1,
     }
     assert receipt["usage"]["input"] == {
         "reported_tokens": 35,

@@ -623,7 +623,11 @@ class DockerRunner:
                         "--cpus",
                         "1",
                         "--env",
-                        "PATH=/opt/miniconda3/envs/testbed/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                        (
+                            "PATH=/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                            if self.isolation.profile == "sandbox-workspace"
+                            else "PATH=/opt/miniconda3/envs/testbed/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                        ),
                         "--tmpfs",
                         "/tmp:rw,nosuid,nodev,mode=1777,size=128m",
                         *mounts,

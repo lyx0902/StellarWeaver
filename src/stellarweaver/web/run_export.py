@@ -133,12 +133,11 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
             raise ExportLimitExceeded()
         return [dict(row) for row in rows]
 
-    events = [
-        _event(row["event"])
-        for row in records("""
-        SELECT event FROM sw.events WHERE run_id=:id ORDER BY seq LIMIT :limit
+    raw_event_rows = records("""
+        SELECT seq, event FROM sw.events WHERE run_id=:id ORDER BY seq LIMIT :limit
     """)
-    ]
+    raw_events = [{**row["event"], "seq": row["seq"], "run_id": run["run_id"]} for row in raw_event_rows]
+    events = [_event(row["event"]) for row in raw_event_rows]
     messages = records("""
         SELECT position,body->>'role' AS role,
             (SELECT i.id::text FROM sw.run_inputs i WHERE i.run_id=:id
@@ -198,11 +197,23 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
         "skills",
         "context_window_tokens",
     )
+    from stellarweaver.web.answer_resolution import resolve_run_answer
+
     outcome = run.get("outcome")
-    run_metadata["outcome"] = (
-        None
-        if outcome is None
-        else _pick(
+    resolved = resolve_run_answer(
+        run_id=str(run["run_id"]),
+        status=str(run.get("status") or ""),
+        outcome=outcome if isinstance(outcome, dict) else None,
+        events=raw_events,
+        is_review=bool(run.get("is_review")),
+        is_undo=bool(run.get("is_undo")),
+        fallback_text=run.get("final_text") if isinstance(run.get("final_text"), str) else None,
+    )
+    projected_outcome: JSONDict | None
+    if outcome is None:
+        projected_outcome = None
+    else:
+        projected_outcome = _pick(
             outcome,
             "run_status",
             "verification_status",
@@ -216,14 +227,27 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
             "unfinished_tools",
             "recorded_results",
             "recovery",
+            "answer_selection",
+            "system_supplements",
         )
-    )
+        projected_outcome["final_text"] = resolved.final_text
+        if resolved.answer_selection is not None:
+            projected_outcome["answer_selection"] = resolved.answer_selection
+        if resolved.system_supplements:
+            projected_outcome["system_supplements"] = resolved.system_supplements
+    run_metadata["outcome"] = projected_outcome
+    answer_section: JSONDict = {
+        "final_text": resolved.final_text,
+        "answer_selection": resolved.answer_selection,
+        "system_supplements": resolved.system_supplements,
+    }
     return cast(
         JSONDict,
         redact(
             {
                 "schema": "stellarweaver.web.run-export.v1",
                 "run": run_metadata,
+                "answer": answer_section,
                 "messages": messages,
                 "operations": operations,
                 "events": events,
@@ -255,10 +279,22 @@ def render(bundle: JSONDict, format: str) -> str:
 
     if format == "json":
         output = serialized(bundle)
+    elif format == "markdown":
+        answer = bundle.get("answer") or {}
+        final_text = str(answer.get("final_text") or (bundle.get("run") or {}).get("outcome", {}).get("final_text") or "")
+        supplements = answer.get("system_supplements") or []
+        parts = [f"# StellarWeaver 运行导出\n\n{final_text}".rstrip()]
+        if supplements:
+            parts.append("\n\n## 系统验收补充\n")
+            for idx, item in enumerate(supplements, 1):
+                label = str(item.get("kind") or "supplement")
+                parts.append(f"### 补充 {idx} ({label})\n\n{item.get('content', '')}\n")
+        output = "\n".join(parts) + "\n"
     else:
         sections = []
         for key, title in (
             ("run", "运行概览"),
+            ("answer", "主回答与补充"),
             ("receipt", "运行收据"),
             ("acceptance", "任务验收"),
             ("messages", "对话"),

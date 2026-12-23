@@ -786,6 +786,22 @@ def snapshot(
             result["outcome"] = {**row["outcome"], "error_code":"LEGACY_COMMAND_UNAVAILABLE"}
         if row["status"] == "interrupted":
             result["unconfirmed_operations"] = unconfirmed_operations(conn, run_id)
+        from stellarweaver.web.answer_resolution import resolve_runs_in_connection
+
+        resolved = resolve_runs_in_connection(conn, tenant, [result]).get(str(row["run_id"]))
+        if resolved is not None:
+            result["final_text"] = resolved.final_text
+            if resolved.answer_selection is not None:
+                result["answer_selection"] = resolved.answer_selection
+            if resolved.system_supplements:
+                result["system_supplements"] = resolved.system_supplements
+            if isinstance(result.get("outcome"), dict):
+                updated_outcome = {**result["outcome"], "final_text": resolved.final_text}
+                if resolved.answer_selection is not None:
+                    updated_outcome["answer_selection"] = resolved.answer_selection
+                if resolved.system_supplements:
+                    updated_outcome["system_supplements"] = resolved.system_supplements
+                result["outcome"] = updated_outcome
         return result
 
 
@@ -927,12 +943,14 @@ def recent(
 ) -> list[JSONDict]:
     with scoped(engine, tenant) as conn:
         if session is not None:
-            turns = conn.execute(
-                text(f"""
+            turns = list(
+                conn.execute(
+                    text(f"""
                     SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.created_at,r.provider,r.model,r.reasoning_effort,r.mode,
                         ARRAY(SELECT i.content FROM sw.run_inputs i WHERE i.run_id=r.id
                             AND i.kind='steer' AND i.message_id IS NOT NULL ORDER BY i.position) AS updates,
-                        report IS NOT NULL AS has_report,review IS NOT NULL AS is_review,r.skills,
+                        report IS NOT NULL AS has_report,review IS NOT NULL AS is_review,
+                        (r.undo IS NOT NULL) AS is_undo,r.skills,r.outcome,
                         outcome->>'final_text' AS final_text,
                         status='interrupted' OR COALESCE((outcome->>'unfinished_tools')::integer,0)>0
                             AS requires_acknowledgement
@@ -940,12 +958,29 @@ def recent(
                     WHERE r.session_id=:session AND s.deleted_at IS NULL AND {_ACCESS}
                     ORDER BY r.created_at DESC,r.id DESC LIMIT 50
                 """),
-                {"session": session, **_visible(access)},
-            ).mappings()
-            return [
+                    {"session": session, **_visible(access)},
+                ).mappings()
+            )
+            from stellarweaver.web.answer_resolution import resolve_runs_in_connection
+
+            items = [
                 {**row, "run_id": str(row["run_id"]), "session_id": str(row["session_id"])}
                 for row in turns
             ]
+            resolved_map = resolve_runs_in_connection(conn, tenant, items)
+            out: list[JSONDict] = []
+            for item in items:
+                rid = item["run_id"]
+                item.pop("outcome", None)
+                resolved = resolved_map.get(rid)
+                if resolved is not None:
+                    item["final_text"] = resolved.final_text
+                    if resolved.answer_selection is not None:
+                        item["answer_selection"] = resolved.answer_selection
+                    if resolved.system_supplements:
+                        item["system_supplements"] = resolved.system_supplements
+                out.append(item)
+            return out
         return [
             {**row, "run_id": str(row["run_id"]), "session_id": str(row["session_id"])}
             for row in conn.execute(

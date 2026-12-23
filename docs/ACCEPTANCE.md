@@ -6,6 +6,25 @@
 - **历史逐阶段原始验收记录（M0–M10、N 阶段、Phase 1–4 至 2026-12-19）**：[archive/ACCEPTANCE_2026-12-19.md](archive/ACCEPTANCE_2026-12-19.md)
 - **当前未推进事项与演进规划**：[ROADMAP.md](ROADMAP.md)
 
+## Web 主回答连续性、共享隔离与 P0/P1 加固验收（2026-12-23）
+
+依据 [WEB_ANSWER_CONTINUITY_P0_P1_PLAN.md](WEB_ANSWER_CONTINUITY_P0_P1_PLAN.md) 对照 `7fa7868` 基线完成全部 **4 项 P0 + 5 项 P1** 实施与复验，将 Web 专用逻辑完整收敛至 `src/stellarweaver/web/`：
+
+- **P0.4 共享隔离与非 Web 对照**：[policy/__init__.py](../src/stellarweaver/policy/__init__.py)、[cache_audit.py](../src/stellarweaver/context/cache_audit.py)、[requirement_gate.py](../src/stellarweaver/runtime/requirement_gate.py)、[repair.py](../src/stellarweaver/runtime/repair.py) 与 [registry.py](../src/stellarweaver/tools/registry.py) 均与 `7fa7868` 保持零改动；仅在 [loop.py](../src/stellarweaver/runtime/loop.py) 与 [acceptance.py](../src/stellarweaver/runtime/acceptance.py) 保留默认 `None` 的显式依赖插槽（非 Web 入口不创建、不调用、不发新事件、不增字段）。Web 内建 `recall_evidence` 与 `read_archived_output` 授权迁移至 [web/command_policy.py](../src/stellarweaver/web/command_policy.py)，核验注册状态、只读属性、工作区边界与 `force_approval`。通过 `git archive 7fa7868` 独立副本实测 CLI（`daily_acceptance=True`）与评测集合对比为 **EXACT_MATCH**。
+- **P0.2 & P0.3 统一主回答解析与证据驱动裁决**：新增 [web/answer_resolution.py](../src/stellarweaver/web/answer_resolution.py) 与 [web/runtime_adapters.py](../src/stellarweaver/web/runtime_adapters.py)（`WebAnswerSelector`），实时写入与旧记录只读恢复共用同一证据判定函数（复用 `verification_receipts.py` 校验真实编辑前后 SHA-256、验证通过/跳过/零测试/失败/过期与空答保护）。统一接入 `db.snapshot`、`db.recent`、`PgJournal.prior_turns`、`run_export`（JSON/Markdown/HTML）、`run_receipt` 与前端 `Turn`（前端移除第二套裁决逻辑，普通补充默认折叠，验证更正/只读纠错/未完成状态突出展示），只读投影绝不回写旧库。
+- **P0.1 保守中文路径与意图解析**：新增 [web/requirement_policy.py](../src/stellarweaver/web/requirement_policy.py)，保留 `报告2026.md`、`中文API.py`、`版本v2.py`、`资料src/app.py` 等真实中文名，仅剥离明确自然语言请求引导词；否定约束采用保守策略，`请不要修改 中文API.py` 实测严格触发 `NEGATIVE_CONSTRAINT_VIOLATION`；支持纯分析降噪与混合子句（`请读取 A.py 并创建 B.md`、`不要修改 A.py，只改 B.py`），主动 gate 与终态 `final_acceptance` 共用同一解析结果。
+- **P1.1–P1.5 日常开发体验加固**：
+  - **P1.1**：[preferences.py](../src/stellarweaver/web/preferences.py) 与 [settings.tsx](../frontend/src/settings.tsx) 合并为单一四档「需求完成检查模式」（`off` / `record_only` / `smart` / `strict`），隐藏旧布尔开关，保守迁移旧 `requirement_completion_gate=false` 为 `off`，显式保存时清理旧冲突覆盖键并在配置诊断与收据明示生效模式；已启用直接编辑项目修改其他配置免重复弹窗且保持 `_direct_revision`。
+  - **P1.2**：`WebPrefixCacheAuditor` 识别末尾连续多条动态系统消息区（修复反馈 + 工具证据 + 预算建议），准确区分 `ephemeral_tail_refresh` 与 `unexpected_prefix_divergence`，不再对证据不足的旧事件臆测尾部刷新。
+  - **P1.3**：`WebRepairController` 将 `skipped`（`ruff_not_installed`）与零测试归为 `CHECK_SKIPPED` 且不清除已有失败；同步修复 [isolation.py](../src/stellarweaver/web/isolation.py) 在 `sandbox-workspace` profile 下硬编码 `PATH` 覆盖 `/app/.venv/bin` 导致 `stellarweaver-verification:m6-local` 内置 `ruff` 无法被找到的根因。
+  - **P1.4**：[command_policy.py](../src/stellarweaver/web/command_policy.py) 在 `registry._record("tool.finished", ...)` 落盘之前前置拦截 `run_python_snippet` 的 `code` 超限（按 schema 动态上限 4,096），以同一份安全 `ToolResult`（含实际字符数与上限、不回显脚本正文、不触发审批）同时写入 `tool.completed` / `tool.finished` 与主循环幂等校验，彻底消除 `SessionError("A final tool result cannot be overwritten")` 并补充完整 `Agent` + `SessionStore` 回归测试。
+  - **P1.5**：[execution.py](../src/stellarweaver/web/execution.py)、`command_policy.py` 与 `conversation.tsx` 按本轮真实能力（直接编辑 / 隔离且可写回 / 隔离无写回）分流交付提示，直接编辑模式不再诱导使用「历史文件交付」。
+- **本轮离线与集成验证**：
+  - 定向单测（[test_web_ergonomics_p0_p2.py](../tests/unit/test_web_ergonomics_p0_p2.py) 等 6 个套件）：**53 passed**；全量离线单元测试：**996 passed, 7 skipped, 0 failed**（跳过项均为 Windows 非特权符号链接与 POSIX 权限测试）。
+  - 评测隔离回归 `pytest -q -m eval_regression`：**158 passed, 1 skipped**；11 份旧基线干跑 **11/11 PASS**；`ruff` 0 错、`mypy src`（144 文件）0 错、`frontend` 生产构建通过。
+  - 一次性临时 PostgreSQL 17 集成测试（[test_web_answer_continuity_pg.py](../tests/integration/test_web_answer_continuity_pg.py)、[test_web_preferences_pg.py](../tests/integration/test_web_preferences_pg.py)、[test_web_upgrade.py](../tests/integration/test_web_upgrade.py)）：**7 passed, 0 skipped**，验证样例 A→3 轮 blocked→样例 B 四端一致、跨租户隔离、context reset 与旧库 `outcome` 零改写，临时容器测完已销毁。
+  - Edge Playwright 模拟接口回归：[answer-continuity.spec.ts](../frontend/tests/answer-continuity.spec.ts)、[history-delivery.spec.ts](../frontend/tests/history-delivery.spec.ts) 与 `model-selector.spec.ts` 通过（既有 `settings.spec.ts` 首例因 `SystemPanel` 刷新后即时 `visibilitychange` 竞态存在偶发抖动，未修改该既有测试断言）。
+
 ## Web 自动模式与历史文件交付验收
 
 - [命令测试](../tests/unit/test_web_command_policy.py)覆盖只读 Git 查询、未登记命令恢复与重复停止、审批原因区分。[写回测试](../tests/unit/test_web_writeback.py)覆盖分支切换、发布后异常、目标身份和权限变化。未修改 CLI、共享策略或评测入口。

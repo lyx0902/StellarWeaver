@@ -4,7 +4,11 @@ import { runLabel } from './conversation'
 import './runReceipt.css'
 
 type Settings = {
-  preferences?: { profile: string; revision: number; workspace?: string; source?: string; delivery?: string; native_search: boolean; tavily: boolean }
+  preferences?: {
+    profile: string; revision: number; workspace?: string; source?: string; delivery?: string
+    requirement_gate_mode?: string; requirement_gate?: { requested: string; effective: string; source: string; reason?: string | null }
+    native_search: boolean; tavily: boolean
+  }
   release: string; revision: string | null; config_sha256: string
   purpose: 'agent' | 'undo' | 'reverify'; policy: string; continuation: string | null
   model: {
@@ -30,14 +34,27 @@ type TokenAmount = {
 
 type Receipt = {
   budget?: Progress
-  details?: {direct_lsp?:Record<string,number>; plans: number; tools: number; denied: number; cancelled: number; approvals: number; explorations: number
-    last_edit_at?: string; response_model?: string; system_fingerprint?: string}
+  details?: {
+    direct_lsp?:Record<string,number>; plans: number; tools: number; denied: number; cancelled: number; approvals: number; explorations: number
+    last_edit_at?: string; response_model?: string; system_fingerprint?: string
+    cache_efficiency?: {
+      reported_requests: number; total_requests: number; covered_input_tokens: number
+      cache_hit_tokens: number; hit_rate: number | null
+    }
+    system_followups?: {
+      count: number; input_tokens: number; output_tokens: number
+      cache_hit_tokens: number; tool_calls: number; substantive_edits: number
+    }
+  }
   settings: Settings
   events_truncated: boolean
   inputs?: { injected: number; requested: number; scheduled: number; expired: number; paused: number }
   activity: {
     model_requests: number; model_failures: number; retries_scheduled: number
-    output_continuations: number; context_compactions: number; context_retries: number; cache_prefix_divergences: number
+    output_continuations: number; context_compactions: number; context_retries: number
+    cache_prefix_divergences: number
+    cache_tail_refreshes?: number
+    cache_unexpected_divergences?: number
   }
   usage: Record<'input' | 'output' | 'cache_hit' | 'cache_miss', TokenAmount>
   result: { run_status?: string; error_code?: string; failure_phase?: string; duration_ms?: number; stop_detail?: string }
@@ -125,12 +142,30 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
         <span>{receipt.activity.output_continuations} 次截断续写</span>
         <span>{receipt.activity.context_compactions} 次压缩</span>
         {receipt.activity.context_retries > 0 && <span>{receipt.activity.context_retries} 次窗口重试</span>}
-        <span>{receipt.activity.cache_prefix_divergences} 次缓存前缀变化</span>
+        {typeof receipt.activity.cache_unexpected_divergences === 'number'
+          ? <>
+            {receipt.activity.cache_unexpected_divergences > 0 && <span>{receipt.activity.cache_unexpected_divergences} 次非预期前缀变化</span>}
+            {(receipt.activity.cache_tail_refreshes ?? 0) > 0 && <span>{receipt.activity.cache_tail_refreshes} 次尾部证据刷新</span>}
+            {receipt.activity.cache_unexpected_divergences === 0 && (receipt.activity.cache_tail_refreshes ?? 0) === 0 && <span>0 次前缀变化</span>}
+          </>
+          : <span>{receipt.activity.cache_prefix_divergences} 次缓存前缀变化</span>}
+        {receipt.details?.cache_efficiency?.hit_rate != null &&
+          <span>缓存命中率 {(receipt.details.cache_efficiency.hit_rate * 100).toFixed(1)}%（{receipt.details.cache_efficiency.reported_requests}/{receipt.details.cache_efficiency.total_requests}）</span>}
       </div>
       <Usage usage={receipt.usage} />
       {receipt.details && <details><summary>执行与预算明细</summary>
         <p>计划更新 {receipt.details.plans} 次 · 工具 {receipt.details.tools} 次 · 审批请求 {receipt.details.approvals} 次
           · 拒绝 {receipt.details.denied} 次 · 取消 {receipt.details.cancelled} 次 · 探索请求 {receipt.details.explorations} 次</p>
+        {receipt.details.cache_efficiency && <p>缓存统计：
+          {receipt.details.cache_efficiency.hit_rate != null
+            ? `命中率 ${(receipt.details.cache_efficiency.hit_rate * 100).toFixed(1)}%（上报 ${receipt.details.cache_efficiency.reported_requests}/${receipt.details.cache_efficiency.total_requests}）`
+            : `未上报缓存命中（0/${receipt.details.cache_efficiency.total_requests}）`}
+          {typeof receipt.activity.cache_tail_refreshes === 'number' &&
+            ` · 尾部证据刷新 ${receipt.activity.cache_tail_refreshes} 次 · 非预期前缀变化 ${receipt.activity.cache_unexpected_divergences ?? 0} 次`}
+        </p>}
+        {receipt.details.system_followups && receipt.details.system_followups.count > 0 && <p>
+          系统追加调用（需求检查）{receipt.details.system_followups.count} 次 · 额外输入 {number(receipt.details.system_followups.input_tokens)} · 额外输出 {number(receipt.details.system_followups.output_tokens)} · 追加工具 {receipt.details.system_followups.tool_calls} 次（文件修改 {receipt.details.system_followups.substantive_edits} 次）
+        </p>}
         {receipt.details.last_edit_at && <p>末次编辑 {new Date(receipt.details.last_edit_at).toLocaleString()}</p>}
         <p>响应模型 {receipt.details.response_model ?? '未采集'} · 指纹 {receipt.details.system_fingerprint ?? '未采集'}</p>
         {receipt.budget && <UsageLine value={receipt.budget} />}
@@ -142,6 +177,7 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
       <dl>
         <dt>版本</dt><dd>{settings.release}{settings.revision && <> · <code title={settings.revision}>{settings.revision.slice(0, 12)}</code></>}</dd>
         {settings.preferences && <><dt>工作台设置</dt><dd>v{settings.preferences.revision} · {settings.preferences.profile}
+          {settings.preferences.requirement_gate_mode && ` · 需求检查 ${({ off: '关闭', record_only: '仅记录', smart: '智能提醒', strict: '严格验收' } as Record<string, string>)[settings.preferences.requirement_gate_mode] ?? settings.preferences.requirement_gate_mode}`}
           {' · 原生搜索' + (settings.preferences.native_search ? '开' : '关') + ' · Tavily ' + (settings.preferences.tavily ? '开' : '关')}</dd></>}
         {settings.preferences?.source && <><dt>配置范围</dt><dd>{settings.preferences.workspace ? '项目覆盖' : '个人默认'}
           {' · ' + (new Map([['direct','原项目'],['head','HEAD'],['local','本地快照'],['fork','历史分叉'],['session','沿用会话']]).get(settings.preferences.source) ?? '隔离')}
