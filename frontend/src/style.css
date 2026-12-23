@@ -407,3 +407,8 @@ a { color: var(--accent); }
 :root[data-theme=dark] :is(.pref-layout nav [aria-current],.sidebar button[aria-current],button:not(.primary,.pref-switch):hover,button[aria-pressed=true]) { background:var(--accent-soft); color:var(--accent) }
 :root[data-theme=dark] :is(.primary,.agent-mark,.empty-mark,.brand-mark,.pref-switch[aria-checked=true]) { background:#405dbe; color:white }
 :root[data-theme=dark] .direct-label { color:var(--warn) }
+
+.model-wait { display:flex; flex-wrap:wrap; gap:.3rem .8rem; font-variant-numeric:tabular-nums; }
+.model-wait.retry { color:var(--muted); }
+.local-report { margin:1rem 0; padding:12px 16px; border:1px solid var(--line); border-inline-start:3px solid #ba832d; border-radius:8px; }
+.local-report p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.92rem; line-height:1.65; }

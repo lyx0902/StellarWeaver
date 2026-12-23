@@ -1,3 +1,4 @@
+import { ModelWait } from './modelWait'
 import { AcceptanceLink } from './acceptance'
 import { modelIdentity } from './model-selection'
 import { useState } from 'react'
@@ -248,7 +249,8 @@ export function ApprovalCard({ item, busy, onDecision }: {
   </section>
 }
 
-export function Turn({ collapse, run, events, focused, approval, hasReport, onOpen, onLogs, onReview, onChecks, onAcceptance }: {
+export function Turn({ collapse, run, events, focused, approval, hasReport, onOpen, onLogs, onReview, onChecks, onAcceptance, onResume }: {
+  onResume?: () => void
   run: Run; events?: RunEvent[]; focused: boolean; approval?: React.ReactNode; hasReport: boolean
   onAcceptance: () => void
   collapse?: boolean
@@ -331,6 +333,12 @@ export function Turn({ collapse, run, events, focused, approval, hasReport, onOp
         settled={Boolean(final) || run.status !== 'active'} onLogs={onLogs} />}
       {approval}
       {result && <Answer text={result} />}
+      {focused && run.status === 'completed' && !run.is_review && !run.is_undo &&
+        (run.mode === 'read-only' || events?.some(e => e.type === 'acceptance.finalized')) &&
+        <small className="muted">{events?.some(e => e.type === 'tool.completed' &&
+          e.payload.status === 'ok' && ['create_file','edit_file','apply_patch'].includes(e.payload.tool_name ?? ''))
+          ? '已执行文件修改 · 验证结果见验收记录'
+          : run.mode === 'read-only' ? '只读分析完成' : '任务已结束 · 验证结果见验收记录'}</small>}
       {prominentSupplements.length > 0 && <section className="answer-supplements-prominent" aria-label="重要复核更正与状态提示">
         <strong>{prominentSupplements[0]?.kind === 'incomplete_followup' ? '后续验收状态提示' : '后续复核更正'}</strong>
         {prominentSupplements.map((item, idx) => <Answer key={idx} text={item.content} />)}
@@ -344,11 +352,18 @@ export function Turn({ collapse, run, events, focused, approval, hasReport, onOp
         </div>
       </details>}
       {live && <div className="live-answer" aria-label="实时回复" aria-live="polite"><Answer text={live} /></div>}
-      {focused && !result && !live && run.status === 'active' && !approval &&
-        <p className="wait-state" role="status">{run.job_state === 'queued' ? '已排队，等待执行' : '正在处理任务…'}</p>}
+      {focused && !live && run.status === 'active' && !approval && !run.cancel_requested &&
+        <ModelWait events={events ?? []} queued={run.job_state === 'queued'} />}
+      {focused && run.status === 'failed' && run.outcome?.local_report && <section className="local-report">
+        <strong>任务未完成 · 本地执行摘要</strong>
+        <p>{run.outcome.local_report}</p>
+        {onResume && <button type="button" onClick={onResume}>继续未完成工作（填入草稿）</button>}
+      </section>}
       {focused && run.outcome?.error_code && <p className="run-warning">
         {({
           RUNNER_CLEANUP_UNCONFIRMED: '执行服务未确认验证结果及清理状态。',
+          MODEL_RETRY_LIMIT: '模型连接重试已达保护上限，已停止自动请求。',
+          MODEL_REQUEST_FAILED: '模型请求失败，本轮已停止。',
           WEEKLY_MODEL_QUOTA: '已达到工作台本周模型额度。',
           CREDENTIAL_CHANGED: '提交后个人密钥已更改或无法读取，请检查设置并重新提交。',
           LEGACY_COMMAND_UNAVAILABLE: '旧版工作台拦截了未登记的命令，未向你发起审批。请查看差异补丁或使用当前会话可用的交付方式。',

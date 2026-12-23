@@ -562,7 +562,7 @@ function App() {
       return
     }
     if (run?.outcome?.error_code === 'COMMAND_NOT_CONFIGURED' && draft.trim() === run.prompt.trim() &&
-        !confirm('相同请求上次触发了未登记的命令。交付已有文件可直接使用历史文件交付，无需模型。仍要重新调用模型？')) return
+        !confirm('相同请求上次触发了未登记的命令。请先检查可用工具和已有改动。仍要重新调用模型？')) return
     if (direct && (!run || mode !== 'auto') && !confirm('直接编辑「' + workspaceName + '」？文件会立即写入原目录，包含未提交的修改。取消或验证失败不会自动回滚。')) return
     const payload = {
       ...(direct ? { direct_edit: true } : {}),
@@ -863,6 +863,15 @@ function App() {
             events={turn.run_id === runId ? visibleEvents : undefined}
             hasReport={Boolean(turn.has_report)} approval={turn.run_id === runId && approval && run?.status === 'active' && !stopping
               ? <ApprovalCard item={approval} busy={deciding} onDecision={decision => void decide(approval, decision)} /> : null}
+            onResume={turn.run_id === runId && newest?.run_id === runId && canSend && !active &&
+              !activeThread?.archived && !turn.outcome?.unfinished_tools && !turn.requires_acknowledgement ? () => {
+                const updates = turn.inputs?.filter(i => i.kind === 'steer' && ['injected','requested'].includes(i.state))
+                  .map(i => i.content) ?? []
+                const resume = ['请继续上一轮未完成的工作。先核对当前文件、已有改动和验证结果，避免重复执行已经完成的操作。原任务与补充要求如下。',
+                  turn.prompt, ...updates].join('\n')
+                setDraft(prev => prev.includes(resume) ? prev : [resume, prev].filter(Boolean).join('\n\n'))
+                composer.current?.focus()
+              } : undefined}
             onOpen={() => openRun(turn.run_id)}
             onLogs={() => openRun(turn.run_id, 'logs')}
             onReview={() => openRun(turn.run_id, 'changes')}

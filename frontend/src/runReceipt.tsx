@@ -37,6 +37,7 @@ type Receipt = {
   details?: {
     direct_lsp?:Record<string,number>; plans: number; tools: number; denied: number; cancelled: number; approvals: number; explorations: number
     last_edit_at?: string; response_model?: string; system_fingerprint?: string
+    failed_input?: { reported: number; estimated: number }
     cache_efficiency?: {
       reported_requests: number; total_requests: number; covered_input_tokens: number
       cache_hit_tokens: number; hit_rate: number | null
@@ -156,6 +157,7 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
       {receipt.details && <details><summary>执行与预算明细</summary>
         <p>计划更新 {receipt.details.plans} 次 · 工具 {receipt.details.tools} 次 · 审批请求 {receipt.details.approvals} 次
           · 拒绝 {receipt.details.denied} 次 · 取消 {receipt.details.cancelled} 次 · 探索请求 {receipt.details.explorations} 次</p>
+        {receipt.details.failed_input && <p>失败请求输入（已计入总量） · 已上报 {number(receipt.details.failed_input.reported)} · 估算 {number(receipt.details.failed_input.estimated)}，估算不代表实际计费。</p>}
         {receipt.details.cache_efficiency && <p>缓存统计：
           {receipt.details.cache_efficiency.hit_rate != null
             ? `命中率 ${(receipt.details.cache_efficiency.hit_rate * 100).toFixed(1)}%（上报 ${receipt.details.cache_efficiency.reported_requests}/${receipt.details.cache_efficiency.total_requests}）`

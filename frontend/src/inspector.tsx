@@ -153,7 +153,7 @@ export function Inspector({ runId, running, onDraft, active, onSelect, onClose, 
   feedbackModel: ReturnType<typeof useModelSelection>
   onFeedback: (feedback: ReviewFeedback) => Promise<void>
   onPreflight: (hunks: string[]) => Promise<PatchPreflight>
-  exportRun?: (format: 'json' | 'html') => Promise<void>
+  exportRun?: (format: 'json' | 'html' | 'markdown') => Promise<void>
   renderArchive?: (event: RunEvent) => ReactNode
   undoTarget: UndoTarget | null; onUndo: (target: UndoTarget) => Promise<void>
 }) {
@@ -277,6 +277,7 @@ export function Inspector({ runId, running, onDraft, active, onSelect, onClose, 
         <RunReceipt events={events} />
         {exportRun && <div className="actions">
           <button type="button" disabled={busy} onClick={() => void act(() => exportRun('html'))}>下载离线回放</button>
+          <button type="button" disabled={busy} onClick={() => void act(() => exportRun('markdown'))}>导出 Markdown</button>
           <button type="button" disabled={busy} onClick={() => void act(() => exportRun('json'))}>导出运行 JSON</button>
         </div>}
         {!events.length && <p className="muted">等待运行事件。</p>}

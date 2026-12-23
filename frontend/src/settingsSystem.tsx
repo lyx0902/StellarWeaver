@@ -81,12 +81,18 @@ export function SystemPanel({token, deployment, labels}: {token:string; deployme
   const [filter,setFilter] = useState(true)
   const removing=useRef(false)
   const inflight=useRef(false)
+  // Coalesce tab restores during a full refresh instead of losing the activity poll.
+  const pending=useRef<'manual'|'auto'|null>(null)
   const lastScan=useRef(0)
   const lastDb=useRef(0)
   const dirtyPorts=useRef(false)
   const stopped=useRef<AbortSignal|undefined>(undefined)
   async function refresh(signal:AbortSignal|undefined=stopped.current,auto=false) {
-    if (inflight.current || removing.current || signal?.aborted) return
+    if (removing.current || signal?.aborted) return
+    if (inflight.current) {
+      if (!auto || !pending.current) pending.current=auto ? 'auto' : 'manual'
+      return
+    }
     inflight.current=true
     if (!auto) setBusy(true)
     try {
@@ -111,11 +117,20 @@ export function SystemPanel({token, deployment, labels}: {token:string; deployme
       }
       if(!signal?.aborted) setError('')
     } catch(e) { if (!signal?.aborted) setError('读取失败，保留上次数据。'+String(e)) }
-    finally { if (!signal?.aborted) {inflight.current=false;setBusy(false)} }
+    finally {
+      if (!signal?.aborted) {
+        inflight.current=false
+        setBusy(false)
+        const next=pending.current
+        pending.current=null
+        if (next) void refresh(signal,next==='auto')
+      }
+    }
   }
   useEffect(() => {
     const abort = new AbortController()
     stopped.current=abort.signal
+    pending.current=null
     inflight.current=false
     void refresh(abort.signal)
     const poll=()=>{if(!document.hidden) void refresh(abort.signal,true)}

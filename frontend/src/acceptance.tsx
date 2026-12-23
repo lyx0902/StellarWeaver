@@ -45,10 +45,20 @@ const reasons: Record<string,string> = {
   UNVERIFIED_DELIVERABLE_PATH: '无法确认交付文件存在',
 }
 const explain = (codes: string[]) => codes.map(code => reasons[code] ?? code).join(' · ')
+function verificationLabel(data: Acceptance) {
+  if (data.verification === 'passed') return '已执行的验证通过'
+  if (data.verification === 'failed') return '验证失败'
+  if (data.verification === 'unconfirmed') {
+    if (data.gap_codes?.includes('UNRESOLVED_CHECK_FAILURE')) return '仍有检查失败'
+    if (data.checks?.some(c => c.state === 'passed')) return '部分检查通过 · 完整验证待确认'
+    if (data.checks?.some(c => c.state === 'stale')) return '验证已过期'
+  }
+  return '验证' + state(data.verification)
+}
 function summary(data: Acceptance) {
   const verified = data.counts.verified ?? 0
   const pending = data.pending ?? data.total - verified
-  return '验证' + state(data.verification) + ' · 有证据 ' + verified + '/' + data.total
+  return verificationLabel(data) + ' · 有证据 ' + verified + '/' + data.total
     + (pending ? ' · 待复核 ' + pending : '')
     + (data.coverage_incomplete ? ' · 覆盖不完整' : '')
 }
@@ -89,6 +99,7 @@ export function AcceptanceView({ events, runId, delivery, running, draft, locate
     <h2>任务验收</h2><strong>{summary(data)}</strong>
     {data.candidate_id && <p>交付快照 <code title={data.candidate_id}>{data.candidate_id.slice(0,12)}</code></p>}
     {!!data.proof?.required_checks && <p>正式检查 {data.proof.covered_checks}/{data.proof.required_checks} · {data.proof.reason}</p>}
+    {data.proof?.reason === 'supplemental_only' && <p>已记录辅助检查，尚未覆盖要求的正式验证命令。</p>}
     {delivery?.verification_summary?.has_unresolved_failure && <p className="notice">仍有未解决的辅助检查失败，自动追问已暂停。</p>}
     <p className="muted">检查仅覆盖实际执行范围。文件存在和计划完成均不能证明功能正确。</p>
     {data.items.map(item => <details key={item.id} open={item.status !== 'verified'}>

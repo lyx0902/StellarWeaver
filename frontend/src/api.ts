@@ -142,7 +142,7 @@ export type Run = {
   unconfirmed_operations?: RecoveryOperation[]
   outcome?: {
     run_status?: string; verification_status?: string; error_code?: string
-    budget_reason?: string
+    local_report?: string; budget_reason?: string
     failure_phase?: string; unfinished_tools?: number; recorded_results?: number
     recovery?: { operations: RecoveryOperation[]; cancelled_approvals: number; requires_attention: boolean }
     answer_selection?: AnswerSelection | null
@@ -196,6 +196,7 @@ export type LiveDiff = {
   files: LiveDiffFile[]
 }
 export type RunEvent = {
+  timestamp?: string
   seq: number; session_id: string; run_id: string; type: string; schema_version: number
   payload: Partial<Approval> & {
     content?: string; title?: string; status?: string; tool_name?: string; code?: string
@@ -215,7 +216,8 @@ export type RunEvent = {
     truncated?: boolean; stats_partial?: boolean
     strategy?: string; before_tokens_estimated?: number; after_tokens_estimated?: number; input_budget?: number
     exit_code?: number; status_code?: number
-    request_index?: number
+    request_index?: number; retry_index?: number; next_retry_index?: number
+    delay_seconds?: number; run_retries?: number; run_retry_limit?: number; after_request_index?: number
     input_tokens?: number; context_window_tokens?: number; input_estimated?: boolean; estimated?: boolean
     has_tools?: boolean
     purpose?: string
@@ -245,7 +247,7 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
   return fallback
 }
 
-export async function downloadRun(token: string, id: string, format: 'json' | 'html') {
+export async function downloadRun(token: string, id: string, format: 'json' | 'html' | 'markdown') {
   const headers = new Headers()
   if (token) headers.set('Authorization', 'Bearer ' + token)
   const response = await fetch('/api/v1/runs/' + id + '/export?format=' + format, { headers })
@@ -255,7 +257,7 @@ export async function downloadRun(token: string, id: string, format: 'json' | 'h
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')
   link.href = url
-  link.download = 'stellarweaver-' + id + '.' + format
+  link.download = 'stellarweaver-' + id + '.' + (format === 'markdown' ? 'md' : format)
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
