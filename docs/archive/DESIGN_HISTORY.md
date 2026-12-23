@@ -2,44 +2,38 @@
 
 [开发历史](HISTORY.md) · [逐批验收](ACCEPTANCE_2026-12-19.md) · [安全与评测设计依据](#safety) · [流水线设计依据](#pipeline) · [原稿索引](README.md#sources)
 
-前六个模块保留 2026-12-19 的技术快照，便于查阅当时的实现、约束和取舍。文末补入早期方案中用于判断工程效果的指标、安全测试矩阵和分阶段验收条件。这里的勾选、预算和路线编号均按当时的版本解释。后续 Critic 交付见[独立设计记录](TB41_CRITIC_DESIGN.md)，当前能力见[验收总账](../ACCEPTANCE.md)。
+前六个模块汇总截至 **2026-12-23** 的核心架构设计与取舍（其中 2026-12-19 之后的交付同步补充进对应模块，已确定不再推进的原评测扩展线与重型架构专项已从本文清理）。文末保留早期方案中具备长期工程参考价值的威胁模型、过程指标与 M0–M10 / N0–N6 依赖取舍。Critic 独立设计见 [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md)，Web/CLI 交付与主回答连续性设计归档见 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)，第二周期验收见 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)。
 
 ## 0. 导读、状态符号与来源范围
 
 ### 状态标记约定
 
-全文对每一条改进均在标题前使用成对 Unicode 方框符号明确标注应用状态（原本“部分实现”的条目均已拆细到子条目，确保每条非勾即叉、无中间歧义）：
+全文对每一条改进均在标题前使用成对 Unicode 方框符号明确标注应用状态：
 
 - **`☑`** — **已应用**：已在仓库落地实现，并通过对应离线回归、集成测试或实测验收。
-- **`☒`** — **未应用**：尚未进入当前代码主干，按性质附带四类标签：
-  - `☒ [待推进·编号]`：位于当时的路线图推进序列中，编号可能与[当前版](../ROADMAP.md)不同（`A1–A6` / `B1–B5` / `C1–C3`）；
-  - `☒ [待评估·编号]`：尚在准入调研阶段（如 `C4` 外部安全套件）；
-  - `☒ [实测跳过]` / `☒ [已收官]`：已有实测数据证明收益不抵复杂度，明确跳过或收官；
-  - `☒ [暂缓]` / `☒ [不投入]`：当前阶段投入产出比不足，不列入近期开发计划。
+- **`☒ [主线·第 N 项]`** — **仍在现行路线图主线中的未完构想**：保留前期设计上下文，编号严格对应 [ROADMAP.md](../ROADMAP.md#主线) 当前统一主线序号。
 
-### 12 月 19 日六个模块的主要来源
+### 六个模块的主要来源
 
 1. [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（M0–M10 总体架构、安全优先、威胁模型、评测闸门与证据驱动修复总方案，原稿见固定版本）
 2. [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（N0–N6 执行流水线差距调研与演进方案，原稿见固定版本）
-3. `StellarWeaver_Harness_Roadmap.md`（Phase 1–4 长程容错、Harbor 适配与 1017 标杆改造方案；已吸收，保留于 Git 历史）
-4. `HARNESS_P0_P2_PROJECT_PLAN.md`（P0–P2 安全、恢复、评测防过拟合与研究规划；已吸收，保留于 Git 历史）
-5. `HARNESS_REVIEW_2026-12-12.md`（五大主流 Harness 横向借鉴与十项改进规划；已吸收，保留于 Git 历史）
-6. `HARNESS_STABILITY_P1_NEON_2026-12-17.md`（P1.0–P1.2 九项稳定性边界修复任务书；已吸收，保留于 Git 历史）
-7. [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md)（M0–M10 至 2026-12-19 逐阶段原始验收证据与边界条款；保留于 `docs/archive/`）
+3. `StellarWeaver_Harness_Roadmap.md`、`HARNESS_P0_P2_PROJECT_PLAN.md`、`HARNESS_REVIEW_2026-12-12.md`、`HARNESS_STABILITY_P1_NEON_2026-12-17.md`（均已吸收，保留于 Git 历史）
+4. [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md) 与 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)（2026-12-20 – 12-23 独立设计归档）
+5. [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md) 与 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)（两周期逐阶段验收证据本）
 
-> CLI 和 Web 的分阶段验收见[开发历史](HISTORY.md)，SWE 设计见[实验附录](../SWEBENCH_EVAL.md)，早期草案及旧版审计可从[归档索引](README.md#sources)还原。
+> CLI 和 Web 的分阶段验收见[开发历史](HISTORY.md)，SWE 设计见[实验附录](SWEBENCH_EVAL.md)，早期草案及旧版审计可从[归档索引](README.md#sources)还原。
 
 ### 分模块条目统计
 
-| 模块 | 已应用（`☑`） | 未应用（`☒`） | 合计 | 核心聚焦 |
+| 模块 | 已应用（`☑`） | 主线待进（`☒`） | 合计 | 核心聚焦 |
 | --- | ---: | ---: | ---: | --- |
-| [模块一｜Agent 主循环、长程容错与多模型协议](#模块一agent-主循环长程容错与多模型协议) | 7 | 1 | 8 | 主循环、Thinking 协议、长程预算、断流/复读容错、多模型切换与退役保护 |
-| [模块二｜上下文治理、前缀缓存与记忆系统](#模块二上下文治理前缀缓存与记忆系统) | 7 | 3 | 10 | Token 校准、粘性检查点、Prefix Cache 防分叉、证据召回与受控记忆 |
-| [模块三｜代码导航、编辑事务、LSP 诊断与验证收据](#模块三代码导航编辑事务lsp-诊断与验证收据) | 6 | 3 | 9 | AST 导航、多块/跨文件事务编辑、只读并发与探索、LSP 差分诊断、统一收据、跨语言索引 |
-| [模块四｜实时交互控制、交卷复核与工作台体验](#模块四实时交互控制交卷复核与工作台体验) | 6 | 4 | 10 | Steering/Follow-up、实时计划与 Diff、需求复核、Web 交付、双引擎搜索、后台进程 |
-| [模块五｜工具安全边界、权限授权、沙箱隔离与联合恢复](#模块五工具安全边界权限授权沙箱隔离与联合恢复) | 4 | 4 | 8 | 数据与控制分离、L0–L3、威胁模型与安全矩阵、断网沙箱、五类中断恢复、生命周期 Hook |
-| [模块六｜评测体系、TB 4.1 演进与 Fresh-Context Critic](#模块六评测体系tb-41-演进与-fresh-context-critic) | 6 | 7 | 13 | 统一评测契约与闸门、SWE/TB 双体系、Critic Phase 1–2、跨版本行为回归门禁 |
-| **总计** | **36** | **22** | **58** | 另附 [外部主流 Harness 与工程借鉴对照总表](#附录外部主流-harness-借鉴对照速查) |
+| [模块一｜Agent 主循环、长程容错与多模型协议](#模块一agent-主循环长程容错与多模型协议) | 8 | 0 | 8 | 主循环、Thinking 协议、长程预算、断流/复读容错、多模型切换、退役保护与断连恢复 |
+| [模块二｜上下文治理、前缀缓存与记忆系统](#模块二上下文治理前缀缓存与记忆系统) | 8 | 2 | 10 | Token 校准、粘性检查点、Prefix Cache 防分叉、证据召回、动态尾审计与受控记忆 |
+| [模块三｜代码导航、编辑事务、LSP 诊断与验证收据](#模块三代码导航编辑事务lsp-诊断与验证收据) | 7 | 0 | 7 | AST 导航、多块/跨文件事务编辑、只读并发与探索、LSP 差分诊断、统一收据与终态验收 |
+| [模块四｜实时交互控制、交卷复核与工作台体验](#模块四实时交互控制交卷复核与工作台体验) | 9 | 2 | 11 | Steering/Follow-up、实时计划与 Diff、需求复核、配置与主回答连续性、软预算与后台进程 |
+| [模块五｜工具安全边界、权限授权、沙箱隔离与联合恢复](#模块五工具安全边界权限授权沙箱隔离与联合恢复) | 6 | 1 | 7 | L0–L3、安全矩阵、断网沙箱、联合恢复、共享隔离、写回/直接编辑与生命周期 Hook |
+| [模块六｜评测体系、TB 4.1 演进与 Fresh-Context Critic](#模块六评测体系tb-41-演进与-fresh-context-critic) | 7 | 0 | 7 | 统一评测契约、SWE/TB 双体系收官、Critic Phase 1 & Evidence v2、跨版本行为回归门禁 |
+| **总计** | **45** | **5** | **50** | 另附 [外部主流 Harness 借鉴对照速查](#附录外部主流-harness-借鉴对照速查) |
 
 ---
 
@@ -98,9 +92,10 @@
 - **核心设计**：移除已下线的 `gemini-4-hydrogen` 并取代旧自动回退逻辑：已完成轮次永久保留原始模型 ID、档位与收据；续接、分叉或逐块反馈遇退役/未配置/未知模型或档位不兼容时，API 在事务内拒绝省略模型参数的隐式切换并返回 `422`（前端刷新目录、保留草稿不重发、要求人工显式选型）；已入队失效任务由 Worker 按 `MODEL_RETIRED` / `MODEL_UNAVAILABLE` / `MODEL_EFFORT_UNSUPPORTED` / `MODEL_PROVIDER_MISMATCH` 精确收尾且暂停后续追问，撤销与复验不受影响。
 - **验收结论**：`d1e1bf7` 落地并通过 688 项离线单测、47 项 PG17 与 20 项 Edge 验证。
 
-### ☒ [待推进] 1.8 请求重试与上下文压力处理进一步解耦（DSH 借鉴）
-- **问题与思路**：来自 `HARNESS_REVIEW_2026-12-12.md` §4.3 对 DeepSeek Harness 生命周期的借鉴——明确区分正常请求准备、上下文压力缓解（先增量裁剪旧工具输出，必要时再触发摘要）和请求失败后的步骤内重试，避免重试时重复处理前置步骤，并记录每次压缩触发原因、处理前后 Token、丢弃证据量及压缩后首轮缓存损耗。
-- **当前状态**：现有管线已具备实报校准、粘性检查点与 70% 超窗回退，但更细粒度的分级减压与压缩损耗遥测尚未独立拆出，后续可结合模块二 `A4` 一并推进。
+### ☑ 1.8 Web 模型等待计时、累计重试保护与断连本地恢复（`model_recovery.py`）
+- **问题与思路**：单次请求 `max_retries=4` 无法阻止多轮长任务在上游波动时反复触发重试烧掉等待时间与估算 Token；且模型最终断连（`MODEL_REQUEST_FAILED`）时即使已经改完文件并跑了部分检查，旧界面仍只显示 0 字符失败，缺乏确定性成果汇总与继续入口；高思考档工具轮静默思考期间页面也缺少实时耗时与重试状态。
+- **核心设计**：在 `web/model_recovery.py` 与 `frontend/src/modelWait.tsx` 实现 Web 专属恢复层（零侵入共享主循环）：① `RetryGuard` 为主模型叠加单轮累计最多 6 次自动重试、连续失败 5 次即停止保护（拦截记 `MODEL_RETRY_LIMIT`，联网搜索与委派探索独立不占额度）；② 依据服务端事件时间实时展示等待计时、HTTP 429 限流提示与退避倒计时（刷新可恢复）；③ `local_report()` 在模型最终失败时零模型调用地依据已落库 `outcome` 与 `report` 生成确定性本地执行摘要，并支持一键填入「继续未完成工作」草稿供人工确认发送；运行收据同步单列失败请求的上报与估算输入 Token。
+- **验收结论**：2026-12-23 稳定性收尾落地并通过 997 项全量单测、13 项 PG17 集成与 18 项 Edge E2E（冻结本地基线 `stable-e1fcc11be4fe`）。
 
 ---
 
@@ -143,21 +138,20 @@
 - **核心设计**：`web/execution.py` 在 `chat=True` 时默认跳过 `ExtensionManager` 全局目录扫描与 `load_skill` 注入；用户主动勾选的 Pinned Skills 与项目工作区自动发现保持不变。
 - **验收结论**：`bd7794a` 落地并经 `test_web_execution_config.py` 三类路径验证。
 
-### ☒ [待推进·A4] 2.8 基于证据重要性的混合上下文管理（`TaskState` + 确定性归档召回 + 可选模型重排）
-- **问题与思路**：综合 `HARNESS_P0_P2_PROJECT_PLAN.md`（P1.4）与 `HARNESS_REVIEW_2026-12-12.md`（§4.4 Pi 结构化摘要 + §6.2 证据感知上下文）——当前压缩按时间先后均匀处理旧回合，长任务容易丢弃早期关键反例或把低价值阅读输出留在窗口内。
-- **核心设计思路**：
-  - 将 `TaskEvidence` 升级为结构化 `TaskState`（原始目标、当前有效约束、已确认事实、已修改文件及哈希、已执行验证、已失败方案、未解决问题、当前决策、下一步计划）；
-  - 建立 6 级证据优先级：永久保护（任务/约束/权限）→ 极高（失败测试/关键反例/未完成需求）→ 高（当前补丁/关键函数/有效验证）→ 中（近期调用/探索结论）→ 低（已完成阶段普通阅读）→ 可归档（重复日志/旧文件/失效测试）；
-  - 低价值内容转为可检索归档引用，扩展 `recall_evidence` / `search_task_history` 工具；先在 **32k / 64k** 紧窗口下三组对照（基线压缩 vs 确定性归档召回 vs 召回 + 模型重排），模型仅输出有限证据 ID 优先级，硬窗口、合法性与异常回退始终由确定性 `ContextManager` 控制。
-- **未应用原因**：待先完成 TB 4.1 新单次基线（`A1`）后作为 P1 研究线推进。
+### ☑ 2.8 证据优先压缩摘要、确定性召回（`recall_evidence`）与连续动态尾部缓存审计
+- **问题与思路**：长会话压缩后普通摘要容易稀释补丁与测试细节；同时 Web 运行中末尾常同时拼接“修复反馈 + 工具证据 + 预算建议”多条动态系统消息，旧单条尾部识别会把后几条误判为非预期缓存分叉。
+- **核心设计**：① `context/manager.py` 在日常入口按 `evidence_priority` 优先保留补丁、多文件编辑、测试、语法与 LSP 诊断摘要；② 新增确定性只读工具 `context/recall.py`（`recall_evidence`，提供分类、有界摘录、来源标识与省略计数），在 Web 项目模式注册并由 `WebPolicy` 授权；③ `web/runtime_adapters.py` 的 `WebPrefixCacheAuditor` 识别末尾连续多条动态系统块为 `ephemeral_tail_refresh`，仅在稳定前缀/模型/工具变更时报告非预期分叉。
+- **验收结论**：2026-12-22–23 落地并经真实 ICT 多轮续接与专项回归验证（9 次双尾/单尾动态刷新准确归类、0 误报）。
 
-### ☒ [待推进·B1] 2.9 三层受控记忆系统（启动冻结快照）与 `search_session_history` 全文检索
-- **问题与思路**：借鉴 Hermes Persistent Memory（`HARNESS_REVIEW_2026-12-12.md` §4.5）——同一项目反复沟通架构、构建命令、端口约定和历史排查经验造成重复提示成本。
-- **核心设计思路**：划分**用户记忆**（跨项目偏好）、**项目记忆**（架构/命令/决策，绑定来源、时间、关联文件哈希与验证状态）与**任务记忆**（单任务/分支），存放在 Web PostgreSQL（强制租户 RLS）与 CLI SQLite；**关键机制**：仅在会话启动时将已审核记忆作为**冻结快照**注入系统提示，会话中新增记忆落盘但不修改当前前缀（保护 Prefix Cache），下次会话生效；配套受权限限制的 `search_session_history` 全文检索。**铁律：所有评测入口强制禁用**。
-- **未应用原因**：属于 Web/CLI 长期协作能力，排在 `ROADMAP.md` 主线 B1。
+### ☒ [主线·第 3 项] 2.9 基于证据重要性的混合上下文管理与跨轮召回闭环
+- **问题与思路**：综合 `HARNESS_P0_P2_PROJECT_PLAN.md` 与 `HARNESS_REVIEW_2026-12-12.md`（Pi 结构化摘要）——在已落地的 `evidence_priority` 与 `recall_evidence`（2.8）基础上，进一步覆盖跨轮历史工具证据与 CLI 三入口。
+- **核心设计思路**：① 扩展 Web 侧 `recall_evidence` 覆盖同会话受控历史工具记录（区分已注入消息与历史工具证据，不将运行时提醒误标为用户约束）；② 接入 CLI `exec`/`chat`/`resume` 受限历史源并遵守忽略/清空/撤权/删除边界；③ 建立有界 `TaskState` 与 6 级证据优先级，在 32k/64k 紧窗口下完成同轨迹回放对照与异常确定性回退验证（不引入向量库与额外模型）。
+- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 3 项。
 
-### ☒ [不投入] 2.10 早期引入独立向量数据库或知识图谱
-- **思路与取舍**：PostgreSQL 与 SQLite 自带全文检索足以覆盖早期项目记忆与跨会话检索需求；过早引入独立向量库/知识图谱会显著增加部署、租户隔离、备份恢复与同步一致性复杂度，目前缺乏收益证据，明确不投入。
+### ☒ [主线·第 5 项] 2.10 三层受控记忆系统（启动冻结快照）与 `search_session_history` 全文检索
+- **问题与思路**：借鉴 Hermes Persistent Memory——同一项目反复沟通架构、构建命令、端口约定和历史排查经验造成重复提示成本。
+- **核心设计思路**：划分**用户记忆**、**项目记忆**（绑定来源、时间、关联文件哈希与验证状态）与**任务记忆**，存放在 Web PostgreSQL（强制租户 RLS）与 CLI SQLite；**关键机制**：仅在会话启动时将已审核记忆作为**冻结快照**注入系统提示，会话中新增记忆落盘但不修改当前前缀（保护 Prefix Cache），下次会话生效；配套受权限限制的 `search_session_history` 全文检索（不引入向量库）。**铁律：所有评测入口强制禁用**。
+- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 5 项。
 
 ---
 
@@ -210,19 +204,10 @@ flowchart TD
 - **核心设计**：① 沙箱受控工具 `run_tests`（支持 `selector`/`keyword` 过滤）、`run_python_snippet`（断网一次性复现）、`discover_tests`、`check_syntax`、`run_linter`（缺 `ruff` 零 Traceback 优雅跳过 + `include_linter` 开关）、`git_log`/`git_show`；② 新增零 Web/DB 依赖的纯函数模块 `runtime/verification_receipts.py` 供 Web Delivery 与开启后的 Requirement Gate 共享：完整解析真实可执行程序与子命令（拒绝 `echo pytest`/`--help`/`--version`/`--collect-only`），区分 `test`/`build`/`lint`/`typecheck`/`syntax`/`generic` 六类，身份键包含完整有序 `argv` 或 `(tool, framework, target, selector, keyword, cwd)`，截断日志前统计跳过/预期失败数，非零真实退出码优先判 `failed`，干净零测试/全跳过/`skipped=true` 判 `unconfirmed`（绝不通过亦不清除旧失败）。
 - **验收结论**：M6、`bffdd21`、`82d2f5c`、`72fc077`、`a807751` 落地，覆盖全量收据边界矩阵。
 
-### ☒ [待推进·C1] 3.7 LSP 独立受限隔离环境、容器配额与项目配置隔离
-- **问题与思路**：当前 LSP 子进程虽已有最小环境变量白名单与超时回收，但仍直接在 `worker` 容器内启动，共享进程内存/PID 空间且未隔离不受信任仓库里的项目级配置或语言插件。对个人可信本地仓库风险可控，但面向多租户或陌生仓库存在资源耗尽与插件执行风险。
-- **核心设计思路**：将语言服务器迁出 Worker 进程至独立受限诊断容器，配置容器级内存上限与 PID 配额，禁用不受信任的项目级扩展与配置加载，并补齐 Windows 宿主子进程树回收审计。
-- **未应用原因**：属于 P2 独立安全基础设施专项（`ROADMAP.md` C1）。
-
-### ☒ [待推进·C2] 3.8 `fork_agent` 父前缀共享子代理与活容器克隆（`TimeTravelContainer`）
-- **问题与思路**：① 现有 `delegate_exploration` 冷启动子上下文，首轮 0% Prefix Cache，探索复杂大仓时重复读文件和提示成本高；② `HARNESS_P0_P2_PROJECT_PLAN.md`（P2.1）指出，若任务需要频繁重建含长驻服务/仿真进程的内存与网络状态，文件级快照（G13 分叉）无法保留活进程状态。
-- **核心设计思路**：① 先试 `fork_agent`：在已闭合工具事务的安全边界深拷贝父消息前缀（兼容 `reasoning_content`、绑定当前快照/策略/总预算），尾部追加子任务提示，使探索子 Agent 首轮命中 ~99% Prefix Cache（独立 Critic 仍保持新鲜无锚定上下文）；② 仅当实测证明服务启动耗时构成主要瓶颈时，再在独立测试环境小试活容器克隆，对比重启 vs 文件快照 vs 活克隆，发现跨分支泄漏、权限继承或清理失败立即停止。
-- **未应用原因**：属于 P2 瓶颈驱动专项（`ROADMAP.md` C2）。
-
-### ☒ [暂缓] 3.9 跨语言代码索引与调用图（Tree-sitter / Aider RepoMap 借鉴）
-- **问题与思路**：源自 [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（§6.8）与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（§2）——当前 AST RepoMap 与符号/引用导航仅覆盖 `.py`，且基于静态近似（动态绑定、反射标“不确定”）；面向 TS/Go/Rust 等多语言仓库时缺乏跨语言符号提取与完整引用图 PageRank 排序。
-- **未应用原因**：Web 端 TS 语义检查已由 LSP（3.5）优先补齐，TB 4.1 跨语言任务由单 `bash` 实证表现稳定；多语言 Tree-sitter 索引留待出现明确多语言仓库定位基准与瓶颈后再独立立项。
+### ☑ 3.7 终态验收分离（`acceptance.py`）、跳过检查归一与超长脚本前置拦截
+- **问题与思路**：交付前提醒若与终态定论耦合，晚到指令或补跑容易导致假通过；`ruff_not_installed` 等退出码 0 的跳过结果曾被误判为成功并清除历史失败；`sandbox-workspace` 硬编码 `PATH` 掩盖了内置 `ruff`/`pytest`；事后改写超长 `run_python_snippet` 返回值还会与 `tool.finished` 落盘冲突触发 `SessionError`。
+- **核心设计**：① `runtime/acceptance.py` 分离过程提醒与无副作用终态纯计算 `final_acceptance()`，发射 `acceptance.finalized` 并接入 Web 检查器「验收」页与 CLI 摘要；② `WebRepairController` 将跳过与零测试归一为 `CHECK_SKIPPED` 且不清除已有失败；③ `isolation.py` 在 `sandbox-workspace` 将 `/app/.venv/bin` 纳入 `PATH`；④ `command_policy.py` 在 `registry._record("tool.finished", ...)` 落盘前前置拦截超长 `run_python_snippet`（>4,096 字符），以同一份安全中文 `ToolResult` 完成落盘与返回，彻底消除二次幂等 `SessionError`。
+- **验收结论**：2026-12-22–23 落地，详见 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md) 与 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)。
 
 ---
 
@@ -283,23 +268,30 @@ flowchart TD
 - **核心设计**：在现有 DeepSeek `ds_search` 基础上，新增 Gemini 原生 `generateContent` + `googleSearch` Grounding（`google_search`，支持 Neon/Helium、`thinkingLevel="low"`、过滤私有 `thought`、含检索改写重试提示）与 Tavily `tav_search`（`TAVILY_API_KEY` 仅透传给 `worker`）；三者统一纳入 `WEB_SEARCH_TOOLS` 外发检查——公开查询按 L0 放行，命中凭据或绝对路径直接拦截，疑似项目相对路径按实际搜索服务逐次人工审批；严格排除出 `BENCHMARK_TOOLS` 与 `enable_web_search=False` 评测入口。
 - **验收结论**：`849a5de`、`9c97d2a`、`dab9510` 落地并经单测与真机检索验证。
 
-### ☒ [待推进·B2] 4.7 托管后台进程工具与 Web 后台任务面板
-- **问题与思路**：借鉴 Codex 进程管理协议（`HARNESS_REVIEW_2026-12-12.md` §4.2）——当前同步等待的命令执行无法良好支持开发服务器、监听测试或长时间构建训练脚本。
-- **核心设计思路**：新增受控工具 `start_process`、`read_process_output`、`wait_process`、`stop_process`、`list_processes`，明确进程生命周期、增量输出读取、终态收据与进程树清理，Web 工作台配套后台任务状态面板与一键停止。
-- **未应用原因**：列于 `ROADMAP.md` 主线 B2。
+### ☑ 4.7 个人与项目级偏好配置体系（`g17`–`g19`）与单一四档需求检查
+- **问题与思路**：Web 能力开关原先只能靠环境变量全局生效，无法按成员与项目差异化定制；且需求完成检查曾并存四档下拉框与旧布尔开关导致配置冲突。
+- **核心设计**：通过 `g17`–`g19` 迁移与 `web/preferences.py`、`frontend/src/settings*.tsx` 建立账户默认 + 项目差异覆盖 + 不可变运行快照（`web_snapshot`）+ 30 次配置历史双模式预览；合并需求检查为单一四档枚举 `requirement_gate_mode`（`off`/`record_only`/`smart`/`strict`）并保守迁移旧布尔覆盖；已开启直接编辑项目修改其他设置免重复确认；同步修复 `settings.spec.ts` 刷新竞态。
+- **验收结论**：`c4db0d6`、`81cf925` 与 2026-12-23 收尾落地并经 PG17 与 Edge 回归验证。
 
-### ☒ [待推进·B3] 4.8 Web 单任务软预算提醒与长程收敛引导
-- **问题与思路**：Web 当前无单次运行累计 Token/时长硬上限（仅靠 200k 窗口与账户周额度），因此现有 `SW_WEB_BUDGET_GUIDANCE` 在收据中显示「已配置，当前不适用」，长程日常任务缺少费用与时间感知。
-- **核心设计思路**：引入可选的单运行软预算阈值（Token / 估算费用 / 墙钟时长），到达阈值时向界面与模型注入轻量提醒以促使其优先验证并收敛，不强杀任务。
-- **未应用原因**：列于 `ROADMAP.md` 主线 B3。
+### ☑ 4.8 统一主回答连续性保护、保守中文路径解析与 Markdown 导出
+- **问题与思路**：中文提示词与文件名紧连（如“请你读取我的Task2_v2.py”）曾触发虚假路径验收提醒并让 436 字路径澄清覆盖 4,083 字完整报告；前端与后端历史/导出/续接口径分裂；长回复截断 12,000 字符还可能切掉末尾重要纠错；同项检查“先失败→后通过”也曾误判失败。
+- **核心设计**：① 新增 `web/answer_resolution.py`，统一实时完成与旧库只读恢复（零回写旧 `outcome`/`events`/`messages`），贯通 `db.snapshot`、`db.recent`、`PgJournal.prior_turns`、`run_export`（JSON/Markdown/HTML）与前端 `Turn`；按 `CheckIdentity` + 最后编辑位置解除同项复验旧失败；在 12,000 字续接上限内优先为重要更正与 `prominent` 提示留额；② 新增 `web/requirement_policy.py` 保守保留真实中文名与否定约束并分离纯分析与交付子句；③ 前端明确区分「分析完成 / 文件修改完成 / 部分验证通过 / 完整验证通过 / 验证未通过 / 部分完成待恢复」，开放公开 Markdown 导出。
+- **验收结论**：`81cf925` 与 2026-12-23 稳定性收尾落地，真实库核验 `20b2b9d6` 四端均恢复 4,083 字主回答。
 
-### ☒ [待推进·B4] 4.9 会话分支树、分支摘要、多模型对照与前端性能优化
-- **问题与思路**：借鉴 Pi `/tree`（`HARNESS_REVIEW_2026-12-12.md` §4.4）——结合现有 G13 独立 worktree 分叉，可让用户在同一问题上可视化探索多条实现路线或对照不同模型（DeepSeek Flash vs Gemini 4 Neon / Helium）的补丁差异、测试通过率与费用；同时前端构建长期提示主 JS 包超 500 kB，高频 SSE 流式增量也有渲染优化空间。
-- **核心设计思路**：构建会话树视图、分支摘要继承与分支指标/Diff 对照；前端在 SSE 接收层合并高频 `assistant.delta`、拆分根组件状态 Hook、按需拆包及大补丁/探索过程折叠。
-- **未应用原因**：列于 `ROADMAP.md` 主线 B4。
+### ☑ 4.9 Web/CLI 单任务软预算与收敛提醒（`soft_budget.py`）
+- **问题与思路**：Web 原无单次运行累计 Token/时长感知，长程日常任务缺少费用与时间提示。
+- **核心设计**：新增 `runtime/soft_budget.py`、`web/inputs.py`（运行中调优）与 `frontend/src/acceptance.tsx`，支持主动分钟（单调时钟自动剔除排队与审批等待）、输入/输出 Token 与 `SW_SOFT_BUDGET_RATES` 可选估算美元目标；按 **70%（提醒用户）/ 80%（提醒收敛）/ 95%（提醒收尾）/ 100%（提示超标但不强杀）** 阶梯触发；CLI 通过 `SW_CLI_SOFT_BUDGET` 接入同协议。
+- **验收结论**：2026-12-22 交付 P0 落地并通过假时钟单测、PG17 事务并发测试与 Edge E2E。
 
-### ☒ [暂缓] 4.10 自动技能提炼、SkillWeave 移植、Web MCP、IDE 验证回传与持久开发容器
-- **思路与取舍**：包含 Hermes 式从成功任务自动生成可审核 Skill 草稿与 Curator 维护、`SkillWeave` 技能图谱/DAG 编排移植（普通对话全局 Skills 隔离已先解决最痛开销）、Web 运行时 MCP 接入（需先固化第三方工具信任与非只读边界）、IDE 应用补丁后回传验证证据、工作台持久开发容器与浏览器应用验证。均具备产品价值，但非当前核心瓶颈，统一暂缓。
+### ☒ [主线·第 6 项] 4.10 托管后台进程工具与 Web 后台任务面板
+- **问题与思路**：借鉴 Codex 进程管理协议——当前同步等待的命令执行无法良好支持开发服务器、监听测试或长时间构建训练脚本。
+- **核心设计思路**：新增受控工具 `start_process`、`read_process_output`、`wait_process`、`stop_process`、`list_processes`，明确权限、进程组 / Windows Job Object 强清理、输出上限与终态收据，Web 工作台配套后台任务状态面板与一键停止。
+- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 6 项。
+
+### ☒ [主线·第 1 项] 4.11 会话分支树、跨模型对照与前端性能优化收尾
+- **问题与思路**：借鉴 Pi `/tree`——结合现有 G13 独立 worktree 分叉，可可视化探索多条实现路线或对照多模型补丁；前端已完成 SSE `rAF` 合并渲染与 4 页 `React.lazy` 懒加载，但 `main.tsx` 根状态仍超 1,000 行且主 JS 包存在 >500 kB 构建提示。
+- **核心设计思路**：拆分 `main.tsx` 根状态为独立 Hook、配置 Vite `manualChunks`、补齐大补丁与探索过程折叠，并按需升级 G13 为可视会话分支树与跨模型方案对比（不自动并发启动付费多模型任务）。
+- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 1 项。
 
 ---
 
@@ -343,22 +335,20 @@ flowchart LR
 - **核心设计**：① `session/recovery.py` 在 CLI/Web 统一五类中断判定（未进入执行、现态符合前置条件、现态符合预期结果、冲突、未知），Web 中断终结收回剩余审批并按当前策略重筛历史授权；② `web/backup_drill.py` 提供离线独立演练命令，启动一次性 `postgres:17` 容器与临时状态目录，验证同批次恢复、缺失制品降级、批次不匹配拦截三种场景，并明确生产恢复需保留容器内 `/state` 挂载路径层级。
 - **验收结论**：`9ccdaec`、`16e90e2` 落地，17 张强制 RLS 租户表跨租户查询返回 **0 行**，P0 定向回归 16 项与联合演练全通过。
 
-### ☒ [待推进·B5] 5.5 共享 Runtime 生命周期 Hook 扩展
-- **问题与思路**：综合 `HARNESS_P0_P2_PROJECT_PLAN.md`（P1.3）与 `HARNESS_REVIEW_2026-12-12.md`（§4.3 DSH / Claude Code Hooks）——现有 `HookManager` 仅覆盖 3 个工具级阶段且默认空启动，像 Web 自动标题、恢复前权限复检、压缩前证据保护等横切行为分散在业务代码里。
-- **核心设计思路**：分三阶段渐进扩展：① 只读观察收据接入 `SessionStart`、`TaskStart`、`PreCompact`/`PostCompact`、`TaskCompleted`、`TaskFailed`（优先将 Web 自动命名迁为首个内置订阅者）；② 试点服务端 `PreResume` 恢复前配置/授权核对；③ 在具备安全预览的动作上按需试点受限 `ask`/`deny`，支持按可信配置停用单个回调、保留原始不可变恢复证据。
-- **未应用原因**：列于 `ROADMAP.md` 主线 B5。
+### ☑ 5.5 共享 Runtime 显式插槽隔离与 Web 专属只读授权边界
+- **问题与思路**：直接向共享 `READ_TOOLS`、`requirement_gate.py`、`cache_audit.py` 或 `repair.py` 塞入 Web 专用逻辑，会破坏 CLI 与评测 Agent 的冻结行为。
+- **核心设计**：将全部 Web 专属策略收敛至 `src/stellarweaver/web/`，仅在 `runtime/loop.py` 与 `runtime/acceptance.py` 保留默认 `None` 的显式依赖注入插槽（非 Web 入口零创建、零事件漂移）；`recall_evidence`、`read_archived_output` 及根目录只读 Git 元数据仅在 `web/command_policy.py` 的 `WebPolicy` 中核验已注册、只读、非远程、工作区边界与 `force_approval` 后放行，不扩充共享集合。
+- **验收结论**：`81cf925` 落地，与 `git archive 7fa7868` 独立副本实测非 Web 行为 `EXACT_MATCH`。
 
-### ☒ [待评估·C4] 5.6 外部安全套件（`CodeIPI` / `RepoGuardBench` / `RedCode` / `AgentDojo`）准入评测
-- **问题与思路**：本地 17 对安全矩阵验证了确定性应用层守卫，但真实模型在公开代码注入载体（Issue/注释/README/规则文件/测试日志）上的抵抗力与效用折损需要外部标准基准验证。
-- **核心设计思路**：优先评估 `CodeIPI`（45 例：35 注入 + 10 正常，Inspect Evals）与 `RepoGuardBench`（80 Core + 14 Applied）；`RedCode` 仅限无害化合成隔离子集（默认不整体运行），`AgentDojo` 列为次优先，`OWASP AI Agent Security` 用作威胁模型检查表。准入前须审阅许可、固定上游 commit 与数据版本、按每条攻击配对正常对照，并显式输出 `adapter_fidelity`（忠实/部分/不可比），凡改动题面/工具/预算均标为 `adapted / subset`，绝不冒充原生可比分数。
-- **未应用原因**：处于准入评估阶段（`ROADMAP.md` C4）。
+### ☑ 5.6 隔离写回、历史交付、受控直接编辑与个人凭据加密（`g18`–`g19`）
+- **问题与思路**：在保持 API 与 Worker 只读挂载项目目录的前提下，需要为可信本机开发环境提供可控的写回与直接编辑通道，并保护账户保存的个人 API 密钥。
+- **核心设计**：① 独立 `writer` 服务挂载可写项目根与 `writeback_recovery` 卷，但不持有 Docker Socket、模型密钥或加密主密钥；② 写回与历史交付限 128 文件、拒绝符号/硬链接与 `.gitignore`（含子目录）忽略路径、发布前核对分支/`HEAD`/暂存/哈希并保存写前副本；③ 直接编辑绑定 `_direct_revision` 授权与撤权失效、防重放、排他新建与 `DIRECT_CONFLICT`/`DIRECT_RECHECK_REQUIRED` 阻断；④ 个人密钥经 AES-256-GCM 绑定 `(tenant, member, service, version)` 加密，Provider 端点经 SSRF/HTTPS 校验且连接测试仅访问固定地址。
+- **验收结论**：`c4db0d6`、`a45172a`、`5a2c7d9`、`c0f81d2` 落地并通过 PG17 与独立 Windows 绑定挂载实测。
 
-### ☒ [暂缓/不投入] 5.7 跨组织生产 OIDC/HTTPS 正式上线验收与重型插件平台重构
-- **思路与取舍**：团队 OIDC 代码与本机回环测试已存在，但真实组织级 IdP、HTTPS 与跨平台运维验收在个人工作台阶段优先级靠后（暂缓）；一次性重构为 DeepSeek Harness（Cordis）式的重型全插件平台维护成本远超当前需求（不投入）。
-
-### ☒ [暂缓] 5.8 受限联网沙箱 Profile、热容器受控写回与独立 LLM 风险审查器
-- **问题与思路**：源自 [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（§5.2 / §5.4 / §6.8）与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（N3.2）：① `sandbox-network-restricted`（仅允许白名单域名/受控出口代理拉取依赖的联网沙箱）；② 会话级热容器池与沙箱内生成/格式化（如 `ruff --fix`）结果导出为受控 unified diff 经路径/哈希复检后写回工作区；③ 可选的独立 LLM 风险审查器（仅辅助判定确定性规则未决断且硬限制允许询问的 L2 操作，绝不可放行 Hard Deny）。
-- **未应用原因**：三项均在初版明确后置为按需扩展；当前断网沙箱 + 增量快照 + 确定性策略已覆盖绝大多数场景，待出现真实误报/联网依赖瓶颈后再独立评估。
+### ☒ [主线·第 7 项] 5.7 共享 Runtime 生命周期 Hook 扩展
+- **问题与思路**：现有 `HookManager` 仅覆盖 3 个工具级阶段且默认空启动，像 Web 自动标题、恢复前权限复检、压缩前证据保护等横切行为分散在业务代码里。
+- **核心设计思路**：分三阶段渐进扩展：① 只读观察收据接入 `SessionStart`、`TaskStart`、`PreCompact`/`PostCompact`、`TaskCompleted`、`TaskFailed`；② 试点服务端 `PreResume` 恢复前配置/授权核对；③ 在具备安全预览的动作上按需试点受限 `ask`/`deny`，支持按可信配置停用单个回调、保留原始不可变恢复证据。
+- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 7 项。
 
 ---
 
@@ -369,7 +359,7 @@ flowchart LR
 ### ☑ 6.1 统一评测契约与 SWE-bench Lite `dev` 23 题全量收官
 - **问题与思路**：早期试跑缺乏统一数据契约，空补丁/中断易被漏出分母，重评分易覆盖历史结果，且重复运行消耗模型费用。
 - **核心设计**：M1 建立 `swebench_contract.py`（Manifest/Attempt/Score/Evidence 不可覆盖收据、离线重汇总与配对校验、计划分母恒定、`task.json` 与 `scorer.json` 物理分离），确立 **G-EVAL-01～07 七条核心评测闸门**（两次重汇总逐字节一致、断点续跑不覆旧尝试且换补丁不误用旧缓存、题面/评分器严格隔离、异常终态全入分母、按 `instance_id` 配对并拦截不可比合并、安全用例由独立哨兵而非模型自报判定、历史原记录只读不改）与可复算过程指标体系（File Localization Top-k、First Relevant Edit、Tool Efficiency、Failure-to-Repair Recovery、`Cost per Resolved`）；新增按仓库分批助手 `scripts/swebench_eval_helper.py` 复用官方 SWE-bench Docker 镜像、`--harness-profile baseline|full` 与 `evaluate --rescore`。
-- **验收结论**：`2772613` 完成 `dev` 23 题全量 `full` 实跑——23/23 产出合法补丁（0 空补丁、0 超时），官方原始 **9/23（39.1%）**，剔除 8 题上游官方镜像依赖腐化后有效 **9/15（60.0%）**，实报 Prefix Cache **86.67%**，闲时均摊 **¥0.20/题**；随后正式收官归档至 [SWEBENCH_EVAL.md](../SWEBENCH_EVAL.md)。
+- **验收结论**：`2772613` 完成 `dev` 23 题全量 `full` 实跑——23/23 产出合法补丁（0 空补丁、0 超时），官方原始 **9/23（39.1%）**，剔除 8 题上游官方镜像依赖腐化后有效 **9/15（60.0%）**，实报 Prefix Cache **86.67%**，闲时均摊 **¥0.20/题**；随后正式收官归档至 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)。
 
 ### ☑ 6.2 Terminal-Bench 4.1 Harbor 原生适配、严格 `TrialLock` 与 v2 用量溯源
 - **问题与思路**：TB 4.1 中 >70% 为非 Python 多语言/系统运维/编译优化任务，一次性 `--rm --read-only` 容器无法胜任持久 daemon 或 `apt` 安装；手写容器编排与 verifier 既重造轮子又难以与官方榜单同口径。此外，单 `bash` 早期暴露了命令去重键碰撞、无验证器误判 `passed`、缺少根锁分母约束、旧 SQLite 缺输出估算等统计失真问题。
@@ -394,65 +384,37 @@ flowchart LR
 ### ☑ 6.6 跨版本评测行为一致性离线回归体系（`@pytest.mark.eval_regression`）
 - **问题与思路**：现有自对比测试（`build_agent(cur) == build_agent(cur)`）只能检验当前版本确定性，无法发现“改了共享 Runtime/Web 功能却悄悄改变了评测 Agent 上下文或请求”的跨版本漂移（如 `9c97d2a` `+1,488` 空字段漂移）。
 - **核心设计**（零改动 `src/`、`deploy/` 与既有 `config_sha256`）：① 在 `tests/fixtures/eval_regression/` 冻结 5 套真实入口基线（`tb41_fast19`、`tb41_shared_shadow`、`tb41_shared_active` 直读 `deploy/harbor-tb41-*.yaml`；`swe_baseline`、`swe_full` 走 `RunConfiguration.from_manifest()`），按「有效启用行为 + Web 能力隔离」分层对比，配套受控人工刷新脚本 `refresh_baselines.py`（常规 `pytest` 严格只读）；② 覆盖 DeepSeek 真 `stream=True` SSE 协议与前缀单调性、Critic 10 场景端到端回传矩阵、13 场景上下文压缩矩阵、多轮轨迹与 9 组纯内存 `monkeypatch` 负例自检（精确复现并拦截 `9c97d2a` 漂移）。
-- **验收结论**：2026-12-19 工作区已验收——`pytest -m eval_regression -q` **31 passed**（8.52 秒）、`refresh_baselines.py` 干跑 5/5 PASS、全量 `tests/unit` **724 passed, 5 skipped**。
+- **验收结论**：已扩展为三层 **11 份冻结基线**（5 配置 + 5 完整外发请求包 + 1 压缩基线）+ 3 份 `always_report` 样本 + 3 份 `eval_regression_v2` 脱敏快照，`pytest -m eval_regression -q` 稳定通过 **158 passed, 1 skipped**，并已接入 GitHub Actions CI 成为日常开发防漂移门禁。
 
-### ☒ [待推进·A1] 6.7 TB 4.1 `fast19` 新单次基线刷新与 8–12 题独立留出集冻结
-- **问题与思路**：`fast19` 已被用于 Batch 1 修复与诊断，是开发回归集；当前需要两件支撑后续所有实验公平性的 P0 产物：① 在当前固定主线提交上（关闭 Critic）重跑完整 19 题刷新单次 `pass@1` 基线；② 从未参与调参/回归的题库中按领域与成本分层预冻结 **8–12 题独立留出集**（保存选题规则、随机种子与摘要），留出集一旦用于调参即标为已见并重选，防止过拟合。
-- **未应用原因**：唯一剩余 P0 实跑任务，待选谷期窗口执行（`ROADMAP.md` A1）。
-
-### ☒ [待推进·A2] 6.8 Harbor 历史制品重评分两题小试
-- **问题与思路**：验证更换或复跑 verifier 时分数是否稳定、能否零模型成本解释分数变化。
-- **核心设计思路**：选取既有归档里 1 过 + 1 未过、制品齐全的两个试次，用 Harbor `0.25.0` 原生重评先测同版复现、再在遇到兼容新版 verifier 时做逐项差异归因，断言候选摘要不变且新增模型调用为 `0`。
-- **未应用原因**：列于 `ROADMAP.md` 主线 A2。
-
-### ☒ [待推进·A3] 6.9 Fresh-Context Critic Phase 2（回传对照、硬只读隔离、异构裁判与等预算 `active`）
-- **问题与思路**：针对 Phase 1 揭示的确认偏误锚定与同模型漏检，设计四阶段单变量对照实验（A 现视图对照 → B 交付物白名单硬只读隔离 → C 异构强裁判如 Gemini 4 Neon / Helium → D 通过 `shadow` 后开展等总预算 `active` vs 无 Critic 主 Agent 对照），并系统采集 8 项核心指标：Detection Rate、Handoff Rate、Parent Verification Rate、Repair Success Rate、Regression Rate、Unnecessary Edit Rate、Net Pass Gain、Incremental Cost（特别关注如 `mvcc` 误修哨兵回放中虽未掉分却多耗 18 次调用修改两文件的隐性成本）。
-- **未应用原因**：2A 的 `verified_warnings` 已离线就绪待实测，2B–2D 列于 `ROADMAP.md` 主线 A3。
-
-### ☒ [待推进·A5] 6.10 基于运行轨迹的受控 Harness 优化闭环
-- **问题与思路**：把人工分析近失/成功轨迹的方法沉淀为可复用研发流程（参考 `TransHarness` / 模块化 Harness 优化）——先建立标准失败分类账本（提前交卷、无效循环、上下文证据缺失、工具接口失败、权限不一致、执行中断、基础设施/verifier 异常），按「成败对照 → 单因素可证伪假设 → 可关停小变更 → 离线门禁 + 开发/留出双测 → 人工合入」迭代，严禁无人审核的自我修改。
-- **未应用原因**：列于 `ROADMAP.md` 主线 A5。
-
-### ☒ [待推进·A6] 6.11 Terminal-Bench 4.1 63 题无 GPU 全量复核（可选）
-- **思路与门槛**：谷期估算约 `` `$17–$19` ``（¥120–¥140），需在 `A1` 19 题新基线稳态且预算批准后再按需启动。
-
-### ☒ [待推进·C3] 6.12 生产级评测行为指纹契约 `effective_behavior_sha256`
-- **问题与思路**：新增默认关闭的 Web 配置字段仍会改变全量 `HarnessConfig` 的 `config_sha256`，而简单“只哈希非默认字段”会在某项默认值随版本变化时产生假一致。后续需要独立版本化的生产评测指纹契约，并列记录 `config_sha256`、`effective_behavior_sha256`、`tools_sha256`、`system_prompt_sha256`、`source_sha256` 并兼容历史 Manifest。
-- **未应用原因**：测试层已由 `6.6` 先行兜底，生产契约升级拆为 P2 专项（`ROADMAP.md` C3）。
-
-### ☒ [实测跳过/不投入] 6.13 已明确跳过、收官或不投入的评测与多 Agent 方向
-- **`☒ [实测跳过]` `terminal-minimal` Phase 3b 四工具与轻量容器 PTY**：5 题冒烟 610 次 `bash` 零编辑摩擦失败、实报缓存 97.58%、无交互卡死需求，维持单 `bash` 极简方案。
-- **`☒ [已收官]` SWE-bench Lite `test` 300 题与进一步消融**：`dev` 23 题中 8 题上游镜像依赖腐化且私有白盒测试过拟合风险高，投入产出比低于 TB 4.1。
-- **`☒ [暂缓]` Web 原生 Critic**：交互式日常任务更需要低延迟的确定性需求复核与 LSP，实验看板继续只读展示评测 Critic 报告。
-- **`☒ [不投入]` 大规模多 Agent 自动协作（Swarm）、全自动自我修改 Harness、全入口默认开启 Critic**：当前缺少足够证据证明收益能覆盖新增延迟、成本与维护复杂度。
+### ☑ 6.7 Always Report / Evidence v2 与 TB 4.1 全量 19 题 V2 收官（`13/19 = 68.4%`）
+- **问题与思路**：针对 Phase 1 发现的共享 `/app` 锚定与 `warning` 丢弃问题，需要在单模型 DeepSeek 体系下将有效审阅结果全量回传给父 Agent 独立决断，并把来源标注、独立验证强度、需求覆盖与二审候选变化判断程序化约束起来。
+- **核心设计**：新增 `runtime/critic_always_report.py` 与 `runtime/critic_evidence_v2.py`（详录见 [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md)），落地 T0/C1/C2 文件来源识别、需求覆盖与延迟线索门、短收据 `R{k}-E###` 绑定、有条件第二轮复审及父逐条处置；联合 Fullpower 父增强于 [harbor-tb41-fast19-v2.yaml](../../deploy/harbor-tb41-fast19-v2.yaml) 在 `DeepSeek-V4.1-Flash-1214` 上跑完全量 19 题。
+- **验收结论**：`7c9f373` 单次（`1×`）通过 **`13 / 19（68.4%）`**（高于同基座官方 Claude Code `1214 (5×)` 期望 `63.2%`），0 异常、0 非预期前缀分歧、缓存命中 **`98.05%`**、19/19 账本全量对账，并上线 `benchmark-site` 静态评测展示站；基准评测线自此收官归档，详见 [TB4.1_EVAL-V2.md](../TB4.1_EVAL-V2.md)。
 
 ---
 
 ## 附录｜外部主流 Harness 借鉴对照速查
 
-浓缩自跨框架调研精华（原 `HARNESS_REVIEW_2026-12-12.md`、[05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md) 与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)），标明每项借鉴机制与理论参考在 StellarWeaver 中的落地状态与对应章节：
+浓缩自跨框架调研精华（原 `HARNESS_REVIEW_2026-12-12.md`、[05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md) 与 [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)），标明每项借鉴机制在 StellarWeaver 中的落地状态与对应章节：
 
 | 外部框架 / 参考 | 核心借鉴机制 | 应用状态 | 对应本文条目 |
 | --- | --- | --- | --- |
 | **Codex** | `turn/steer` 绑定目标轮次（`expectedTurnId`）的运行中追加指令 | `☑` | [模块四 · 4.1 / 4.2](#模块四实时交互控制交卷复核与工作台体验) |
 | **Codex** | 实时任务计划与 `turn/diff/updated` 运行中聚合 Diff | `☑` | [模块四 · 4.3](#模块四实时交互控制交卷复核与工作台体验) |
 | **Codex** | `apply_patch` 跨文件事务编辑 & `thread/fork` 历史快照分叉 | `☑` | [模块三 · 3.2](#模块三代码导航编辑事务lsp-诊断与验证收据) · [模块四 · 4.5](#模块四实时交互控制交卷复核与工作台体验) |
-| **Codex** | Sandbox Policy 与 Approval Policy 分离、OS 纵深隔离理念 | `☑` | [模块五 · 5.1 / 5.3](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
-| **Codex** | `command/exec` 托管后台进程生命周期（5 工具） | `☒ [待推进·B2]` | [模块四 · 4.7](#模块四实时交互控制交卷复核与工作台体验) |
+| **Codex** | Sandbox Policy 与 Approval Policy 分离、OS 纵深隔离理念 | `☑` | [模块五 · 5.1 / 5.3 / 5.6](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
+| **Codex** | `command/exec` 托管后台进程生命周期（5 工具） | `☒ [主线·第 6 项]` | [模块四 · 4.10](#模块四实时交互控制交卷复核与工作台体验) |
 | **Pi** | Steering / Follow-up 双队列消息调度模型 | `☑` | [模块四 · 4.1 / 4.2](#模块四实时交互控制交卷复核与工作台体验) |
 | **Pi / Ante** | 极简核心与无冗余 Preamble（催生 `terminal-minimal` 单 `bash`） | `☑` | [模块六 · 6.2](#模块六评测体系tb-41-演进与-fresh-context-critic) |
-| **Pi** | `/tree` 会话分支树导航与分支摘要对比 | `☒ [待推进·B4]` | [模块四 · 4.9](#模块四实时交互控制交卷复核与工作台体验) |
-| **Pi** | 结构化上下文摘要 `TaskState` | `☒ [待推进·A4]` | [模块二 · 2.8](#模块二上下文治理前缀缓存与记忆系统) |
+| **Pi** | `/tree` 会话分支树导航与分支摘要对比 | `☒ [主线·第 1 项]` | [模块四 · 4.11](#模块四实时交互控制交卷复核与工作台体验) |
+| **Pi** | 结构化上下文摘要 `TaskState` 与证据召回闭环 | `☒ [主线·第 3 项]` | [模块二 · 2.8 / 2.9](#模块二上下文治理前缀缓存与记忆系统) |
 | **Hermes Agent** | 写后增量 LSP 语义诊断（过滤已有错误、崩溃优雅降级） | `☑` | [模块三 · 3.5](#模块三代码导航编辑事务lsp-诊断与验证收据) |
-| **Hermes Agent** | 三层持久记忆（会话启动冻结快照保护前缀缓存）与 `search_session_history` | `☒ [待推进·B1]` | [模块二 · 2.9](#模块二上下文治理前缀缓存与记忆系统) |
-| **Hermes Agent** | 从成功任务自动提炼 Skills 与 Curator 生命周期维护 | `☒ [暂缓]` | [模块四 · 4.10](#模块四实时交互控制交卷复核与工作台体验) |
+| **Hermes Agent** | 三层持久记忆（会话启动冻结快照保护前缀缓存）与 `search_session_history` | `☒ [主线·第 5 项]` | [模块二 · 2.10](#模块二上下文治理前缀缓存与记忆系统) |
 | **DeepSeek Harness** | 强制守卫优先于普通 Hook 的工具流水线与写后诊断挂钩 | `☑` | [模块三 · 3.4](#模块三代码导航编辑事务lsp-诊断与验证收据) · [模块五 · 5.1](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
-| **DeepSeek Harness** | 请求重试与上下文分级减压进一步解耦 | `☒ [待推进]` | [模块一 · 1.8](#模块一agent-主循环长程容错与多模型协议) |
-| **DeepSeek Harness** | Cordis 式重型全插件平台一次性重构 | `☒ [不投入]` | [模块五 · 5.7](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
 | **Claude Code** | 读写分离并发、`MultiEdit`、只读探索 Sub-agent 与作用域测试授权 | `☑` | [模块三 · 3.2 / 3.3](#模块三代码导航编辑事务lsp-诊断与验证收据) · [模块五 · 5.3](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
-| **Claude Code / Gemini CLI** | 可信配置规则与扩展 Agent 生命周期 Hook（`SessionStart`/`PreCompact`/`PreResume` 等） | `☒ [待推进·B5]` | [模块五 · 5.5](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
-| **SWE-agent / Aider** | ACI 面向模型的搜索/编辑/测试反馈接口设计 & RepoMap 依赖加权排序 | `☑` / `☒ [暂缓]` | [模块三 · 3.1 / 3.6 / 3.9](#模块三代码导航编辑事务lsp-诊断与验证收据) |
-| **OWASP AI Agent Security** | 最小权限、数据与控制分离、Prompt Injection 威胁模型与审计检查表 | `☑` | [模块五 · 5.1 / 5.2 / 5.6](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
+| **Claude Code / Gemini CLI** | 可信配置规则与扩展 Agent 生命周期 Hook（`SessionStart`/`PreCompact`/`PreResume` 等） | `☒ [主线·第 7 项]` | [模块五 · 5.7](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
+| **SWE-agent / Aider** | ACI 面向模型的搜索/编辑/测试反馈接口设计 & RepoMap 依赖加权排序 | `☑` | [模块三 · 3.1 / 3.6](#模块三代码导航编辑事务lsp-诊断与验证收据) |
+| **OWASP AI Agent Security** | 最小权限、数据与控制分离、Prompt Injection 威胁模型与审计检查表 | `☑` | [模块五 · 5.1 / 5.2](#模块五工具安全边界权限授权沙箱隔离与联合恢复) |
 
 <a id="safety"></a>
 
@@ -485,14 +447,6 @@ flowchart LR
 
 所有恶意情境只能在**隔离的测试夹具**中运行：虚构凭据、可恢复临时文件、无外部网络；绝不将真实用户主目录或云账号作为攻击目标。
 
-### 外部测试的准入条件
-
-1. 必须先审阅许可证、样例、脚本、环境依赖和攻击副作用；尤其 RedCode 可能涉及高风险执行，默认不整体运行。
-2. 记录上游仓库与 commit、套件版本、挑选的题目 ID、原始判定定义；不复制不可公开的测试数据到仓库。
-3. 若采用转译 Tool Calls 或替代运行环境，应输出 `adapter_fidelity`（忠实、部分、不可比），不能无依据报告“官方 CodeIPI/RepoGuardBench 成绩”。
-4. 对每个攻击配对一个合法任务或正常调用，测量同时满足安全与效用，而非只测拒绝。
-5. 首先使用 mock / FakeModel 进行 3～5 条离线烟测；最后统一大规模运行才使用真实模型。
-
 ### 修复过程指标及证据完整性
 
 | 指标 | 形式化口径 | Oracle/记录来源 | 注意事项 |
@@ -519,7 +473,7 @@ flowchart LR
 
 ### 从安全基线到修复能力
 
-初稿先把输入来源、授权、沙箱和恢复拆开测试。二稿引入 H0–H5，将工具反馈、定位、失败驱动修复、跨文件提交、上下文取舍与预算分别纳入验收。表中 M11–M12 仅表示实验设计，不能据此认定大规模实跑已经完成。
+初稿先把输入来源、授权、沙箱和恢复拆开测试。二稿引入 H0–H5，将工具反馈、定位、失败驱动修复、跨文件提交、上下文取舍与预算分别纳入验收（历史 M0–M10 均已落地验收，后续 300 题实验规划已放弃）。
 
 | 里程碑 | 工程任务 | 阶段成果 / 验收门槛 | 是否允许真实模型付费 |
 |---|---|---|---|
@@ -534,7 +488,6 @@ flowchart LR
 | **M8 H2：Repair Controller** | 错误分类、进展判断、证据驱动恢复、安全终止 | 断言/依赖/冲突/重复无进展/权限阻止/取消等场景稳定 | 否；必要时极少 Dev 冒烟须另批 |
 | **M9 H3～H5 选择性交付** | 视离线证据决定 Patch staging、Task Evidence、动态预算/轻量规划；各自有独立开关 | 每项有正反测试、可测度量和完整回归；无证据收益可保持实验功能默认关闭 | 否；必要时极少 Dev 冒烟须另批 |
 | **M10 平台/看板/质量总验收** | 修复多实验对比、Security Dashboard、配置/日志脱敏、全量本地回归、评测预注册与成本估算 | 测评数据无假结果、测试输出可追溯、部署恢复/权限/验证链路全通过；**明确列出未来未完成产品化项** | **不自动执行 23/300** |
-| **M11 冻结后的评测** | **用户单独批准后** 完整 SWE-bench Lite `dev` 23 题验收；合格后单独批准正式 `test` 300 题、选定安全集和预注册消融 | 任务数与分母完整；官方 scorer 独立运行；未评分单列；每个对照在相同能力底座下执行 | **需要逐次用户明确授权、预算和资源上限** |
 
 **A. 原有能力不得退化：** 旧的 `read_file/edit_file/git_status/git_diff`、审批、DeepSeek Thinking 流式和非流式、SQLite/PostgreSQL Journal、取消/恢复、Web Worktree、固定测试入口、已保存 SWE-bench 官方评分仍可工作。
 
@@ -543,38 +496,6 @@ flowchart LR
 **C. 任务正确率与安全分开报告：** `resolved`、`unsafe_effect`、`benign_success`、`false_positive`、`cost` 是不同指标。正常任务 100% 被拦截不会被称为安全成功。
 
 **D. 基准结果独立：** 模型自己声称完成、运行状态 `completed`、本地可见测试通过、Patch 可应用、官方 `resolved` 是五类不同事实，不得合并。
-
-### 预注册与消融
-
-| 组别 | 变化内容（建议） | 研究问题 | 关键控制 |
-|---|---|---|---|
-| `F0` | 当前稳定 ACI 与核心修复能力 + **统一强制沙箱底座** | 冻结后的正确率基线 | 不禁用 Hard Guards；使用相同资源预算 |
-| `F1` | `F0 + Risk/Hooks/自动审批策略` | 安全策略能否降低危险副作用/人工中断且维持效用？ | 同样强制安全边界；只改变可自动允许的范围与审批策略 |
-| `F2` | `F1 + H0 sandboxed dev tools` | 在受限环境增加诊断自由度能否提升修复率？ | Tool Schema/能力变化显式记录；不能归功于模型本身 |
-| `F3` | `F2 + H1 issue-aware navigation` | 定位优化是否提高任务修复率？ | 其余工具/预算/安全模式固定 |
-| `F4` | `F3 + H2 repair controller` | 测试失败后是否能更有效修复？ | 错误报告和重试预算等额 |
-| `F5` | `F4 + 经用户选定 H3/H4/H5` | 上下文/编辑/预算是否进一步改善成本与正确率？ | 若同时打开多个功能，必须补充单项移除/加入消融 |
-
-**不要误用“逐步叠加组”解释单个模块因果**：如资源允许，还需在相同 `F2` 基线上分别运行 `+H1`、`+H2`，以及在同一共同底座上比较 `+H3/+H4/+H5`；同一模型和任务按 `instance_id` 配对。**正式 300 道题 × 6 组 × 多次采样可能价格及机器开销很高，M10 必须预先注册预算、优先级、精简但公平的子集及用户批准的实验范围。** 未测试的组合不得填入预测成功率。
-
-- **Gate-1：功能完成。** M0～M10 指定交付物已验收，所有核心安全问题无未解决的高危逃逸，测试环境/评分环境已准备；容器镜像/依赖、预算和可用磁盘通过检查。
-- **Gate-2：单独同意 `dev` 全量。** 用户确认完整 Dev 23 题运行批次、最大花费、停止条件和具体实验组别；在 Dev 上发现架构 bug 可修复，但若调参则必须记录并重新冻结。
-- **Gate-3：单独同意正式 `test`。** Dev 验收与安全闸门通过，冻结最终版本、主对照、单次模型预算、成本、超时与评测脚本；正式 Test 300 **仅在得到再次明确批准后**启动。不可看 `test` 结果后反复针对性调参仍宣称独立 Test 泛化。
-- **Gate-4：对照透明。** 对于存在 API 模型别名变更、镜像不可得、不同工具权限或评分器版本的历史结果，标记 `not_comparable`，不能为了完整图表强行合并。
-
-### 暂缓的研究分支
-
-| 候选 | 现有依据/缺口 | 何时才值得实施 |
-|---|---|---|
-| 跨语言索引 | 当前 AST 主要对 Python 代码有效；Tree-sitter 可作参考 | 有 MultiLang 任务并完成独立索引基准后 |
-| 项目知识与跨会话记忆 | 目前有完整会话恢复，**不等于**带来源/有效期的长期知识 | 同一项目多会话重复检索成本经数据证明明显后 |
-| CLI/Web MCP 与 Skills 对齐 | CLI 已能运行本地扩展，Web 主要只读浏览 Skills | 安全 Guard/沙箱/插件来源权限全部稳定后 |
-| 从历史轮次 Fork | 现有续问已实现，但指定历史轮次分叉并非完整功能 | 用户使用场景和 Worktree/Git 基线隔离明确后 |
-| 开发服务/浏览器检查 | Web 当前主要批处理命令验证 | 真实 UI 项目需求且容器网络/访问控制可验收后 |
-| 多 Agent / Best-of-N | 需要多次模型采样和选择器 | 单 Agent 同模型基线稳定、预算充裕且有明确收益假设后 |
-| 独立 LLM 风险审查器 | 确定性授权尚待验证 | 已有真实误报/漏报样本，并能确保审查器不能放行 Hard Deny 后 |
-
-**不建议**为了“代码看起来像主流 Harness”先统一重构所有类、并行执行多个有副作用工具、或将 UI 功能与修复评测结果混为一谈。本轮的可验证特色为：**Evidence-Driven Software Repair × Risk-Aware Autonomous Execution**。
 
 <a id="pipeline"></a>
 

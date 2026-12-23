@@ -1,8 +1,8 @@
-# StellarWeaver 开发历史 · 2026-10-25 至 12-19
+# StellarWeaver 开发历史 · 2026-10-25 至 12-23
 
 这里按交付时间记录提交、工程决策、实测结果与当时的限制。CLI 的 V1 核对表和 Web G0–G5 的验收条件可以展开查阅。历史配置仅用于理解当时的行为。
 
-[设计沿革](DESIGN_HISTORY.md) · [分批验收](ACCEPTANCE_2026-12-19.md) · [12 月 20 日后的验收](../ACCEPTANCE.md) · [Critic 演进](TB41_CRITIC_DESIGN.md)
+[设计沿革](DESIGN_HISTORY.md) · [Web/CLI 交付与连续性设计](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md) · [第一周期验收](ACCEPTANCE_2026-12-19.md) · [第二周期验收](ACCEPTANCE_2026-12-23.md) · [Critic 演进](TB41_CRITIC_DESIGN.md)
 
 ## 1. 截至 2026-12-19 已落地能力总览
 
@@ -126,7 +126,7 @@ G3 接单设计：先在短事务中从队列表认领排队项，可用 `FOR UP
 | 模型协议 | DeepSeek 默认启用 Thinking，强度为 `high`。正文和工具证据在界面与存储中可见，原始推理留在活动进程。`ds_search` 由模型按需调用。 |
 | SWE-bench Lite | 完成基于固定数据修订的批量适配、候选补丁导出和独立评分。三题试跑记录为两题通过、一题未评分。23 道 `dev` 已冻结清单，其余环境准备和完整运行继续按实验计划推进。 |
 
-11 月 20 日的差距审查还提出了线程分叉、逐行反馈与 PR 联动、应用预览、扩展接入、跨会话记忆和调度。后续已落地的工作见第 7 节，其余方向以[路线图](../ROADMAP.md)为准。内部 20 题在原候选上修订评分规则后从 19/20 变为 20/20，不能将重评分计作新一轮模型运行。SWE 的三个早期样本另见[评测报告](../SWEBENCH_EVAL.md)。
+11 月 20 日的差距审查还提出了线程分叉、逐行反馈与 PR 联动、应用预览、扩展接入、跨会话记忆和调度。后续已落地的工作见第 7 节，其余方向以[路线图](../ROADMAP.md)为准。内部 20 题在原候选上修订评分规则后从 19/20 变为 20/20，不能将重评分计作新一轮模型运行。SWE 的三个早期样本另见[评测报告](SWEBENCH_EVAL.md)。
 
 ### 共享 Harness · 2026-11-21 至 11-22
 
@@ -156,13 +156,13 @@ G3 接单设计：先在短事务中从队列表认领排队项，可用 `FOR UP
 
 - **交付**：新增按仓库分批助手 `scripts/swebench_eval_helper.py`、复用官方 SWE-bench Docker 镜像、`-X utf8` 与 `evaluate --instance-id` 定向重评，完成 `dev` 23 题全量 `full` Profile 实跑（DeepSeek Flash Thinking High，200k）。
 - **实测结果**：23/23 产出合法补丁（0 空补丁、0 超时、0 硬中断），官方原始通过 **9/23（39.1%）**，剔除 8 题上游官方镜像依赖腐化后有效通过 **9/15（60.0%）**，实报 Prefix Cache **86.67%**，闲时均摊 **¥0.20 / 题**（总费 ¥4.54）。
-- **阶段决策**：正式收官归档至 [SWEBENCH_EVAL.md](../SWEBENCH_EVAL.md)，不再推进 `test` 300 题或进一步消融，评测重心转向 Terminal-Bench 4.1。
+- **阶段决策**：正式收官归档至 [SWEBENCH_EVAL.md](SWEBENCH_EVAL.md)，不再推进 `test` 300 题或进一步消融，评测重心转向 Terminal-Bench 4.1。
 
 ---
 
 ## 5. Harness Phase 1–4、Terminal-Bench 4.1 评测体系与 Critic Phase 1（2026-11-25 ~ 12-06）
 
-详细设计见 [DESIGN_HISTORY.md](DESIGN_HISTORY.md#模块六评测体系tb-41-演进与-fresh-context-critic)，逐题实测数据见 [TB4.1_EVAL.md](../TB4.1_EVAL.md) 与 [TB4.1_SUBSET.md](../TB4.1_SUBSET.md)。
+详细设计见 [DESIGN_HISTORY.md](DESIGN_HISTORY.md#模块六评测体系tb-41-演进与-fresh-context-critic)，逐题实测数据见 [TB4.1_EVAL.md](TB4.1_EVAL.md) 与 [TB4.1_SUBSET.md](../TB4.1_SUBSET.md)。
 
 | 日期 / 提交 | 节点 | 核心实现 | 实测 / 回归结论 |
 | --- | --- | --- | --- |
@@ -260,4 +260,18 @@ G3 接单设计：先在短事务中从队列表认领排队项，可用 `FOR UP
 | `HARNESS_P0_P2_PROJECT_PLAN.md` | 已吸收并删除 | P0.1 / P0.2 并入本文 §6 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | P0.3→A1、P1.1→A2、P1.2→A3、P1.3→B5、P1.4→A4、P2.1→C2、P2.2→A5，统一收口至 [ROADMAP.md](../ROADMAP.md) |
 | `HARNESS_REVIEW_2026-12-12.md` | 已吸收并删除 | 排名 1/2/5 与 Web Batch 1 已落地项并入本文 §7–§8，五大 Harness 借鉴并入 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | 其余未推进项并入 [ROADMAP.md](../ROADMAP.md)（A1/A3/A4/B1–B5），不投入项列入文末暂缓清单 |
 | `HARNESS_STABILITY_P1_NEON_2026-12-17.md` | 已吸收并删除 | 9 项 P1.0–P1.2 修复并入本文 §8 及 [DESIGN_HISTORY.md](DESIGN_HISTORY.md) | LSP 隔离→C1、生产行为指纹→C3，列入 [ROADMAP.md](../ROADMAP.md) |
-| [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md) | 保留全部验收记录，修复链接 | 保留 M0–M10 至 2026-12-19 完整原始验收证据本 | 根目录重开 [ACCEPTANCE.md](../ACCEPTANCE.md) 记录 2026-12-20 起的新周期验收 |
+| [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md) | 保留全部验收记录，修复链接 | 保留 M0–M10 至 2026-12-19 完整原始验收证据本 | 2026-12-20 至 12-23 第二周期封存于 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md) |
+
+---
+
+## 12. 第二周期收官：TB4.1 V2、工作台配置写回体系与稳定性加固（2026-12-20 ~ 12-23）
+
+本周期完成 Terminal-Bench 4.1 全量收官、Web 工作台个人设置与写入安全体系（`g17`–`g19`）、工程交付 P0 与全仓加固、主回答连续性修复以及模型异常恢复收尾，之后进入功能收敛与日常使用阶段（逐批验收明细见 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)，两份设计任务书合集见 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)）：
+
+| 阶段 / 提交 | 核心交付 | 关键验收结论 |
+| --- | --- | --- |
+| **TB4.1 V2 全量收官**（`7c9f373`，12-20–21） | Fullpower 父增强 + `always_report` / `evidence_v2` 独立 Critic 在 `DeepSeek-V4.1-Flash-1214` 上跑完 `fast-agent` 19 题全量，并上线 `benchmark-site` 静态评测展示站（GitHub Pages）。 | 单次（`1×`）通过 **`13/19（68.4%）`**（高于同基座官方 Claude Code `1214 (5×)` 期望 `63.2%`），0 异常、0 非预期前缀分歧、缓存命中 `98.05%`、总标准价 `$18.57`；详见 [TB4.1_EVAL-V2.md](../TB4.1_EVAL-V2.md)。 |
+| **交付验收与全仓四域加固**（12-21–22） | 落地统一有效验证（`verification_receipts.py`）、终态验收分离（`acceptance.py`）、单任务软预算（`soft_budget.py`）、运行收据增强、证据优先压缩摘要与 `recall_evidence`，以及 `Retry-After`、审批后写锁、SSRF/HTTPS 校验、SSE `rAF` 节流与路由懒加载、`/readyz`/`/metrics`、GitHub Actions CI；Web 默认内置全部无冲突 Harness 能力。 | 离线单测 **888+ passed**，PG17 集成 **23 passed**，Edge E2E **22 passed**，评测隔离 `158 passed, 1 skipped`。 |
+| **工作台设置、隔离写回与直接编辑**（`c4db0d6`、`a45172a`、`5a2c7d9`、`c0f81d2`，12-21–22） | `g17`–`g19` 迁移落地账户/项目差异偏好、AES-256-GCM 个人凭据加密、配置历史与系统监控、独立 `writer` 服务、隔离手动/自动写回、历史文件交付、受控直接编辑原项目（`_direct_revision` 与写前恢复卷）、直接编辑后 LSP 诊断及 `auto` 模式只读 Git 查询。 | 临时 PG17 集成 **24 passed**，Edge 模拟回归 **20–24 passed**，独立 Windows 绑定挂载实测写入与冲突保护通过。 |
+| **CI 模块冲突与主回答连续性 P0/P1**（`7fa7868`、`81cf925`，12-22–23） | 启用 `pytest --import-mode=importlib` 修复 CI；P0.4 恢复 5 个共享核心文件为纯默认语义并收敛 Web 逻辑至 `src/stellarweaver/web/`；落地统一主回答裁决与历史四端只读恢复（`answer_resolution.py`）、保守中文路径（`requirement_policy.py`）、单一四档需求检查、连续动态尾部缓存审计、跳过验证不清除失败、`sandbox-workspace` PATH 修复及超长 `run_python_snippet` 前置拦截（消除二次幂等 `SessionError`）。 | 全量单测 **996 passed, 7 skipped**，`eval_regression` **158 passed, 1 skipped**，11/11 旧基线 PASS，`git archive 7fa7868` 非 Web 行为 `EXACT_MATCH`，实时库四端恢复 `20b2b9d6` 4,083 字完整报告。 |
+| **工作台稳定性收尾与文档重构**（12-23） | 新增 `model_recovery.py` 与 `modelWait.tsx`（模型等待计时、429 限流与重试倒计时、单轮累计 6 次重试 / 连续 5 次失败保护、模型失败本地确定性执行摘要与一键续跑草稿）；12,000 字续接优先保留重要更正；同项检查同版本“先失败→后通过”解除旧失败；前端区分完成态与验证态；开放 Markdown 公开导出并消除 `settings.spec.ts` 刷新竞态；冻结本地 Docker 基线 `stable-e1fcc11be4fe` 并重构全部核心文档与统一主线路线图。 | 首轮全量单测 **997 passed, 7 skipped**，专项 **36 passed**，`eval_regression` **158 passed, 1 skipped**，PG17 集成 **13 passed**，Edge E2E **18 passed**，容器 `/healthz` 与 `/readyz` 全绿。 |

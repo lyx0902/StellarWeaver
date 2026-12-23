@@ -269,8 +269,8 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
 鉴于 SWE-bench Lite `dev` 集 **34.8%（8/23）** 的官方镜像存在依赖腐化（NumPy 2.0、`pytest 8.3.5`、`libGL.so.1`）且多道失败题耦合私有方法白盒测试，项目组决定**不再推进 SWE-bench Lite 正式集（`test` 300 题）或进一步消融**，并将全面评测与迭代重点正式迁移至容器干净、具备同模型可审计榜单的 **Terminal-Bench 4.1**（`fast-agent` 19 题公开标准子集 + 4 题多容器/高难专项 = 23 题覆盖）：
 
 - Terminal-Bench 4.1 5 题 CPU 冒烟与 4-trial A/B 实测：[TB4.1_EVAL.md](TB4.1_EVAL.md)
-- Terminal-Bench 4.1 23 题基准档案与同模型标杆对照：[TB4.1_SUBSET.md](TB4.1_SUBSET.md)
-- SWE-bench Lite 批量评测器架构与命令存档：[EVALUATION.md](EVALUATION.md#swe-bench-lite-批量评测体系已归档参考)
+- Terminal-Bench 4.1 23 题基准档案与同模型标杆对照：[TB4.1_SUBSET.md](../TB4.1_SUBSET.md)
+- SWE-bench Lite 批量评测器架构与命令存档：[EVALUATION.md](../EVALUATION.md#swe-bench-lite-批量评测体系已归档参考)
 
 ---
 
@@ -280,12 +280,12 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
 
 | 批次 | 仓库 | 计划题数 | 官方原始成绩 | 上游镜像异常 | 有效镜像成绩 | 工作台报告 |
 | --- | --- | :---: | :---: | :---: | :---: | --- |
-| Batch 1 | `marshmallow-code/marshmallow` | 2 | **2 / 2 (100%)** | 0 | **2 / 2 (100%)** | [dev-full-marshmallow.json](../.validation/workbench-experiment/reports/dev-full-marshmallow.json) |
-| Batch 2 | `pydicom/pydicom` | 5 | **2 / 5 (40.0%)** | 2（pytest 8.3.5 破坏 nose `setup`） | **2 / 3 (66.7%)** | [dev-full-pydicom.json](../.validation/workbench-experiment/reports/dev-full-pydicom.json) |
-| Batch 3 | `pylint-dev/astroid` | 5 | **3 / 5 (60.0%)** | 0 | **3 / 5 (60.0%)** | [dev-full-astroid.json](../.validation/workbench-experiment/reports/dev-full-astroid.json) |
-| Batch 4 | `pvlib/pvlib-python` | 5 | **0 / 5 (0%)** | 5（NumPy 2.0 移除 `np.Inf` + 离线失败） | —（0 有效） | [dev-full-pvlib.json](../.validation/workbench-experiment/reports/dev-full-pvlib.json) |
-| Batch 5 | `sqlfluff/sqlfluff` | 5 | **2 / 5 (40.0%)** | 0 | **2 / 5 (40.0%)** | [dev-full-sqlfluff.json](../.validation/workbench-experiment/reports/dev-full-sqlfluff.json) |
-| Batch 6 | `pyvista/pyvista` | 1 | **0 / 1 (0%)** | 1（缺 `libGL.so.1` + 离线失败） | —（0 有效） | [dev-full-pyvista.json](../.validation/workbench-experiment/reports/dev-full-pyvista.json) |
+| Batch 1 | `marshmallow-code/marshmallow` | 2 | **2 / 2 (100%)** | 0 | **2 / 2 (100%)** | [dev-full-marshmallow.json](../../.validation/workbench-experiment/reports/dev-full-marshmallow.json) |
+| Batch 2 | `pydicom/pydicom` | 5 | **2 / 5 (40.0%)** | 2（pytest 8.3.5 破坏 nose `setup`） | **2 / 3 (66.7%)** | [dev-full-pydicom.json](../../.validation/workbench-experiment/reports/dev-full-pydicom.json) |
+| Batch 3 | `pylint-dev/astroid` | 5 | **3 / 5 (60.0%)** | 0 | **3 / 5 (60.0%)** | [dev-full-astroid.json](../../.validation/workbench-experiment/reports/dev-full-astroid.json) |
+| Batch 4 | `pvlib/pvlib-python` | 5 | **0 / 5 (0%)** | 5（NumPy 2.0 移除 `np.Inf` + 离线失败） | —（0 有效） | [dev-full-pvlib.json](../../.validation/workbench-experiment/reports/dev-full-pvlib.json) |
+| Batch 5 | `sqlfluff/sqlfluff` | 5 | **2 / 5 (40.0%)** | 0 | **2 / 5 (40.0%)** | [dev-full-sqlfluff.json](../../.validation/workbench-experiment/reports/dev-full-sqlfluff.json) |
+| Batch 6 | `pyvista/pyvista` | 1 | **0 / 1 (0%)** | 1（缺 `libGL.so.1` + 离线失败） | —（0 有效） | [dev-full-pyvista.json](../../.validation/workbench-experiment/reports/dev-full-pyvista.json) |
 | **合计** | **全量 `dev`** | **23** | **9 / 23 (39.1%)** | **8（34.8%）** | **9 / 15 (60.0%)** | 有效口径 Wilson 95% CI `[35.7%, 80.2%]` |
 
 - **端到端稳定性**：**23/23 题全部 `model finished` 并产出合法 `valid_patch`**（0 空补丁、0 非法补丁、0 超时、0 Harness 误杀硬中断）；`pydicom-1413` 核心 `FAIL_TO_PASS` 实际已 **3/3 全过**，仅挂在官方镜像 `pytest 8.3.5` 的 2 个 nose `setup` 回归测试。
@@ -293,4 +293,4 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
   - 总输入 `19,913,835`（~19.91M）、缓存命中 `17,258,493`（**86.67%** 命中率）、总输出 `386,007`（~0.39M）；
   - 闲时实测总费用 **¥4.54**（均摊 **¥0.20 / 题**）；单题中位耗时 `148.7s`（均值 `194.5s`，总计 `74.6` 分钟）、中位轮次 `18` 轮。
 
-> 历史参考：早期 3 题冒烟、Phase 2 试跑及原始 SWE-bench Lite 实验设计（含未执行的 `A0–B4` 消融与 `test` 300 题规划）均已退役清理；如需溯源，可通过 `git show 96a6725:docs/archive/03_SWEBENCH_PLAN.md` 或 [GitHub 固定版本](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md) 查阅，批量评测器复现入口见 [EVALUATION.md](EVALUATION.md#swe-bench-lite-批量评测体系已归档参考)。
+> 历史参考：早期 3 题冒烟、Phase 2 试跑及原始 SWE-bench Lite 实验设计（含未执行的 `A0–B4` 消融与 `test` 300 题规划）均已退役清理；如需溯源，可通过 `git show 96a6725:docs/archive/03_SWEBENCH_PLAN.md` 或 [GitHub 固定版本](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md) 查阅，批量评测器复现入口见 [EVALUATION.md](../EVALUATION.md#swe-bench-lite-批量评测体系已归档参考)。

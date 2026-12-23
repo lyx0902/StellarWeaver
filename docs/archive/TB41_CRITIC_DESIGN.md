@@ -1,6 +1,6 @@
 # Terminal-Bench 4.1 的独立审查与 Evidence v2
 
-2026-12-19 至 12-21 · [V1 方案与回归矩阵](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_ALWAYS_REPORT_PLAN.md) · [小试后设计及故障注入](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md) · [离线验收](../ACCEPTANCE.md) · [Fast19 V2 实测报告](../TB4.1_EVAL-V2.md)
+2026-12-19 至 12-21 · [V1 方案与回归矩阵](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_ALWAYS_REPORT_PLAN.md) · [小试后设计及故障注入](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md) · [离线验收](ACCEPTANCE_2026-12-23.md) · [Fast19 V2 实测报告](../TB4.1_EVAL-V2.md)
 
 **审查结论、是否允许投递、主 Agent 是否采纳、最终是否通过是四个独立问题。** 先按来源和候选身份核实证据，再决定报告能否送达。主 Agent 保留修改决定权，官方 Verifier 独立判分。本档案以三题小试为分界，分别标注初版的约束、二版的设计和实际观察。本文所列检查项用于复核设计，实测范围以运行记录为准。
 
@@ -29,7 +29,7 @@ Critic 在独立上下文中从公开任务和实际交付物开始。主 Agent 
 
 ### 三题小试之后的边界修正
 
-以下五项记录了基线 `066ae5c` 暴露的缺口与当时制定的修正标准。实施后的复审补充了空清单、路径别名、父目录链接与异常计时的检查，详见[实际验收](../ACCEPTANCE.md#新周期实施与验收记录2026-12-20-起)。
+以下五项记录了基线 `066ae5c` 暴露的缺口与当时制定的修正标准。实施后的复审补充了空清单、路径别名、父目录链接与异常计时的检查，详见[实际验收](ACCEPTANCE_2026-12-23.md#新周期实施与验收记录2026-12-20-起)。
 
 #### 路径角色与授权范围
 
@@ -137,7 +137,7 @@ Critic 在独立上下文中从公开任务和实际交付物开始。主 Agent 
 
 ## 4. 三题小试暴露的缺口
 
-[三题配置](../../deploy/archive/harbor-tb41-pilot3-always-report.yaml)沿用初版模型和预算，隔离输出目录。首次运行通过 2/3，运行提交为 `066ae5c`。下面保留当时的观察以及由此产生的设计要求。[原始复盘](../TB4.1_EVAL.md#54-always-report全结果回传--条件二审3-题真实模型小试归档2026-12-20)
+[三题配置](../../deploy/archive/harbor-tb41-pilot3-always-report.yaml)沿用初版模型和预算，隔离输出目录。首次运行通过 2/3，运行提交为 `066ae5c`。下面保留当时的观察以及由此产生的设计要求。[原始复盘](TB4.1_EVAL.md#54-always-report全结果回传--条件二审3-题真实模型小试归档2026-12-20)
 
 | 已核实观察 | 可得结论与下一步 |
 |---|---|

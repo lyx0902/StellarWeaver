@@ -1,9 +1,9 @@
 # Terminal-Bench 4.1 评测记录（V1 全量基线 19 题与演进里程碑）
 
 > **核心定位**：本文主线记录 StellarWeaver 在 Terminal-Bench 4.1 上使用 `DeepSeek-V4.1-Flash-1017 (max)` 完成的 **V1 全量 19 题公开标准子集基线**（2026-11-27–28，`5 / 19 = 26.3%`，`19 / 19` 零异常完成）及其深度归因与底座修复。为保持主线清晰，历史各阶段中间实验（5 题冒烟、4-Trial 提醒 A/B、Batch 1 `7+1` 联合回归、Critic Phase 1 实测/冻结回放、`always_report` 3 题小试）统一整理于**文末第 4 节**，其本地过程大目录已清理，仅保留标准化 Web 看板 JSON 供随时查阅。
-> **基准标识**：Harbor `0.25.0` · `terminal-bench/terminal-bench@4.1.0`（官方完整榜单 66 题；V1 全量 19 题配置见 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml)，完整原始产物保留于 `.validation/tb41-fast19/2026-11-27__23-05-14`，对应 Web 看板报告 [tb41-fast19.json](../.validation/workbench-experiment/reports/tb41-fast19.json)）。
+> **基准标识**：Harbor `0.25.0` · `terminal-bench/terminal-bench@4.1.0`（官方完整榜单 66 题；V1 全量 19 题配置见 [harbor-tb41-fast19.yaml](../../deploy/harbor-tb41-fast19.yaml)，完整原始产物保留于 `.validation/tb41-fast19/2026-11-27__23-05-14`，对应 Web 看板报告 [tb41-fast19.json](../../.validation/workbench-experiment/reports/tb41-fast19.json)）。
 
-相关技术参考：[最新 V2 全量评测报告（DeepSeek V4.1 Flash 1214 · `13/19 = 68.4%`）](TB4.1_EVAL-V2.md) · [TB 4.1 23 题基准档案与同模型标杆](TB4.1_SUBSET.md) · [评测体系与运行器技术指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [Critic 演进设计档案](archive/TB41_CRITIC_DESIGN.md)
+相关技术参考：[最新 V2 全量评测报告（DeepSeek V4.1 Flash 1214 · `13/19 = 68.4%`）](../TB4.1_EVAL-V2.md) · [TB 4.1 23 题基准档案与同模型标杆](../TB4.1_SUBSET.md) · [评测体系与运行器技术指南](../EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [Critic 演进设计档案](TB41_CRITIC_DESIGN.md)
 
 ---
 
@@ -24,7 +24,7 @@
 
 ### 2.1 批次总览、遥测与同基座标杆对照
 
-- **作业与冻结配置**：Job ID `0a0ddc66-3a94-457d-b453-7484aee137d5` · 目录 `.validation/tb41-fast19/2026-11-27__23-05-14` · 配置 [harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml)（`delete: false`、`n_concurrent_trials: 1`、`completion_evidence_reminder: true`、`reasoning_effort="max"`、`context_window_tokens=512,000` / `65,536`、`max_wall_seconds=10800s`、`max_tool_calls=2000`、`300M/3M` 预算）。
+- **作业与冻结配置**：Job ID `0a0ddc66-3a94-457d-b453-7484aee137d5` · 目录 `.validation/tb41-fast19/2026-11-27__23-05-14` · 配置 [harbor-tb41-fast19.yaml](../../deploy/harbor-tb41-fast19.yaml)（`delete: false`、`n_concurrent_trials: 1`、`completion_evidence_reminder: true`、`reasoning_effort="max"`、`context_window_tokens=512,000` / `65,536`、`max_wall_seconds=10800s`、`max_tool_calls=2000`、`300M/3M` 预算）。
 - **作业耗时与稳定性**：作业总壁钟 `9h 52m 53s`（`2026-11-27 23:05:24` → `2026-11-28 08:58:17`，全程落入 DeepSeek 谷期半价窗口；19 题 Agent 净执行 `9.53h` / `34,307.0s`，题均 `30.1m`）。经作业根 `lock.json` 与 19 份逐题锁严格校验：`Planned Denominator: valid`，`Observed Receipts: 19 / 19`，`Batch Complete: yes`，**`0` Harbor 级超时（另有 8 次内部 `bash` 超时）、`0` 未出分、`0` 缺失、`0` 计划外、`0` 运行异常**（19/19 全部正常 `model finished`）。
 
 | 指标 | StellarWeaver V1 19 题实测（1×） | 同基座标杆对照（`DeepSeek-V4.1-Flash-1017 max`） |
@@ -69,11 +69,11 @@
 ### 2.3 深度归因分析（5 条实证结论）
 
 1. **P0 实锤 Harness Bug：`RepairController.notes` 单 `bash` 模式永久卡死（100% 解释 `1,200 / 1,200` 次前缀漂移）**
-   - 本次新接入的只读审计器 `PrefixCacheAuditor`（[cache_audit.py](../src/stellarweaver/context/cache_audit.py#L30-L58)）捕捉到全批 `1,200` 次 `cache.prefix_diverged`，回查 SQLite 事件库确认 **`1,200 / 1,200` 次（100%）偏移段均为 `system`，`prev_sample` 全部指向 `Derived repair feedback...`**。
-   - **源码根因**（[repair.py](../src/stellarweaver/runtime/repair.py#L90-L135) 与 [loop.py](../src/stellarweaver/runtime/loop.py#L1305-L1312)）：`terminal-minimal` 模式没有独立编辑工具，每条 `bash` 命令拥有独立 `subject`，`self.notes = None` 只能靠“再次运行一模一样的 `command` 且退出 0”清除。只要出现过一次无害非 0 命令（如 `which` / `grep` 未命中），`self._repair.notes` 便会**永久钉死到任务结束**，每轮都在消息末尾增删同一条过期 `system` 提示（反证：唯一未触发非 0 命令的 `session-window-debug` 偏移为 **`0 / 50`**，缓存达 `98.36%`）。
+   - 本次新接入的只读审计器 `PrefixCacheAuditor`（[cache_audit.py](../../src/stellarweaver/context/cache_audit.py#L30-L58)）捕捉到全批 `1,200` 次 `cache.prefix_diverged`，回查 SQLite 事件库确认 **`1,200 / 1,200` 次（100%）偏移段均为 `system`，`prev_sample` 全部指向 `Derived repair feedback...`**。
+   - **源码根因**（[repair.py](../../src/stellarweaver/runtime/repair.py#L90-L135) 与 [loop.py](../../src/stellarweaver/runtime/loop.py#L1305-L1312)）：`terminal-minimal` 模式没有独立编辑工具，每条 `bash` 命令拥有独立 `subject`，`self.notes = None` 只能靠“再次运行一模一样的 `command` 且退出 0”清除。只要出现过一次无害非 0 命令（如 `which` / `grep` 未命中），`self._repair.notes` 便会**永久钉死到任务结束**，每轮都在消息末尾增删同一条过期 `system` 提示（反证：唯一未触发非 0 命令的 `session-window-debug` 偏移为 **`0 / 50`**，缓存达 `98.36%`）。
    - **费用归因边界**：因分叉主要位于消息尾部，带分叉且未压缩请求的加权缓存率仍有 `97.43%`；真实省费收益须以修复后实报未缓存 token（`prompt_cache_miss_tokens`）变化为准（见第 4.3 节实测）。
 2. **`terminal-minimal` 工具消息双份重复序列化（占持久化工具消息字节 55%）**
-   - **源码根因**（[terminal.py](../src/stellarweaver/tools/terminal.py#L213-L242) 与 [loop.py](../src/stellarweaver/runtime/loop.py#L391-L398)）：`bash` 把 `stdout`/`stderr` 同时放进 `content` 与 `data`，且在 `data.command` 中回显整条命令，主循环再将完整 `ToolResult` 原样序列化给模型。
+   - **源码根因**（[terminal.py](../../src/stellarweaver/tools/terminal.py#L213-L242) 与 [loop.py](../../src/stellarweaver/runtime/loop.py#L391-L398)）：`bash` 把 `stdout`/`stderr` 同时放进 `content` 与 `data`，且在 `data.command` 中回显整条命令，主循环再将完整 `ToolResult` 原样序列化给模型。
    - **实测体量**：全批 `1,723` 条持久化工具消息合计约 `11.26 MB`，其中重复流输出约 `3.80 MB`、回显 `data.command` 约 `2.41 MB`，合计占**持久化工具消息字节**约 **`55%`**。单路硬截断上限为 `1 MiB`（`0` 次触发），`bash` 输出中位数 `631 B`、P95 约 `9.5 KB`，瓶颈在于双份重复而非单次输出过长。
 3. **高近失率与「缺乏推翻已有理解的独立核查」**
    - 14 道未通过题中有 **7 道仅差 1–2 个测试/trace**：`production-planning` (`19/20`)、`fin-saccr-rwa` (`22/24`)、`wal-recovery-ordering` (`95/97`)、`vpp-loss-divergence` (`4/5`)、`session-window-debug` (`7/9`)、`cargo-flight-dispatch` (`38/40`)、`vba-userform-port`（外层 `1/1`、内部轨迹 `27/29`），其中 4 道正是 Ante 通过而我方失手的题；在 Ante 通过的 5 题上我方耗时仅为其 **`35%–68%`**。
@@ -93,10 +93,10 @@
 | :--- | :--- |
 | **1. 修复反馈改为一次性 `model_note`** | `terminal-minimal` 的超时与重复失败诊断写入触发它的工具消息，普通单次非零退出保留原结果，彻底根除 `RepairController.notes` 永久钉死导致的尾部前缀分叉。 |
 | **2. `terminal-minimal` 工具消息去重与单事务落库** | 首次处理 `tool.finished` 时生成精简模型投影，SQLite 同事务保存原始结果、投影与完成事件，保留独立 `model_note` 字段，重开恢复逐字节一致。 |
-| **3. 前缀审计摘要化**（[cache_audit.py](../src/stellarweaver/context/cache_audit.py#L30-L128)） | 常规 `cache.prefix_diverged` 改为逐项共同前缀比较并仅记录摘要与显式单位，去掉大段原始文本样本。 |
-| **4. 可切换提醒版本与完整配置指纹**（[terminal_bench.py](../src/stellarweaver/evals/terminal_bench.py)） | 支持提醒版本 `v1`/`v2` 切换并纳入 `manifest.json` 与 `config_sha256`（含 `system_prompt_sha256`、`context` 与 `retry` 配置）。 |
+| **3. 前缀审计摘要化**（[cache_audit.py](../../src/stellarweaver/context/cache_audit.py#L30-L128)） | 常规 `cache.prefix_diverged` 改为逐项共同前缀比较并仅记录摘要与显式单位，去掉大段原始文本样本。 |
+| **4. 可切换提醒版本与完整配置指纹**（[terminal_bench.py](../../src/stellarweaver/evals/terminal_bench.py)） | 支持提醒版本 `v1`/`v2` 切换并纳入 `manifest.json` 与 `config_sha256`（含 `system_prompt_sha256`、`context` 与 `retry` 配置）。 |
 
-- **演进路径结论**：Batch 1 工程修复经第 4.3 节 `7+1` 联合回归实证有效（前缀分叉 `397 → 0`、缓存 **`98.90%`**、未缓存输入 **`-64.9%`**）；后续围绕「打破单会话确认偏误」先后完成 Critic Phase 1（第 4.4 节）、`always_report` 3 题小试（第 4.5 节）与 `evidence_v2` 升级，最终在 `DeepSeek-V4.1-Flash-1214` 上完成了全量 19 题 V2 收官实测（`13/19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）。
+- **演进路径结论**：Batch 1 工程修复经第 4.3 节 `7+1` 联合回归实证有效（前缀分叉 `397 → 0`、缓存 **`98.90%`**、未缓存输入 **`-64.9%`**）；后续围绕「打破单会话确认偏误」先后完成 Critic Phase 1（第 4.4 节）、`always_report` 3 题小试（第 4.5 节）与 `evidence_v2` 升级，最终在 `DeepSeek-V4.1-Flash-1214` 上完成了全量 19 题 V2 收官实测（`13/19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](../TB4.1_EVAL-V2.md)）。
 - **暂缓事项**：不盲目将 `512k` 窗口缩至 `200k`；63 题无 GPU 全量复核留待后续按预算评估。
 
 ---
@@ -107,7 +107,7 @@
 
 ### 4.1 5 题 CPU 冒烟与同模型一手对照（2026-11-25）
 
-- **配置与报告**：配置 [harbor-tb41-smoke5.yaml](../deploy/harbor-tb41-smoke5.yaml) · Web JSON：[tb41-smoke5.json](../.validation/workbench-experiment/reports/tb41-smoke5.json) · 运行窗口 `2026-11-25 18:10–21:02`（单并发，本机 Docker ~7.5 GiB）。
+- **配置与报告**：配置 [harbor-tb41-smoke5.yaml](../../deploy/harbor-tb41-smoke5.yaml) · Web JSON：[tb41-smoke5.json](../../.validation/workbench-experiment/reports/tb41-smoke5.json) · 运行窗口 `2026-11-25 18:10–21:02`（单并发，本机 Docker ~7.5 GiB）。
 - **批次总览**：官方通过 **`2 / 5 (40.0%)`**（`0` 容器异常、`0` 超时），题均耗时 **`34.4m`**（总计 `2h 52m`），WAL 重建实报输入 `127.67M`、缓存命中 `124.58M`（**`97.58%`**）、实报输出 `1.18M`、实报标准价 **`$3.094`**（题均 `$0.619`，谷期约 ¥2.06/题）。同批 5 题外部同模型（1017 `max`）一手对照：Ante 0.3.5 为 **`2/5 (40.0%)`**（题均 `53.1m` / `$0.39`），Claude Code（5×）为 **`7/25 (28.0%)`**（期望 `1.4/5`）。
 
 | 题目 | 领域 | SW 判定 (`ctrf`) | 轮次 / `bash`（压缩/失败） | 实报缓存 | 耗时 | 谷期费用 | Ante 1× / CC 5× | Verifier 核心归因 |
@@ -129,7 +129,7 @@
 
 ### 4.2 交卷复核提醒 `completion_evidence_reminder` 4-Trial A/B 对照（2026-11-26）
 
-- **配置与报告**：提交 `55d66f65` / `d4d2795` · Web JSON：[tb41-ab-reminder.json](../.validation/workbench-experiment/reports/tb41-ab-reminder.json) · 运行窗口 `2026-11-26 18:41–21:04`（谷期）。无 ToolCall 首次交卷且预算充足时，最多追加 1 条通用复核提示，沿用原任务剩余预算完成补测与修复。
+- **配置与报告**：提交 `55d66f65` / `d4d2795` · Web JSON：[tb41-ab-reminder.json](../../.validation/workbench-experiment/reports/tb41-ab-reminder.json) · 运行窗口 `2026-11-26 18:41–21:04`（谷期）。无 ToolCall 首次交卷且预算充足时，最多追加 1 条通用复核提示，沿用原任务剩余预算完成补测与修复。
 
 | 题目 | `reminder` | 官方判定 (`ctrf`) | 模型 / `bash`（提醒后） | Prefix Cache | 耗时（提醒后） | 标准价（谷期） | 提醒后真实动作与结论 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -144,7 +144,7 @@
 
 ### 4.3 Batch 1 工程修复验证：7 近失题 + 1 哨兵 `v2` 联合回归（2026-11-28）
 
-- **配置与报告**：配置 [harbor-tb41-nearmiss7-v2.yaml](../deploy/archive/harbor-tb41-nearmiss7-v2.yaml) · 提交 `5bb1a4d` · Web JSON：[tb41-nearmiss7-v2.json](../.validation/workbench-experiment/reports/tb41-nearmiss7-v2.json) · 运行窗口 `2026-11-28 11:33–15:03`（壁钟 `3h 30m 14s`，`8/8` 完整出分、`0` 异常、`0` `cmd_leaks`）。
+- **配置与报告**：配置 [harbor-tb41-nearmiss7-v2.yaml](../../deploy/archive/harbor-tb41-nearmiss7-v2.yaml) · 提交 `5bb1a4d` · Web JSON：[tb41-nearmiss7-v2.json](../../.validation/workbench-experiment/reports/tb41-nearmiss7-v2.json) · 运行窗口 `2026-11-28 11:33–15:03`（壁钟 `3h 30m 14s`，`8/8` 完整出分、`0` 异常、`0` `cmd_leaks`）。
 
 | 题号 | 角色 | 首轮 → 本轮 `reward` (`ctrf`) | 耗时 (R1→新) | 调用/`bash` (压缩) | 偏移 | 缓存率 | 标准价 | `v2` 自查轨迹与归因 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -175,8 +175,8 @@
 
 ### 4.4 Fresh-Context Adversarial Critic（Phase 1）实测与冻结回放（2026-11-28–12-06）
 
-- **核心工程机制（`f13b194` / `0206fc2` / `dcbd9e6` / `36c75c3` / `1044142`）**：在 [critic.py](../src/stellarweaver/runtime/critic.py) 实现零历史独立审校 `FreshContextCriticAgent`（独立 `SessionStore` 与前缀审计、与 `completion_evidence_reminder` 互斥）；`blocking` 发现强制单条非超时 `bash` 收据闭环校验；对 `$SW_CRITIC_SCRATCH`/工作区/`git`/`site-packages` 实行包级流式摘要前后审计与强清理（在 `mvcc`、`session-window-debug` 与 39,360 文件重型镜像 `vpp-loss-divergence` 上 `3/3` 零费用探针预检通过，`0.19s–1.91s`、`truncated=False`）；支持 `shared` 共享父预算与三段式截止收尾，以及 `verified_warnings` 有据告警回传开关。
-- **Web JSON 报告**：[tb41-critic-shadow-diag.json](../.validation/workbench-experiment/reports/tb41-critic-shadow-diag.json) · [tb41-critic-shared-shadow.json](../.validation/workbench-experiment/reports/tb41-critic-shared-shadow.json) · [tb41-critic-shared-active.json](../.validation/workbench-experiment/reports/tb41-critic-shared-active.json) · [tb41-critic-shared-active-vpp.json](../.validation/workbench-experiment/reports/tb41-critic-shared-active-vpp.json) · [tb41-critic-shared-active-saccr.json](../.validation/workbench-experiment/reports/tb41-critic-shared-active-saccr.json) · [tb41-critic-verified-warnings.json](../.validation/workbench-experiment/reports/tb41-critic-verified-warnings.json)（冻结候选纯回放为非 Harbor 作业，摘要如下表）。
+- **核心工程机制（`f13b194` / `0206fc2` / `dcbd9e6` / `36c75c3` / `1044142`）**：在 [critic.py](../../src/stellarweaver/runtime/critic.py) 实现零历史独立审校 `FreshContextCriticAgent`（独立 `SessionStore` 与前缀审计、与 `completion_evidence_reminder` 互斥）；`blocking` 发现强制单条非超时 `bash` 收据闭环校验；对 `$SW_CRITIC_SCRATCH`/工作区/`git`/`site-packages` 实行包级流式摘要前后审计与强清理（在 `mvcc`、`session-window-debug` 与 39,360 文件重型镜像 `vpp-loss-divergence` 上 `3/3` 零费用探针预检通过，`0.19s–1.91s`、`truncated=False`）；支持 `shared` 共享父预算与三段式截止收尾，以及 `verified_warnings` 有据告警回传开关。
+- **Web JSON 报告**：[tb41-critic-shadow-diag.json](../../.validation/workbench-experiment/reports/tb41-critic-shadow-diag.json) · [tb41-critic-shared-shadow.json](../../.validation/workbench-experiment/reports/tb41-critic-shared-shadow.json) · [tb41-critic-shared-active.json](../../.validation/workbench-experiment/reports/tb41-critic-shared-active.json) · [tb41-critic-shared-active-vpp.json](../../.validation/workbench-experiment/reports/tb41-critic-shared-active-vpp.json) · [tb41-critic-shared-active-saccr.json](../../.validation/workbench-experiment/reports/tb41-critic-shared-active-saccr.json) · [tb41-critic-verified-warnings.json](../../.validation/workbench-experiment/reports/tb41-critic-verified-warnings.json)（冻结候选纯回放为非 Harbor 作业，摘要如下表）。
 
 | 日期 / 提交与模式 | 样本 | 官方 `reward` (`ctrf`) | Critic 耗时 / 模型 / 工具 / 费用 | 裁决、抓虫实况与审计结论 |
 | :--- | :--- | :---: | :---: | :--- |
@@ -196,7 +196,7 @@
 <a id="54-always-report全结果回传--条件二审3-题真实模型小试归档2026-12-20"></a>
 ### 4.5 Always Report（全结果回传 + 条件二审）3 题真实模型小试归档（2026-12-20）
 
-- **配置与报告**：Job ID `476600bb-e068-45b4-9e6b-66d9e34d4a39` · 提交 `066ae5c` · 配置 [harbor-tb41-pilot3-always-report.yaml](../deploy/archive/harbor-tb41-pilot3-always-report.yaml)（`handoff_policy=always_report`、`max_rounds=2`、`require_candidate_change=true`、`source_isolation=provenance`、`independent_verification=true`）· Web JSON：[tb41-pilot3-always-report.json](../.validation/workbench-experiment/reports/tb41-pilot3-always-report.json)。
+- **配置与报告**：Job ID `476600bb-e068-45b4-9e6b-66d9e34d4a39` · 提交 `066ae5c` · 配置 [harbor-tb41-pilot3-always-report.yaml](../../deploy/archive/harbor-tb41-pilot3-always-report.yaml)（`handoff_policy=always_report`、`max_rounds=2`、`require_candidate_change=true`、`source_isolation=provenance`、`independent_verification=true`）· Web JSON：[tb41-pilot3-always-report.json](../../.validation/workbench-experiment/reports/tb41-pilot3-always-report.json)。
 - **批次总览**：壁钟 **`1h 13m 52s`**（`10:07–11:20`，标准价窗口），Agent 净执行 `69m 11s`；官方通过 **`2 / 3 (66.7%)`**（`0` 异常），总实报输入 `36,300,303`、缓存命中 `35,621,504`（**`98.13%`**）、实报输出 `851,535`、标准价 **`$1.4392`**。截至本批，主集 19 题跨轮按题去重达 **`9 / 19`**（单次 V1 基线口径仍为 `5 / 19`），含补充 4 题跨轮去重为 **`12 / 23`**。
 
 #### 逐题明细与历史纵向对照
@@ -219,4 +219,4 @@
 
 1. **底座扎实**：3/3 题 `provenance_status=complete`、`workspace_audit_status=unchanged`、`cleanup_ok=true`、`reconciliation_ok=true`、`unexpected_prefix_divergences=0`；6/6 轮均达独立验证并全数回传；收据校验在实网拦截 **11 次**不合格提交并全部逼出修正（`omitted_blocking=0`、`omitted_warning=0`）。
 2. **暴露的 3 个待优化点**：① 顶层兼容字段 `post_critic_parent_wall_seconds` 在多轮时把 R2 耗时计入了父窗口（`1041.109s` vs 账本互斥值 `206.923s`）；② R2 触发率 100% 使 Critic 耗时占整题 `38%–66%`；③ 在诱饵注释题上同模型仍易给“加注释”逃生口。
-3. **向 V2 演进**：上述问题已通过 `fresh_context_critic_review_profile=evidence_v2`（[harbor-tb41-fast19-always-report-v2.yaml](../deploy/harbor-tb41-fast19-always-report-v2.yaml)，设计见 [TB41_CRITIC_DESIGN.md](archive/TB41_CRITIC_DESIGN.md#evidence-v2)）完成离线闭环（新增严格互斥 `post_critic_parent_review_wall_seconds=206.923s`），随后在 `DeepSeek-V4.1-Flash-1214` 上完成了全量 19 题 V2 评测（`13/19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）。
+3. **向 V2 演进**：上述问题已通过 `fresh_context_critic_review_profile=evidence_v2`（[harbor-tb41-fast19-always-report-v2.yaml](../../deploy/harbor-tb41-fast19-always-report-v2.yaml)，设计见 [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md#evidence-v2)）完成离线闭环（新增严格互斥 `post_critic_parent_review_wall_seconds=206.923s`），随后在 `DeepSeek-V4.1-Flash-1214` 上完成了全量 19 题 V2 评测（`13/19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](../TB4.1_EVAL-V2.md)）。
