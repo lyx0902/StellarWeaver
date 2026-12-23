@@ -229,6 +229,7 @@ def build(conn: Connection, run: JSONDict) -> JSONDict:
             "recovery",
             "answer_selection",
             "system_supplements",
+            "local_report",
         )
         projected_outcome["final_text"] = resolved.final_text
         if resolved.answer_selection is not None:
@@ -281,9 +282,14 @@ def render(bundle: JSONDict, format: str) -> str:
         output = serialized(bundle)
     elif format == "markdown":
         answer = bundle.get("answer") or {}
-        final_text = str(answer.get("final_text") or (bundle.get("run") or {}).get("outcome", {}).get("final_text") or "")
+        outcome = (bundle.get("run") or {}).get("outcome") or {}
+        final_text = str(answer.get("final_text") or outcome.get("final_text") or "")
         supplements = answer.get("system_supplements") or []
         parts = [f"# StellarWeaver 运行导出\n\n{final_text}".rstrip()]
+        if outcome.get("local_report"):
+            # Indent filenames as literal text in Markdown.
+            lines = str(outcome["local_report"]).splitlines()
+            parts.append("\n## 工作台执行摘要（任务未完成）\n\n" + "\n".join("    " + x for x in lines))
         if supplements:
             parts.append("\n\n## 系统验收补充\n")
             for idx, item in enumerate(supplements, 1):

@@ -23,7 +23,10 @@ from sqlalchemy.engine import Connection
 
 from stellarweaver.domain import JSONDict, ToolResult, ToolStatus
 from stellarweaver.runtime.requirement_gate import _claimed_categories
-from stellarweaver.runtime.verification_receipts import parse_tool_receipt
+from stellarweaver.runtime.verification_receipts import (
+    extract_python_snippet_code,
+    parse_tool_receipt,
+)
 
 ANSWER_SELECTION_SCHEMA = 1
 
@@ -69,10 +72,6 @@ _SELF_CORRECTION_RE = re.compile(
     r"(?:此前|之前|前面|上一条)(?:的)?(?:结论|判断|分析|回答)(?:有误|不正确|错误|不准确)|"
     r"\b(?:correction|erratum)\s*:|"
     r"\b(?:my\s+(?:earlier|previous)\s+(?:conclusion|answer|claim)\s+was\s+(?:wrong|incorrect|inaccurate))\b)",
-    re.IGNORECASE,
-)
-_PATH_CLARIFICATION_RE = re.compile(
-    r"(?:并不是磁盘上的文件名|不存在于当前工作区|在当前工作区.*不存在|无需创建或修改|误识别|not\s+a\s+file\s+on\s+disk|does\s+not\s+exist\s+in\s+the\s+workspace)",
     re.IGNORECASE,
 )
 _BRIEF_ACK_RE = re.compile(
@@ -126,8 +125,18 @@ class ResolvedAnswer:
     system_supplements: list[JSONDict]
     continuation_text: str | None = None
 
-    def effective_continuation(self) -> str:
-        return self.continuation_text if self.continuation_text is not None else self.final_text
+    def effective_continuation(self, limit: int | None = None) -> str:
+        # Keep corrections inside the history budget even when the original report fills it.
+        notes = [s["content"] for s in self.system_supplements if s.get("prominent") and s.get("content")]
+        if not notes:
+            return (self.continuation_text or self.final_text)[:limit]
+        suffix = "\n\n[后续复核更正与限制]\n" + "\n\n".join(dict.fromkeys(notes))
+        if limit is None or len(self.final_text) + len(suffix) <= limit:
+            return self.final_text + suffix
+        marker = "\n[初版已截断]"
+        if len(suffix) + len(marker) >= limit:
+            return suffix[:limit]
+        return self.final_text[:limit - len(suffix) - len(marker)] + marker + suffix
 
 
 def _dedup_results(results: Sequence[ToolResult]) -> list[ToolResult]:
@@ -223,15 +232,17 @@ def classify_followup_receipts(results: Sequence[ToolResult]) -> FollowupEvidenc
 
     valid_passes = 0
     stale_passes = 0
-    verification_failures = 0
+    failures: dict[tuple[object, ...], str] = {}
     skipped_checks = 0
     zero_tests = 0
     unconfirmed_checks = 0
     read_only_tools = 0
-    failure_labels: list[str] = []
+    generation = 0
 
     for idx, res in enumerate(deduped):
         if res.tool_name in _EDIT_TOOLS:
+            if _substantive_edited_paths(res):
+                generation += 1
             continue
         if res.tool_name in _READ_ONLY_TOOLS or _is_git_read_query(res):
             if res.status == "ok":
@@ -259,21 +270,34 @@ def classify_followup_receipts(results: Sequence[ToolResult]) -> FollowupEvidenc
         if receipt.zero_tests and receipt.observed == "unconfirmed":
             zero_tests += 1
             continue
+        # A pass only discharges the same check on the same candidate.
+        # Historical receipts lacking a digest are partitioned by actual edit boundaries.
+        identity = receipt.identity
+        key = (
+            generation, identity, data.get("input_sha256"), data.get("candidate_edit_sha256"),
+            extract_python_snippet_code(data) if res.tool_name == "run_python_snippet" else None,
+        )
         if receipt.observed in {"failed", "timed_out"}:
-            verification_failures += 1
-            label = receipt.identity.label()
-            if label and label not in failure_labels:
-                failure_labels.append(label)
+            failures[key] = identity.label()
             continue
         if receipt.observed in {"cancelled", "unconfirmed", "not_run"}:
             unconfirmed_checks += 1
             continue
         if receipt.valid_pass:
+            if data.get("unchanged_during_check") is False or (
+                data.get("input_sha256") and data.get("output_sha256")
+                and data["input_sha256"] != data["output_sha256"]
+            ):
+                stale_passes += 1
+                continue
             if idx > last_edit_index:
+                failures.pop(key, None)
                 valid_passes += 1
             else:
                 stale_passes += 1
 
+    verification_failures = len(failures)
+    failure_labels = list(dict.fromkeys(failures.values()))
     return FollowupEvidence(
         substantive_edits=substantive_edits,
         valid_passes=valid_passes,
@@ -513,10 +537,8 @@ def decide_answer(
 
     # Case 4: No substantive edits and no valid post-edit pass (only reads, skipped checks,
     # zero-tests, git queries, stale checks, or prose clarification).
-    is_path_clarification = bool(_PATH_CLARIFICATION_RE.search(followup))
     is_explicit_correction = bool(
-        not is_path_clarification
-        and _SELF_CORRECTION_RE.search(followup)
+        _SELF_CORRECTION_RE.search(followup)
         and followup.strip() != primary.strip()
     )
     if is_explicit_correction and primary.strip():

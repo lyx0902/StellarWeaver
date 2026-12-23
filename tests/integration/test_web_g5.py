@@ -481,14 +481,20 @@ def test_team_access_quotas_audit_and_report_exports(engine, tmp_path: Path):
         patch = get("owner", route + "/patch")
         assert patch.status_code == 200 and "+one\n" in patch.text
         assert get("teammate", route + "/patch").status_code == 404
+        assert get("owner", route + "/export?format=markdown").status_code == 409
         assert post("admin", route + "/cancel", {}).status_code == 204
         assert get("owner", route + "/events").status_code == 200
+        assert get("teammate", route + "/export?format=markdown").status_code == 404
+        exported = get("owner", route + "/export?format=markdown")
+        assert exported.status_code == 200 and exported.headers["content-type"].startswith("text/markdown")
+        assert exported.headers["content-disposition"].endswith('.md"')
         audit = get("admin", "admin/audit").json()
         assert {(row["name"], row["action"]) for row in audit} >= {
             ("Owner", "run.submit"),
             ("Operator", "approval.approve"),
             ("Operator", "run.cancel"),
             ("Owner", "report.read"),
+            ("Owner", "run.export"),
         }
         assert get("other_project", "admin/audit").json() == []
 

@@ -34,6 +34,7 @@ from stellarweaver.web.delivery import (
 )
 from stellarweaver.web.history import capture_workspace
 from stellarweaver.web.isolation import saved_worktree
+from stellarweaver.web.model_recovery import RetryGuard, local_report
 from stellarweaver.web.review import candidate
 from stellarweaver.web.run_receipt import read_run_receipt
 
@@ -99,6 +100,7 @@ class PgJournal:
         self.claim = claim
         self.connection_interrupted = False
         self.model_request_failed = False
+        self.retry_guard = RetryGuard()
         self._keys = {"tenant": tenant, "session": session_id, "run": run_id}
 
     @contextmanager
@@ -167,6 +169,7 @@ class PgJournal:
         return event
 
     def append_event(self, kind: str, payload: JSONDict) -> AgentEvent:
+        payload = self.retry_guard.observe(kind, payload)
         try:
             with self.execution_scope() as conn:
                 if (
@@ -200,7 +203,7 @@ class PgJournal:
         except QuotaReached as exc:
             self.model_quota_exhausted = True
             raise BudgetExceeded("WEEKLY_MODEL_QUOTA") from exc
-        if kind in {"model.started", "model.failed", "model.completed"}:
+        if kind in {"model.started", "model.failed", "model.completed"} and not payload.get("purpose"):
             self.model_request_failed = kind == "model.failed"
         return event
 
@@ -266,7 +269,7 @@ class PgJournal:
         for row in reversed(rows):
             resolved = resolved_map.get(row["run_id"])
             raw_answer = (
-                resolved.effective_continuation()
+                resolved.effective_continuation(limit=12000)
                 if resolved is not None
                 else (row["fallback_answer"] or "")
             )
@@ -521,6 +524,8 @@ class PgJournal:
         if self.connection_interrupted:
             with self.execution_scope() as conn:
                 return self.interrupt(conn, "WORKER_CONNECTION_LOST")
+        if event_type == "run.failed" and self.retry_guard.stopped:
+            outcome = {**outcome, "error_code": "MODEL_RETRY_LIMIT", "failure_phase": "model"}
         if event_type == "run.failed" and "error_code" not in outcome:
             outcome = {
                 **outcome,
@@ -743,6 +748,10 @@ class PgJournal:
                     force_unsafe=True,
                 )
             request = None
+        if event_type == "run.failed":
+            summary_text = local_report(outcome, report, direct=self.direct, isolated=self.isolated)
+            if summary_text:
+                outcome = {**outcome, "local_report": summary_text}
         if (
             conn.execute(
                 text("""

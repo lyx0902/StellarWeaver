@@ -756,6 +756,8 @@ def snapshot(
                 r.cancel_requested,r.inputs_closed,r.outcome,r.report IS NOT NULL AS has_report,
                 r.writeback-'before'-'after' AS writeback,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
+                CASE WHEN r.status='failed' AND NOT (r.outcome ? 'local_report')
+                    AND r.outcome->>'error_code'='MODEL_REQUEST_FAILED' THEN r.report END AS failure_report,
                 s.workspace_id,s.isolated,s.direct_edit,s.next_seq AS through_seq,j.state AS job_state,
                 s.title AS thread_title,
                 r.continuation,r.review IS NOT NULL AS is_review,r.skills,(r.undo IS NOT NULL) AS is_undo,
@@ -774,6 +776,15 @@ def snapshot(
         if row is None:
             return None
         result = {**row, **{k: str(row[k]) for k in ("run_id", "session_id", "workspace_id")}}
+        failure_report = result.pop("failure_report", None)
+        if failure_report and not row["is_review"] and not row["is_undo"]:
+            from stellarweaver.web.model_recovery import local_report
+
+            summary = local_report(
+                row["outcome"], failure_report, direct=row["direct_edit"], isolated=row["isolated"]
+            )
+            if summary:
+                result["outcome"] = {**row["outcome"], "local_report": summary}
         if (row["status"] == "blocked" and (row["outcome"] or {}).get("reason") == "User denied this invocation"
                 and conn.execute(text("""
                     SELECT 1 FROM sw.operations o WHERE o.run_id=:id AND o.tool_name='run_command'

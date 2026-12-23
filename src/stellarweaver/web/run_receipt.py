@@ -288,7 +288,7 @@ def public_receipt_event(kind: str, payload: JSONDict) -> JSONDict | None:
             "divergence_kind",
         )
     if kind == "model.retry_scheduled":
-        return _pick(payload, "after_request_index", "delay_seconds", "next_retry_index", "purpose")
+        return _pick(payload, "after_request_index", "delay_seconds", "next_retry_index", "purpose", "run_retries", "run_retry_limit")
     return None
 
 
@@ -336,6 +336,7 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
     accounting = []
     partial = False
     tail_refreshes = 0
+    failed_input = {"reported": 0, "estimated": 0}
     in_gate_followup = False
     followup_stats: JSONDict = {
         "count": 0,
@@ -435,6 +436,9 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             counts[kind] += 1
         if kind in {"model.completed", "model.failed"}:
             accounting.append(payload)
+            if kind == "model.failed":
+                source = "estimated" if payload.get("input_estimated", payload.get("estimated", True)) else "reported"
+                failed_input[source] += _amount(payload.get("input_tokens")) or 0
             if in_gate_followup:
                 in_tok = _amount(payload.get("input_tokens"))
                 out_tok = _amount(payload.get("output_tokens"))
@@ -458,6 +462,8 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             cache_reported += 1
             cache_covered_input += in_tok
             cache_hit_total += hit_tok
+    if counts["model.failed"]:
+        details["failed_input"] = failed_input
     details["cache_efficiency"] = {
         "reported_requests": cache_reported,
         "total_requests": requests,

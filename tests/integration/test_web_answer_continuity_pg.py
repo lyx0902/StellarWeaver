@@ -16,6 +16,7 @@ pytest.importorskip("fastapi")
 from sqlalchemy import text  # noqa: E402
 
 from stellarweaver.domain import Message  # noqa: E402
+from stellarweaver.providers.base import ProviderError  # noqa: E402
 from stellarweaver.web import db, run_export  # noqa: E402
 from stellarweaver.web.identity import Access, Member  # noqa: E402
 from stellarweaver.web.journal import PgJournal  # noqa: E402
@@ -45,6 +46,43 @@ def pg_workbench():
 
 def _sha(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_model_retry_stop_is_persisted_and_exported_separately(pg_workbench, tmp_path):
+    engine, tenant, owner, workspace, _ = pg_workbench
+    ids, _ = db.submit(engine, tenant, workspace, str(uuid4()), "继续", "fake", member=owner)
+    journal = PgJournal(engine, tenant, ids["session_id"], ids["run_id"], tmp_path, tmp_path / "state")
+    from stellarweaver.policy import PolicyEngine
+    from stellarweaver.providers.fake import FakeModel
+    from stellarweaver.runtime.loop import Agent
+    from stellarweaver.tools.registry import ToolRegistry
+
+    def unavailable(_request):
+        raise ProviderError("private", retryable=True, status_code=429)
+
+    model = FakeModel(callback=unavailable)
+    agent = Agent(
+        model,
+        ToolRegistry(tmp_path, PolicyEngine("read-only", workspace=tmp_path)),
+        store=journal,
+        max_retries=8,
+        retry_base_seconds=0,
+    )
+    outcome = await agent.run("继续")
+    assert outcome.run_status == "failed" and len(model.requests) == 5
+    snap = db.snapshot(engine, tenant, ids["run_id"], Access((workspace,), owner, owner))
+    assert snap and snap["status"] == "failed" and not snap["final_text"]
+    assert snap["outcome"]["error_code"] == "MODEL_RETRY_LIMIT"
+    assert "模型请求未完成" in snap["outcome"]["local_report"]
+    with db.scoped(engine, tenant) as conn:
+        bundle = run_export.build(conn, snap)
+        retries = conn.execute(text("""
+            SELECT count(*) FROM sw.events WHERE run_id=:id AND event->>'type'='model.retry_scheduled'
+        """), {"id": ids["run_id"]}).scalar_one()
+    assert retries == 4
+    markdown = run_export.render(bundle, "markdown")
+    assert "任务未完成" in markdown and "模型请求未完成" in markdown and "private" not in markdown
 
 
 def test_legacy_sample_a_to_blocked_runs_to_sample_b_continuity_and_immutability(

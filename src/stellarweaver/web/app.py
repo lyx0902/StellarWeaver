@@ -350,6 +350,8 @@ def public_event(event: JSONDict) -> JSONDict:
             key: payload[key]
             for key in (
                 "request_index",
+                "run_retries",
+                "run_retry_limit",
                 "context_window_tokens",
                 "input_tokens",
                 "input_estimated",
@@ -486,6 +488,7 @@ def public_event(event: JSONDict) -> JSONDict:
                 "recovery",
                 "answer_selection",
                 "system_supplements",
+                "local_report",
             )
             if k in payload
         }
@@ -1592,7 +1595,7 @@ def create_app(
 
     @app.get("/api/v1/runs/{run_id}/export")
     async def export(
-        run_id: UUID, format: Literal["json", "html"] = "json", p: Principal = require_principal
+        run_id: UUID, format: Literal["json", "html", "markdown"] = "json", p: Principal = require_principal
     ) -> Response:
         row = await lookup(p, run_id)
         if row["status"] == "active":
@@ -1619,9 +1622,9 @@ def create_app(
             raise HTTPException(413, "本轮记录超过导出大小上限。") from exc
         return Response(
             output,
-            media_type="application/json" if format == "json" else "text/html",
+            media_type={"json": "application/json", "html": "text/html", "markdown": "text/markdown"}[format],
             headers={
-                "Content-Disposition": f'attachment; filename="stellarweaver-{run_id}.{format}"'
+                "Content-Disposition": f'attachment; filename="stellarweaver-{run_id}.{"md" if format == "markdown" else format}"'
             },
         )
 
