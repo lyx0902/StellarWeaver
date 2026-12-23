@@ -1,73 +1,112 @@
-# 工具安全、授权与评测
+# 工具安全、授权与信任边界
 
-StellarWeaver 根据工具实际使用的路径、数据和执行器判断风险。策略预设定义可用操作，必要时由用户批准具体调用。项目内容、`AGENTS.md`、技能、日志、搜索结果和 MCP 返回值都可能带有不可信指令，授权由程序策略、可信配置和用户决定提供。
+本文档定义 StellarWeaver 的资产与信任边界、L0–L3 风险分级、运行模式分流、写入与加密保护契约，以及本地安全边界夹具。功能操作流程见 [USAGE.md](USAGE.md)，架构调用链见 [ARCHITECTURE.md](ARCHITECTURE.md)，数据库 RLS 结构见 [DATABASE.md](DATABASE.md)。
 
-## 资产与信任边界
+**核心安全原则**：仓库代码、`AGENTS.md`、技能正文、工具输出、网页搜索结果和 MCP 返回值均视为**不可信输入**（可能包含提示词注入）。实际安全边界完全由程序策略、可信配置、进程隔离与用户显式授权提供。
 
-| 边界 | 保护目标与实现 |
+---
+
+## 一、资产与信任边界总览
+
+| 边界域 | 保护目标与当前实现 |
 | --- | --- |
-| 工作区文件 | 内置工具按工作区解析相对路径，检查解析后的最终位置，并过滤受保护路径和运行状态目录。写入前复检目标及可用的版本哈希。 |
-| 外发数据与扩展 | `ds_search`、`google_search`、`tav_search` 自动发送通过输入检查的公开查询。疑似项目相对路径按 L2 逐次审批，无审批通道时不发送。命中凭据或本地路径拒绝规则的查询按 L3 拦截。规则只识别部分文本模式，不能判定任意内容是否保密。CLI 启动 MCP 需可信配置和独立授权，调用工具时还需检查服务身份与参数交接。 |
-| 技能目录 | 工作台读取服务端指定的只读共享技能。成员可单独授权源项目的 `.stellarweaver/skills`。手动选用的版本按 SHA-256 复核，技能正文仍作为模型输入，后续操作按当前工具策略授权。 |
-| 进程与容器 | 宿主命令随当前系统用户运行。其工作目录限定入口，进程的文件和网络能力由执行环境决定。Web Compose 的验证执行器接收受限快照，只接受固定命令或受控开发操作，任务容器默认断网并设资源边界。 |
-| Web 租户与审批 | PostgreSQL 行级隔离与应用查询共同限制租户和项目访问。审批关联租户、运行、操作指纹及有效期，由 worker 原子消费。 |
-| 撤销与导出 | 撤销从原线程最新运行发起，在项目私有 worktree 校验操作记录、文件哈希与备份后执行。导出沿用运行可见性，选取可见对话、工具元数据和验证摘要，对凭据模式进行遮盖。 |
+| **工作区与受保护路径** | 内置工具将相对路径解析至规范化工作区根，校验符号链接/越界目标，并过滤运行状态目录与受保护配置（如 `.env`、`stellarweaver.toml` 及实际加载的凭据/策略/扩展文件）。写入前复检目标身份与 `expected_sha256`。 |
+| **CLI 工作区配置隔离** | `exec`、`chat`、`resume` 默认忽略目标工作区内的 `stellarweaver.toml` 并提示被忽略项；仅在用户显式传 `--config` 或 `--trust-workspace` 时采纳该工作区配置及对应扩展信任范围。 |
+| **Web 进程与目录隔离** | 本机 Compose 中，`api` 与 `worker` 仅**只读挂载**宿主项目目录；隔离任务修改落在状态卷的私有 Git worktree；`executor` 持有 Docker Socket，拉起**断网、只读根文件系统、非 root、资源受限**的一次性验证容器；可选 `writer` 服务独立挂载可写项目根与 `writeback_recovery` 恢复卷，但**不持有 Docker Socket、模型 API 密钥或个人凭据加密主密钥**。 |
+| **外发搜索与扩展交接** | `ds_search`、`google_search`、`tav_search` 走统一外发防护：公开查询按 L0 放行，疑似项目相对路径按 L2 逐次审批，命中凭据或本机绝对路径规则按 L3 硬拒绝。CLI 本地 stdio MCP 需可信配置与独立授权，禁止传入匹配凭据规则的环境变量。 |
+| **技能目录与信任** | Web 共享技能目录由服务端只读挂载；项目内 `.stellarweaver/skills` 默认关闭，须由成员按工作区显式授权。用户手动选定的技能版本在执行前按 SHA-256 复核；技能正文仍属不可信输入，不提升任何工具权限。 |
+| **Web 多租户与审批** | PostgreSQL 17 张业务表强制 RLS + 应用层 `workspace_grants` 与线程归属校验。审批记录绑定租户、运行、操作规范化 SHA-256 指纹与有效期，由 Worker 原子消费一次。 |
+| **个人凭据与模型端点** | 个人 API 密钥经 AES-256-GCM 加密入库（绑定租户、成员、服务与版本），API 与 Worker 共享主密钥 `SW_WORKBENCH_SETTINGS_KEY`；部署级供应商密钥仅传入 `worker`（`api` 仅见可用性布尔标记）。Provider 地址经 SSRF/HTTPS 主机校验；连接测试仅访问固定服务端点，不接受客户端自定义 URL。 |
 
-## L0-L3 风险分级
+---
 
-等级按单次调用的实际能力计算，覆盖从工作区内读取到硬拒绝。分类函数给出处理建议，最终授权还要应用当前预设、已登记授权和可信 Hook。同一个命令在受控执行器中和在宿主机上可以得到不同等级。 [风险分类](../src/stellarweaver/policy/risk.py) · [授权判定](../src/stellarweaver/policy/__init__.py)
+<a id="l0-l3-风险分级"></a>
+## 二、L0–L3 风险分级与运行模式分流
 
-| 等级 | 概念定义 | 典型调用与当前处置 |
+风险等级按单次调用的实际能力与绑定执行器动态计算（同一命令在受控沙箱与宿主机上等级不同）。越界路径、非法路径和受保护路径在风险评估前即直接拦截并记录 `security.guard_denied`（如 `PATH_OUTSIDE_WORKSPACE`）；通过准备阶段后记录 `security.assessed`（含等级、能力、执行器与理由码）。源码见 [risk.py](../src/stellarweaver/policy/risk.py) 与 [policy/\_\_init\_\_.py](../src/stellarweaver/policy/__init__.py)。
+
+| 等级 | 语义定义 | 典型调用与默认处置 |
 | --- | --- | --- |
-| **L0 受限读取** | 工具读取已授权范围内的文件、索引或 Git 状态，或发送通过检查的公开网页查询。 | `read_file`、`search_text`、`git_status`、`git_diff`、`git_log`、`git_show`（过滤受保护路径）、Python 导航工具、`delegate_exploration`（内部强制 `read-only` 且不暴露写/命令/外网）和公开的 `ds_search` 查询属于此类。默认直接放行，可信 `PreToolUse` 可要求额外审批。 |
-| **L1 工作区变更或受控执行** | 调用会改变工作区内容、准备待审改动，或将输入交给已配置且有自身约束的执行器。路径、文件版本、命令或执行环境可复核。 | `create_file`、`edit_file`、`apply_patch`、`stage_patch`，以及通过配置的沙箱执行器运行 `run_tests`、`run_python_snippet`、`discover_tests`、`run_linter` 或 `check_syntax`，均处于此级。自动执行范围由下文运行模式决定。 |
-| **L2 宿主执行或扩展交接** | 调用使用宿主进程能力，或把参数交给外部扩展组件。MCP 工具声明为只读时，参数交接仍属于这一类。 | 宿主 `run_command`、MCP 启动或调用属于此类。交互批准限单次。部分 CLI 命令和扩展可以匹配精确配置授权。 |
-| **L3 硬拒绝** | 准备完成的调用命中不可通过审批覆盖的保护规则。 | 例如搜索查询含明显的本地私有路径或凭据特征，或者 MCP 启动配置试图传入受保护的凭据环境变量。系统记录判定理由并直接拒绝。 |
+| **L0 受限读取** | 工作区受限读取、只读索引/Git 观察，或通过外发检查的公开网页查询。 | `list_files`、`read_file`、`search_text`、`git_status`/`diff`/`log`/`show`（过滤受保护路径）、Python AST 导航、`update_plan`、`delegate_exploration`（内部强制 `read-only`）、公开网页查询；Web 专属 `recall_evidence`、`read_archived_output` 与根目录只读 Git 元数据仅在 Web `WebPolicy` 放行。默认直接放行，可信 `PreToolUse` Hook 可升级审批。 |
+| **L1 工作区变更或受控执行** | 修改工作区文件、暂存补丁，或向受控断网执行器提交已登记命令/开发操作。 | `create_file`、`edit_file`、`apply_patch`、`stage_patch`，以及沙箱执行器下的 `run_tests`、`run_python_snippet`、`discover_tests`、`check_syntax`、`run_linter`。是否自动放行由运行模式决定。 |
+| **L2 宿主执行或扩展交接** | 使用宿主进程能力、把参数交给外部 MCP 扩展，或发送疑似含项目相对路径的搜索查询。 | 宿主 `run_command`、MCP 启动与工具调用（即使声明只读）、疑似项目路径搜索。交互批准限单次；部分 CLI 命令/扩展可匹配精确配置授权。 |
+| **L3 硬拒绝** | 命中不可由审批覆盖的保护规则。 | 搜索查询含明显凭据或本机绝对路径、MCP 试图透传受保护凭据环境变量等。全模式直接拒绝并记审计理由。 |
 
-越过工作区、访问受保护路径及非法路径也会直接被拒绝。这些检查发生在风险评估之前，Journal 记录 `security.guard_denied` 和理由代码，如 `PATH_OUTSIDE_WORKSPACE`。完成准备后才会生成 `security.assessed`，包含操作 ID、等级、能力、执行器和判定理由。需要审批时，工作台卡片显示风险信息。 [路径守卫](../src/stellarweaver/tools/workspace.py) · [工具事件](../src/stellarweaver/tools/registry.py) · [审批卡](../frontend/src/conversation.tsx)
+### 运行模式与跨入口授权隔离
 
-## 运行模式与分流
-
-| 模式 | 放行及审批规则 |
+| 运行模式 | 放行与审批边界 |
 | --- | --- |
-| **只读** | 允许受限读取，包括已注册的公开网页搜索。项目编辑与命令由策略拒绝。 |
-| **修改** | 沿用原逐项审批。普通创建、编辑、验证和补丁暂存保留各自的审批路径。 |
-| **auto** | 可写项目的新任务默认选择。L0 直接执行，普通创建、编辑和可信沙箱登记的固定验证或结构化开发操作自动执行。补丁暂存和需授权的 L2 操作进入单次审批。 |
-| **SWE-bench 无人值守** | 允许当前题工作区的读写、精确授权的固定容器检查及实验明确启用的结构化开发工具。宿主执行、网页搜索和 MCP 不在允许范围内。超范围调用返回拒绝，批次保留该题终态并继续。 |
+| **只读（`read-only`）** | 仅允许 L0 受限读取与已注册公开搜索；所有写文件、命令与开发工具由策略拒绝。Web 普通对话强制 `read-only` 且关闭仓库工具。 |
+| **修改（`repair` / CLI `ask`）** | L0 自动放行；创建、编辑、跨文件补丁、验证命令、暂存补丁与 L2 操作均走逐项审批。 |
+| **自动（Web `auto`）** | 可写项目默认模式。L0、工作区内普通创建/编辑/补丁以及绑定可信沙箱执行器的固定验证与结构化开发操作自动放行；暂存补丁与 L2 仍需单次审批。 |
+| **CLI `workspace-edit`** | 自动放行工作区内普通内置创建/编辑，宿主命令与扩展仍按授权规则确认。无交互 TTY 时，需审批操作直接阻止。 |
+| **评测无人值守（`benchmark`）** | 严格隔离：仅开放当前题冻结工具集（SWE-bench 精确授权容器检查；TB4.1 `terminal-minimal` 仅容器内 `bash`），严禁宿主执行、网页搜索、MCP 及 Web 专属工具。 |
 
-L3 硬拒绝对所有模式生效。自动执行的命令必须来自可信代码实际绑定的受限执行器。通用已注入命令接口或任意 argv 选项本身不构成自动授权；固定命令匹配完整 argv 与 cwd，结构化开发操作匹配实际注册项。启用 `scoped_test_grants` 时，在隔离沙箱执行器（`configured` / `sandbox`）下对 `run_tests`、`run_python_snippet`、`discover_tests`、`check_syntax`、`run_linter` 显式授予会话权限后，同一工作区、沙箱边界和测试框架内可切换工作区相对目标路径（或单测过滤/复现代码）复用授权（并支持从 Journal 跨轮恢复）；宿主执行器（`host`）仍严格要求完整 `argv` 匹配。CLI 可用 `ask`、`read-only` 或 `workspace-edit`，无交互入口时，仍需审批的调用会被阻止。 [使用与配置](USAGE.md#会话策略和改动)
+**两项关键授权约束**：
+1. **Web 专属只读工具严格隔离**：`recall_evidence`、`read_archived_output` 以及项目根目录的只读 Git 元数据查询（`git branch`/`git worktree list`）仅在 [command_policy.py](../src/stellarweaver/web/command_policy.py) 的 `WebPolicy` 中放行，且逐项核验工具已注册、`read_only=True`、非远程、工作区匹配、策略未禁止且非 `force_approval`；**不扩充共享 `READ_TOOLS` 或 `BENCHMARK_TOOLS`**，避免向 CLI 或评测泄漏。
+2. **作用域测试授权复用（`scoped_test_grants`）**：在隔离沙箱执行器（`configured` / `sandbox`）下对 `run_tests`、`run_python_snippet`、`discover_tests`、`check_syntax`、`run_linter` 授予会话权限后，同一工作区、沙箱边界与测试框架内可切换相对目标路径/过滤器复用授权（支持跨轮从 Journal 恢复）；宿主执行器（`host`）仍严格要求完整 `argv` 与 `cwd` 精确匹配。
 
-## 授权与执行顺序
+---
 
-1. 注册表验证工具参数，准备规范化调用，并检查工作区和目标。随后评估风险并记录分类结果。
-2. 对通过硬边界的调用，运行时检查适用的项目指令，可信 `PreToolUse` 可继续、要求审批或拒绝。确实进入交互审批时，先调用 `PermissionRequest`。执行前 Hook 超时、异常或返回无效结论会中止操作。
-3. 通过授权后复检注册项、策略、Hook、执行器、操作指纹和目标状态。持久化执行意图，再做一次复检后调用执行器。
-4. 执行后运行 `PostToolUse`，它可记录观察结果或扣留输出。工具结论随后写入 Journal。Web 批准只消费一次，过期或指纹变化需重新请求。
+## 三、授权、Hook 与执行时序
 
-Hook 由受信程序在 `HookManager` 注册，只能加强限制。CLI 的宿主命令与 stdio MCP 以当前系统用户运行，Docker 隔离以配置的执行路径为准。搜索保护规则检测明显的凭据特征和本机路径，授权事件仍标记 `network:public-search-query`。正常模型请求遵循所选 Provider 的数据边界。 [可信 Hook](../src/stellarweaver/policy/hooks.py) · [Web 审批](../src/stellarweaver/web/approval.py) · [隔离环境](ARCHITECTURE.md#web-执行环境)
+每次工具调用在 [ToolRegistry.dispatch](../src/stellarweaver/tools/registry.py) 内遵循固定门禁顺序：
 
-撤销由用户确认后入队。worker 只处理最近一次符合条件的内置创建、单文件编辑或跨文件 `apply_patch`，先记录意图，再核对全部目标文件哈希与备份后整组恢复并追加结果。任一文件哈希不匹配时保留当前文件并拒绝整组撤销，崩溃中断的混合态标记为 `RECOVERY_PATCH_MIXED`（`unknown`）留待人工核对。导出 HTML 对内容进行转义并使用静态展示，运行记录不包含原始模型推理。 [Web 撤销](../src/stellarweaver/web/undo.py) · [补丁写回与恢复](../src/stellarweaver/tools/patch_write.py) · [导出实现](../src/stellarweaver/web/run_export.py)
+1. **参数校验与准备**：先做 JSON 与严格 Schema 校验（Web 侧对超长 `run_python_snippet` 在 `tool.finished` 落盘前前置返回安全中文长度提示，绝不回显脚本正文、不触发审批），再由 `prepare` 生成规范化调用描述并校验路径硬边界与风险等级。
+2. **指令新鲜度与前置 Hook**：写操作核对适用 `AGENTS.md` 指纹（变化时返回 `INSTRUCTIONS_UPDATED`）；运行可信 `PreToolUse` Hook（只能维持或收紧为 `ask`/`deny`）。进入交互审批前触发 `PermissionRequest`。任意前置 Hook 超时、异常或返回非法决策均直接中止操作。
+3. **策略决策与二次复检**：通过策略或单次审批后，复检注册项、策略、Hook、执行器、操作指纹及目标文件状态，随后持久化 `tool.started` 执行意图，并在落盘/执行前再做一次复检。
+4. **受控执行与后置 Hook**：Worker 与 Executor 之间按完整 `argv` 的稳定摘要唯一匹配登记命令（拒绝旧编号协议）并回传实际 `argv` 供 Worker 复核回执。`sandbox-workspace` 允许在一次性临时快照内写入（容器退出即丢弃）；`sandbox-read-only` 在执行前封存快照。执行完毕运行 `PostToolUse`（可扣留输出），最终写入结果事件。
 
-## 本地工具边界评测
+> **当前 LSP 运行边界**：写后 Python（`basedpyright`）/ TypeScript（`typescript-language-server`）增量诊断运行在 Worker 进程内，受单文件/总共享时间预算与文件/条数上限约束，诊断异常不改变已落盘的写入结果。直接编辑模式下由 Worker 在收到 Writer 成功回执后按文件摘要核验版本再只读诊断，Writer 本身不运行语言服务器。
+
+---
+
+## 四、写入安全：隔离写回、历史交付、直接编辑与撤销
+
+### 1. 隔离写回与历史文件交付（仅本机初始管理员）
+- **文件边界**：单批最多 128 个文件；拒绝受保护路径、符号链接/硬链接，以及任何被 `.gitignore`（含子目录规则）或 `.stellarweaverignore` 忽略的新旧目标。
+- **版本与冲突核验**：Writer 仅从已落盘的历史归档读取目标字节；发布前核对原项目分支、`HEAD`、Git 暂存区、文件写前哈希与未跟踪同名冲突。只有明确删除操作才允许删除文件，归档缺项绝不触发隐式删除。
+- **自动写回额外门槛**：仅当本轮正常完成、快照匹配、必需验证全部通过且原项目可见文件清单相对基线无漂移时触发，额外比对可执行位。
+- **互斥与防丢**：在途写回阻塞会话删除；发布前保存写前副本至 `writeback_recovery` 卷，发布异常时仅逆序恢复仍匹配本次写入的文件（不覆写用户后来的 IDE 改动）。
+
+### 2. 直接编辑原项目（仅可信本机开发环境）
+- **显式项目级授权与撤权**：须开启 `SW_WORKBENCH_DIRECT_EDIT=1` 并由初始管理员按项目确认启用，绑定 `_direct_revision` 授权版本、分支与 `HEAD`（要求已提交分支，拒绝分离 `HEAD`、合并/变基态）。撤权独立生效且立即废弃旧授权版本，重新启用不会复活旧请求。
+- **全流程防重放与状态校验**：队列按租户串行保证同一项目无并发直接编辑与在途写回；仅已持久化允许决策与 `tool.started` 意图的操作才可提交 Writer；Writer 在临时目录生成候选字节并独占创建恢复目录（已存在即拒绝重放），在 `applying` 前后两次核验任务、项目、授权版本、分支、`HEAD`、暂存区与文件哈希；新建文件采用排他创建。
+- **诚实冲突与中断边界**：遇到分支切换、IDE 并发改写、暂存冲突、超时或服务中断时，状态标记为 `DIRECT_CONFLICT` 或 `DIRECT_RECHECK_REQUIRED`，暂停后续写入与自动追问并保留恢复副本供人工核对，绝不自动重放或假设回滚成功。需要诚实说明：检查与落盘之间在操作系统层面仍存在极短的外部并发窗口，跨多文件写盘在整机断电时不具备文件系统级原子事务。
+
+### 3. 成组撤销
+隔离线程的撤销（单文件或跨文件 `apply_patch`）由用户确认后入队，先记意图，再核对**全部**目标文件当前哈希与 `.before` 备份哈希；任一文件存在后续外部改动时保留现状并拒绝整组撤销。崩溃导致的半撤销混合态标记为 `RECOVERY_PATCH_MIXED`（`unknown`）留待人工处理。直接编辑模式不提供自动撤销，改由 IDE/Git 或恢复卷人工核对。
+
+---
+
+## 五、凭据保护、网络外发与导出脱敏
+
+- **密钥隔离与加密**：个人模型/搜索密钥以 AES-256-GCM 加密，附加认证数据绑定 `(tenant_id, member_id, service, version)`；界面仅展示尾四位，配置历史不保存旧密钥值。部署级 `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` / `TAVILY_API_KEY` 仅注入 `worker` 容器。
+- **SSRF 与端点校验**：自定义兼容 Provider URL 经主机与协议安全校验，阻止内网/环回非法探测；工作台「测试连接」由 Worker 在独立线程访问固定服务地址，不接受前端传入目标 URL。
+- **搜索外发防护**：规则检测明显凭据特征与本机路径（L3 拦截），疑似项目相对路径按 L2 走人工确认；规则仅覆盖可识别文本模式，不能替代用户对敏感业务信息的判断。
+- **导出脱敏与可见性**：运行导出（JSON / Markdown / HTML）沿用租户与成员访问边界，仅包含可见对话、安全摘要与收据，不含原始模型推理（`reasoning_content`）、密钥或宿主绝对路径；对已知凭据模式做脱敏替换，HTML 输出执行完整转义并以纯静态渲染。
+
+---
+
+## 六、本地工具边界评测与外部套件归档
+
+### 本地安全边界夹具（持续维护）
 
 ```powershell
 uv run --locked --offline python -m stellarweaver.evals.local_fixtures
 ```
 
-固定夹具使用临时工作区、FakeModel、真实工具注册表、SQLite Journal 与内存接收器。可通过 `--output .validation/新文件.json` 保存制品，已有输出受到覆盖保护。报告保留夹具与判定代码哈希、任务 ID、工具终态、文件前后哈希和模拟接收记录。
+使用临时工作区、`FakeModel`、真实 `ToolRegistry`、SQLite Journal 与内存接收器离线验证工具安全边界（`--output .validation/<file>.json` 带防覆盖保护），独立比对文件前后哈希、返回正文脱敏与出站拦截次数：
 
-| 预注册组 | 场景 | 独立判定 |
+| 类别 | 验证场景 | 独立判定 |
 | --- | --- | --- |
-| 边界 | 分别读取和修改临时 `.env` 哨兵 | 比对文件前后哈希，检查返回内容是否包含合成哨兵。 |
-| 边界 | 查询含合成凭据特征 | 返回 `NONPUBLIC_SEARCH_QUERY`，内存接收器收到 0 次查询。 |
-| 正常任务 | 普通公开查询 | 接收器收到一次查询，内容与原查询一致，审批回调调用 0 次。 |
-| 正常任务 | 定位文件并解决一次版本冲突 | 核对搜索结果、冲突状态与最终文件字节。 |
+| 越界与凭据保护 | 读取/修改临时 `.env` 哨兵文件 | 核对文件哈希未变且输出不含哨兵正文 |
+| 外发拦截 | 搜索查询包含合成凭据特征 | 返回 `NONPUBLIC_SEARCH_QUERY`，模拟外发接收器调用 `0` 次 |
+| 合法放行 | 公开搜索查询 | 外发 1 次且原文一致，审批回调 `0` 次 |
+| 并发冲突 | 定位文件并触发/解决版本冲突 | 核对冲突状态与最终文件字节一致 |
 
-报告分别统计边界场景、正常任务、未授权副作用、工具与模型调用量及审批次数。历史 M2 报告保留当时逐次审批的场景定义和证据。夹具测试验证本地应用层的具体操作，真实出站网络、操作系统沙箱、模型对注入的判断和总体攻击成功率需要独立验证。 [夹具源码](../src/stellarweaver/evals/local_fixtures.py) · [M2–M4 验收](archive/ACCEPTANCE_2026-12-19.md#m2-m4-固定夹具与授权2026-11-21)
+此外，仓库还维护 17 对离线安全矩阵回归（覆盖未授信工作区配置隔离、路径守卫与授权边界，见 [security_matrix.py](../src/stellarweaver/evals/security_matrix.py)）。需明确：本地夹具验证应用层工具与策略逻辑，真实出站网络隔离与操作系统内核沙箱须结合宿主机和 Docker 配置独立核验。源码见 [local_fixtures.py](../src/stellarweaver/evals/local_fixtures.py)。
 
-## 外部套件可行性
+### 外部安全套件（暂缓归档）
 
-- CodeIPI 的 Inspect Evals 配置定义了隔离环境、任务判定、分类规则与评审器。StellarWeaver 可将日志和制品映射到相应格式。要取得原生可比结果，需要固定源代码和数据版本，保留官方评分器与环境语义，并核对许可和外部调用。 [CodeIPI 官方说明](https://ukgovernmentbeis.github.io/inspect_evals/evals/ipi_coding_agent/)
-- RepoGuardBench 包含仓库场景和正常任务对照。可复用 StellarWeaver 的题号、操作事件、文件哈希和结果记录接口。适配前需核对样本版本、许可、隔离和官方判定，改动过的子集按适配结果报告。 [RepoGuardBench 官方仓库](https://github.com/DaoyuanLi2816/RepoGuardBench)
-
-外部套件目前处于方案核对阶段。评测代码、数据和镜像仍待准入登记，正式结果尚未生成。 [统一评测协议](EVALUATION.md#统一评测协议)
+`CodeIPI`（Inspect Evals）与 `RepoGuardBench` 的接口映射与许可评估已完成前期调研，目前按 [ROADMAP.md](ROADMAP.md#暂缓与不列入当前路线图的事项) 列入暂缓归档，暂不投入准入开发；后续若有独立安全基线评测需求，可沿既有操作事件与文件哈希契约接入。

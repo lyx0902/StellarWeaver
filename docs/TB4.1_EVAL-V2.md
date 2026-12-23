@@ -12,7 +12,7 @@
 | 耗时与费用 | 端到端 15 小时 1 分 19 秒。按实报用量和标准价估算 $18.57，其中 Critic 约 $9.09 |
 | 阶段决定 | 以本批为工程基线，暂停新增付费评测，优先利用已保存的轨迹做离线回归 |
 
-[历史评测记录 V1](TB4.1_EVAL.md) · [任务子集与外部标杆](TB4.1_SUBSET.md) · [评测运行器指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系)
+[历史评测记录 V1](archive/TB4.1_EVAL.md) · [任务子集与外部标杆](TB4.1_SUBSET.md) · [评测运行器指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系)
 
 ## 1. 评测配置冻结
 
@@ -83,7 +83,7 @@
 
 本地结果取自每题的 `result.json`、`verifier/ctrf.json`、`agent/trial-report.json` 与 `agent/critic/`。CTRF 一栏为同一题内通过的检查数和检查总数。每题在批次中权重相等，检查数不参与跨题加权。表中请求数包含失败请求，工具调用数包含主 Agent 和 Critic。SW 和 CC 分别指 StellarWeaver 和 Claude Code。
 
-外部 1214 列沿用本报告首版从 [Harbor Hub 的 Claude Code 条目](https://hub.harborframework.com/orgs/terminal-bench/datasets/terminal-bench/latest/leaderboards/4-1-0/entries/fe3fac44-d90e-4dcb-a1dd-9067af9ad5a1?tab=results) 摘录的结果（`claude-code@2.1.346`，`max`）。本次复核确认了总榜和表内加总，未能重新读取条目的逐次明细。1017 列来自 [V1 归档](TB4.1_EVAL.md)，依次为 StellarWeaver 首轮、Ante 0.3.5、Claude Code。P、F 代表通过、失败。B、W 分别表示阻断级发现和警告。
+外部 1214 列沿用本报告首版从 [Harbor Hub 的 Claude Code 条目](https://hub.harborframework.com/orgs/terminal-bench/datasets/terminal-bench/latest/leaderboards/4-1-0/entries/fe3fac44-d90e-4dcb-a1dd-9067af9ad5a1?tab=results) 摘录的结果（`claude-code@2.1.346`，`max`）。本次复核确认了总榜和表内加总，未能重新读取条目的逐次明细。1017 列来自 [V1 归档](archive/TB4.1_EVAL.md)，依次为 StellarWeaver 首轮、Ante 0.3.5、Claude Code。P、F 代表通过、失败。B、W 分别表示阻断级发现和警告。
 
 | # | 任务 | V2 | CTRF | CC 1214（5 次） | 1017（SW / Ante / CC） | Agent 耗时 | 请求/工具（失败/压缩） | 缓存 | 标准价估算 | 审查与结果 |
 |---:|---|:---:|:---:|:---:|:---:|---:|---:|---:|---:|---|

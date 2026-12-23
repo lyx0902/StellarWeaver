@@ -1,47 +1,34 @@
 # StellarWeaver 项目文档
 
-StellarWeaver 是一个本地 Coding Agent。它根据任务读取代码、提出并执行经授权的变更、运行项目检查并交付可审阅的结果。命令行 CLI 和浏览器工作台共用 Python Agent 循环，分别提供终端自动化与可交互的任务管理。
+StellarWeaver 是一个本地 Coding Agent Harness，通过共享 Python Agent 运行时同时驱动终端 CLI 与 Docker 化 Web 工作台，完成代码阅读、受控修改、隔离验证与可审计交付。
 
-## 当前能力
+## 当前能力总览
 
-| 能力 | CLI | Web 工作台 |
+| 能力维度 | CLI | Web 工作台 |
 | --- | --- | --- |
-| 模型与交互 | `chat` 交互（含并发 `/steer`、`/queue`、`/unqueue`、`/cancel` 与审批焦点协调）、`exec` 单次运行、流式输出、JSONL；支持 DeepSeek 与离线 FakeModel。 | 按轮流式回复与实时任务计划（`update_plan`），支持运行中「立即补充」与「排队追问」、模型与思考档位选择器（DeepSeek Flash / Gemini 4 Neon / Gemini Helium，含退役模型保护）及独立普通对话。 |
-| 项目操作与导航 | 枚举、读取、搜索、AST 符号与引用导航（含预筛与缓存）、多处 `edit_file`、`apply_patch` 跨文件写回、4 路只读并发、只读探索子 Agent、执行命令与 Git 差异。 | 在选定项目中运行只读或修复任务；侧栏按工作区组织会话并支持归档与删除；与 CLI 共用导航、写回、探索工具及 1.5s 有界实时 Diff 聚合。 |
-| 权限与预算 | 只读、询问与工作区编辑策略；默认忽略未授信工作区 TOML（`--config`/`--trust-workspace`）；精确路径保护、L0–L3 风险授权与作用域测试授权复用。 | 可写项目默认 `auto`，可切换只读或修改；单次原子审批与行锁同步；默认每账户每 UTC 周 1 亿 token，今日统计按北京时间显示。 |
-| 测试、诊断与交付 | `/diff` 基线增量对照、写后 Python 语法检查与可选 Python/TS LSP 增量语义诊断、交卷需求复核、`/undo` 单文件与 `apply_patch` 成组撤销。 | 隔离验证（`SnapshotCache` 增量快照）、内置 Python/TS LSP 诊断与交卷需求复核、按块审阅、独立复验、目标分支预检、IDE 补丁交接及成组撤销。 |
-| 会话与恢复 | SQLite v3 会话与输入队列存储，支持列表、回放、导出与五类中断恢复判定。 | PostgreSQL 17 持久队列、17 表强制 RLS 与事件流；支持带证据续接、仅本轮忽略/从本轮清空、分页输出回查、G13 历史快照分叉、运行收据、离线回放 HTML 与独立联合备份演练。 |
-| 上下文与扩展 | 默认 200k 窗口（`long_horizon` 支持 512k/64k），实测校准预算、粘性前缀压缩、最近 2 轮原文保护、分目录 `AGENTS.md`、导入加权 RepoMap、Skills 与本地 stdio MCP。 | 默认 200k 并按轮保存窗口，共用上下文管线；普通对话默认跳过全局 Skills 目录扫描，项目模式支持自主加载与固定版本技能；支持 `ds_search`、`google_search`、`tav_search` 统一外发防护。 |
-| 身份、部署与评测 | 本机配置与当前操作系统用户权限；内置安全矩阵与跨版本评测行为一致性离线回归门禁（`eval_regression`）。 | 本机 Compose 账号密码登录与可选团队 OIDC；独立全页实验看板展示 Terminal-Bench 4.1（含 Critic 遥测与子测试）、SWE-bench Lite 与本地安全夹具。 |
+| 模型与交互 | `chat`（并发 `/steer`、`/queue`、`/unqueue`、`/cancel` 与审批焦点协调）、`exec`、`resume`、流式输出与 JSONL；支持 DeepSeek、兼容端点与离线 FakeModel。 | 按轮流式回复、模型等待计时与 429 重试倒计时、实时任务计划（`update_plan`）、运行中「立即补充」与「排队追问」、多模型与思考档位切换（DeepSeek Flash / Gemini 4 Neon / Gemini Helium，含退役模型保护）及独立普通对话。 |
+| 项目操作与导航 | 文件读写、AST 符号/引用/测试导航（含预筛缓存）、多处 `edit_file`、`apply_patch` 跨文件写回、4 路只读并发、只读探索子 Agent、命令执行与 Git 差异。 | 按项目分组管理线程，共用导航、写回、3 路滑动只读探索与 1.5s 有界实时 Diff；支持隔离补丁审阅复验、本机隔离写回、历史文件交付与受控直接编辑原项目。 |
+| 权限、预算与安全 | `read-only` / `ask` / `workspace-edit`；默认忽略未授信工作区 `stellarweaver.toml`（`--config`/`--trust-workspace`）；L0–L3 风险分级、作用域测试授权与 `SW_CLI_SOFT_BUDGET` 软预算。 | 可写项目默认 `auto`（可切只读/修改）；原子单次审批、个人/项目级设置与加密凭据、单任务软预算（70%/80%/95%/100% 提醒）、每账户 UTC 周额度及独立 `writer` 进程隔离。 |
+| 验收、诊断与恢复 | 写后 Python 语法与可选 LSP 增量诊断、终态验收摘要、`/diff` 与 `/undo` 成组撤销；SQLite v3 会话存储与中断协调。 | 统一主回答连续性保护与历史只读恢复、四档需求完成检查（`off`/`record_only`/`smart`/`strict`）、任务验收面板、模型失败本地摘要与一键续跑草稿、Markdown/JSON/HTML 导出；PostgreSQL 17（`g19_direct`，17 表强制 RLS）与独立联合恢复演练。 |
+| 上下文与扩展 | 默认 200k 窗口（长程预设 512k/64k）、实报校准预算、粘性前缀压缩、最近 2 轮原文保护、`evidence_priority` 摘要、`AGENTS.md`、导入加权 RepoMap、Skills 与本地 stdio MCP。 | 共用上下文管线与 `recall_evidence` / `read_archived_output` 回查；普通对话自动跳过全局 Skills 扫描，项目模式支持自主加载与固定版本技能；支持 `ds_search`、`google_search`、`tav_search` 外发防护。 |
+| 门禁与实验看板 | 内置本地安全边界夹具与跨版本评测行为一致性离线回归门禁（`@pytest.mark.eval_regression`）。 | 本机账号密码与可选团队 OIDC；独立全页实验看板（`/?view=experiments`）只读展示已归档的 Terminal-Bench 4.1、SWE-bench Lite 与本地夹具报告。 |
 
-当前本机入口为 `http://127.0.0.1:8787/`，支持按轮次切换 DeepSeek Flash、Gemini 4 Neon 与 Gemini Helium（按环境变量配置密钥）。项目源目录只读挂载，线程在持久卷中的独立 Git worktree 内编辑。专用执行服务接收该线程的快照并启动断网验证容器。普通对话可直接从侧栏「新任务」开始。
-
-## 一次修复的完整流程
-
-选择 Git 工作区并发起修复。Agent 读取相关文件后，在隔离 worktree 编辑并验证。`auto` 自动执行范围内的普通编辑与登记的检查，「修改」在对应动作前展示审批卡。任务结束后，可查看工具过程、测试退出码和补丁。选中改动块后，工作台基于同一提交创建审阅工作区并重跑配置的检查。
-
-终端可用离线演示复现一次失败与修复。演示使用临时 Git 仓库，实际测试退出码依次为 `1`、`0`。
+终端可用离线演示快速复现一次“测试失败 → 修改代码 → 测试通过”的完整闭环：
 
 ```powershell
 uv sync --locked
 uv run --offline python -m stellarweaver.demo
 ```
 
-## 阅读顺序
+## 文档导航（按职责分工）
 
-| 文档 | 内容 |
+| 文档 | 核心职责 |
 | --- | --- |
-| [使用与部署](USAGE.md) | CLI 命令、模型配置、Harness 增强开关速查、浏览器操作、Compose 与团队配置。 |
-| [架构与调用链](ARCHITECTURE.md) | 模块职责、主循环（并发读/探索/上下文管线）、异步执行、授权边界和中断恢复。 |
-| [数据库](DATABASE.md) | PostgreSQL、SQLite、表关系、连接参数、迁移与恢复。 |
-| [工具安全、授权与评测](SECURITY.md) | 信任边界、L0–L3 风险分级、作用域授权复用、审批与 Hook、本地安全夹具。 |
-| [评测体系与运行器技术指南](EVALUATION.md) | 复现入口、跨版本评测行为一致性离线回归、Terminal-Bench 4.1（Harbor 原生评测器）全参数与溯源契约、SWE-bench Lite 批量评测参考。 |
-| [TB 4.1 23 题基准档案](TB4.1_SUBSET.md) | `fast-agent` 19 题公开标准子集原理 + 4 题多容器/专项补充（共 23 题）逐题档案，与 Claude Code（1017 / 1214）/ Ante 同模型对照。 |
-| [Terminal-Bench 4.1 评测记录 V2（1214）](TB4.1_EVAL-V2.md) | DeepSeek V4.1 Flash 1214 官方总榜标杆（`57.0% ± 3.6%`，19 题 `60/95`）与 Fullpower + `evidence_v2` 全量 19 题实测报告（`13/19 = 68.4%`）。 |
-| [Terminal-Bench 4.1 评测记录（V1 基线与演进）](TB4.1_EVAL.md) | `fast19` 1017 首轮全量基线（`5/19`）、深度归因与底座修复，以及文末归档的 5 题冒烟、4-trial A/B、Batch 1 7+1 回归、Critic Phase 1 与 3 题小试。 |
-| [SWE-bench Lite dev 23 题报告（已归档）](SWEBENCH_EVAL.md) | `dev` 23 题全量逐题明细、上游镜像故障归因、6 道失败题归因、改进行动核对与 6 批次合同报告索引。 |
-| [Harness 实施与验收（新周期）](ACCEPTANCE.md) | 当前实现基线核对表与 2026-12-20 起的新周期验收台账。 |
-| [演进路线图](ROADMAP.md) | 尚未推进的评测研究（A）、工作台与 CLI 产品（B）、P2 独立专项（C）及暂缓/不列入事项清单。 |
-| [历史归档索引](archive/README.md) | 截至 2026-12-19 的开发历史总账（`HISTORY.md`）、分模块设计沿革（`DESIGN_HISTORY.md`）、验收记录与全部原稿 Git 溯源。 |
-
-当前实现基线见[当前实现进度核对](ACCEPTANCE.md#当前实现进度核对)；截至 2026-12-19 的已落地总账见 [HISTORY.md](archive/HISTORY.md) · 详细设计沿革见 [DESIGN_HISTORY.md](archive/DESIGN_HISTORY.md) · [归档索引](archive/README.md)。
+| [使用与部署](USAGE.md) | Docker Compose 部署、Web 工作台完整操作指南、CLI 命令与 Harness 开关速查。 |
+| [架构与调用链](ARCHITECTURE.md) | 系统分层、共享 Runtime 与 Web 隔离扩展边界、主回答连续性与故障恢复链路、API/前端结构与 6 服务拓扑。 |
+| [数据库与持久化](DATABASE.md) | PostgreSQL 17（18 表 / `g19_direct`）与 SQLite `v3` 字段字典、只读投影契约、卷布局、迁移与联合恢复演练。 |
+| [工具安全与信任边界](SECURITY.md) | 资产边界、L0–L3 风险分级、模式分流、写入/直接编辑与凭据加密安全边界、SSRF/外发防护与本地安全夹具。 |
+| [离线质量门禁与评测体系](EVALUATION.md) | 日常离线测试与 `eval_regression` 防漂移门禁，以及已收官归档的 Terminal-Bench 4.1（Harbor）与 SWE-bench Lite 运行器技术参考。 |
+| [演进路线图](ROADMAP.md) | 截至 2026-12-23 的当前基线、统一主线待办（日常 Web/CLI 体验与能力）及暂缓/收官归档清单。 |
+| [TB 4.1 V2 评测报告（1214）](TB4.1_EVAL-V2.md) · [23 题基准档案](TB4.1_SUBSET.md) | DeepSeek V4.1 Flash 1214 官方标杆对照、Fullpower + `evidence_v2` 全量 19 题实测报告（`13/19 = 68.4%`）与 23 题逐题档案。 |
+| [历史归档索引](archive/README.md) | 全局开发历史（[HISTORY.md](archive/HISTORY.md)）、两周期逐阶段验收（[2026-12-19](archive/ACCEPTANCE_2026-12-19.md) / [2026-12-23](archive/ACCEPTANCE_2026-12-23.md)）、Web/CLI 交付与连续性设计（[WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](archive/WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)）、TB4.1 V1（[TB4.1_EVAL.md](archive/TB4.1_EVAL.md)）与 SWE-bench 报告（[SWEBENCH_EVAL.md](archive/SWEBENCH_EVAL.md)）。 |

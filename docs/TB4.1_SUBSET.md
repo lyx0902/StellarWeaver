@@ -3,7 +3,7 @@
 > **定位**：低成本、高信度的 Terminal-Bench 4.1 正式评测方案——以第三方公开 **19 题纯 CPU 单容器子集**为主栏（杜绝 cherry-pick 质疑），并列展示我方已完成的 **4 道多容器/高难专项题**作为补充栏，合计覆盖 **23 道不重复的 TB 4.1 题目**。  
 > **归档运行条件**：[harbor-tb41-fast19.yaml](../deploy/harbor-tb41-fast19.yaml)（`completion_evidence_reminder: true`、2026-11-27–28 实跑归档 `config.json` 为 `delete: false`，保留本地 38 个预拉镜像并正常清理每轮容器）
 > **基准与基座**：Harbor `0.25.0` · `terminal-bench/terminal-bench@4.1.0` · 历史基线 `DeepSeek-V4.1-Flash-1017` / 最新 V2 实测 **`DeepSeek-V4.1-Flash-1214`**（均为 `reasoning_effort="max"`）
-> **关联文档**：[评测体系技术指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [V2 全量 19 题实测报告（1214，`13/19`）](TB4.1_EVAL-V2.md) · [V1 历史实测报告（1017）](TB4.1_EVAL.md)
+> **关联文档**：[评测体系技术指南](EVALUATION.md#terminal-bench-41-与-harbor-评测体系) · [V2 全量 19 题实测报告（1214，`13/19`）](TB4.1_EVAL-V2.md) · [V1 历史实测报告（1017）](archive/TB4.1_EVAL.md)
 
 ---
 
@@ -55,8 +55,8 @@
   - 本文主栏 19 题：**`9 / 19`（`47.4%`）**，推理总费 `$9.21`（均摊 `$0.485/题`）
   - 本文补充 4 题：**`1 / 4`（`25.0%`）**，推理总费 `$1.86` · 23 题合计：`10 / 23`（**`43.5%`**）
 - **StellarWeaver（每题 1 次，`terminal-minimal` 单 `bash`）**：
-  - 主栏 19 题：**首轮实测 `5 / 19`（`26.3%`）**（`terminal-minimal` 单 `bash`，`19/19` 零异常完成；Harbor 美元标准价估算 `$10.48`，按已确认 token 与 DeepSeek 谷期单价重算估计约 `¥34.92`，实际账单以供应商记录为准；详见 [TB4.1_EVAL.md](TB4.1_EVAL.md#2-fast-agent-19-题公开标准子集首轮基线实测v1-全量2026-11-2728) 第 2 节）
-    - *后续工程验证（不混入上表 19 题主分母）*：合入 Batch 1 离线修复（工具消息去重 + 一次性修复反馈）与 `v2` 提醒后，于 2026-11-28（`5bb1a4d`）复跑 7 道近失题 + 1 题哨兵 `mvcc-lsm-compaction`，取得 **`3 / 8`**（近失翻盘 **`2 / 7`**：`production-planning` `20/20`、`wal-recovery-ordering` `97/97`；哨兵 `15/15` 零回归），同时前缀分叉 `397 → 0`、工具消息单次均重 `-57.4%`、压缩 `5 → 2`、未缓存输入 `-64.9%`、缓存命中率 **`96.82% → 98.90%`**、总标准价 **`-11.7%`**（详见 [TB4.1_EVAL.md](TB4.1_EVAL.md#43-batch-1-工程修复验证7-近失题--1-哨兵-v2-联合回归2026-11-28) 第 4.3 节）；随后于 2026-12-02（`1044142`）在 `vpp-loss-divergence` 单题实测中由父 Agent 独立修复 NeMo 2.2.1 钩子取得 **`1.0`（`5/5`）**、Critic 零误报 `pass`。12 月 6 日 `verified_warnings` 又通过了 `fin-saccr-rwa`（24/24），12 月 20 日小试再次通过。截至 12 月 20 日，主集跨轮去重为 **`9 / 19`**，单次基线仍为 `5 / 19`。主集与补充集都按历次至少一次通过去重为 **`12 / 23`**，其中补充集含 A/B 通过的 `vf2-speedup-networkx`。
+  - 主栏 19 题：**首轮实测 `5 / 19`（`26.3%`）**（`terminal-minimal` 单 `bash`，`19/19` 零异常完成；Harbor 美元标准价估算 `$10.48`，按已确认 token 与 DeepSeek 谷期单价重算估计约 `¥34.92`，实际账单以供应商记录为准；详见 [TB4.1_EVAL.md](archive/TB4.1_EVAL.md#2-fast-agent-19-题公开标准子集首轮基线实测v1-全量2026-11-2728) 第 2 节）
+    - *后续工程验证（不混入上表 19 题主分母）*：合入 Batch 1 离线修复（工具消息去重 + 一次性修复反馈）与 `v2` 提醒后，于 2026-11-28（`5bb1a4d`）复跑 7 道近失题 + 1 题哨兵 `mvcc-lsm-compaction`，取得 **`3 / 8`**（近失翻盘 **`2 / 7`**：`production-planning` `20/20`、`wal-recovery-ordering` `97/97`；哨兵 `15/15` 零回归），同时前缀分叉 `397 → 0`、工具消息单次均重 `-57.4%`、压缩 `5 → 2`、未缓存输入 `-64.9%`、缓存命中率 **`96.82% → 98.90%`**、总标准价 **`-11.7%`**（详见 [TB4.1_EVAL.md](archive/TB4.1_EVAL.md#43-batch-1-工程修复验证7-近失题--1-哨兵-v2-联合回归2026-11-28) 第 4.3 节）；随后于 2026-12-02（`1044142`）在 `vpp-loss-divergence` 单题实测中由父 Agent 独立修复 NeMo 2.2.1 钩子取得 **`1.0`（`5/5`）**、Critic 零误报 `pass`。12 月 6 日 `verified_warnings` 又通过了 `fin-saccr-rwa`（24/24），12 月 20 日小试再次通过。截至 12 月 20 日，主集跨轮去重为 **`9 / 19`**，单次基线仍为 `5 / 19`。主集与补充集都按历次至少一次通过去重为 **`12 / 23`**，其中补充集含 A/B 通过的 `vf2-speedup-networkx`。
   - 补充栏 4 题：冒烟原始 **`2 / 4`（`50.0%`）**（`kv-live-surgery` 6/6、`payments-pipeline-fix` 3/3），优于同批 Claude Code（30.0%）与 Ante（25.0%）；且后续开启 `completion_evidence_reminder` 的 A/B 实验已将 `vf2-speedup-networkx` 打磨通过至 `60/60`。
 
 ---
