@@ -9,6 +9,7 @@ import stat
 import tarfile
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
@@ -89,9 +90,11 @@ PROTECTED = {
 }
 
 
-def validate_paths(root: Path, names: list[str]) -> None:
-    """Apply the same target restrictions to both project writing modes, including new paths."""
+def restricted_paths(root: Path, names: list[str]) -> dict[str, str]:
+    """One Git lookup for a whole preview or batch, including tracked and new files."""
     workspace = Workspace(root)
+    restricted = {}
+    candidates = []
     for name in names:
         parts = Path(name).parts
         if (
@@ -99,15 +102,29 @@ def validate_paths(root: Path, names: list[str]) -> None:
             or any(p.lower() in PROTECTED or p.endswith((" ", ".")) for p in parts)
             or any((root.joinpath(*parts[:i]) / ".git").exists() for i in range(1, len(parts)))
         ):
-            raise wc.Conflict("PROTECTED_PATH", name)
-        if workspace.is_ignored(name):
-            raise wc.Conflict("IGNORED_PATH", name)
-    if names:
+            restricted[name] = "PROTECTED_PATH"
+        elif workspace.is_ignored(name):
+            restricted[name] = "IGNORED_PATH"
+        else:
+            candidates.append(name)
+    if candidates:
         ignored = git(
-            root, "check-ignore", "-z", "--stdin", patch=b"".join(n.encode() + b"\0" for n in names)
+            root,
+            "check-ignore",
+            "--no-index",
+            "-z",
+            "--stdin",
+            patch=b"".join(n.encode() + b"\0" for n in candidates),
         )
-        if ignored:
-            raise wc.Conflict("IGNORED_PATH", ignored.split(b"\0")[0].decode("utf8", "replace"))
+        for raw in ignored.split(b"\0"):
+            if raw:
+                restricted[raw.decode()] = "IGNORED_PATH"
+    return restricted
+
+
+def validate_paths(root: Path, names: list[str]) -> None:
+    for name, reason in restricted_paths(root, names).items():
+        raise wc.Conflict(reason, name)
 
 
 def outstanding(engine: Engine, tenant: str, session: str, run: str) -> list[JSONDict]:
@@ -116,14 +133,25 @@ def outstanding(engine: Engine, tenant: str, session: str, run: str) -> list[JSO
         rows = conn.execute(
             text("""
             SELECT report->'patches' AS patches, report->'changed_paths' AS paths,
-                   writeback->>'status' AS delivery, status, mode, undo IS NOT NULL AS undo
-            FROM sw.runs WHERE session_id=:session AND id<>:run ORDER BY created_at DESC,id DESC LIMIT 65
+                   writeback->>'status' AS delivery, status, mode, undo IS NOT NULL AS undo,
+                writeback->>'historical' AS historical,writeback->>'checkpoint' AS checkpoint
+            FROM sw.runs r WHERE session_id=:session AND id<>:run AND (
+                writeback->>'status'='applied' OR undo IS NOT NULL
+                OR (mode IN ('repair','auto') AND (
+                    report->'changed_paths'<>'[]'::jsonb OR
+                    EXISTS (SELECT 1 FROM sw.operations o WHERE o.run_id=r.id
+                        AND o.tool_name IN ('create_file','edit_file','apply_patch')
+                        AND o.state IN ('started','ok','unknown'))
+                )))
+            ORDER BY created_at DESC,id DESC LIMIT 65
         """),
             dict(session=session, run=run),
         ).mappings()
         previous: list[JSONDict] = []
         for row in rows:
             if row["delivery"] == "applied":
+                if row["historical"] and row["checkpoint"] != "true":
+                    raise ValueError("Partial historical delivery")
                 break
             if (
                 len(previous) >= 64
@@ -252,7 +280,7 @@ def enqueue(engine: Engine, tenant: str, member: str, run: str) -> JSONDict:
             text("""
             SELECT s.id FROM sw.sessions s JOIN sw.runs r ON s.id=r.session_id
             WHERE r.id=:run AND s.member_id=:member AND s.deleted_at IS NULL AND NOT s.direct_edit
-              AND r.writeback ? 'actions' AND NOT EXISTS (
+              AND r.writeback ? 'actions' AND NOT (r.writeback ? 'historical') AND NOT EXISTS (
                 SELECT 1 FROM sw.runs newer WHERE newer.session_id=s.id AND newer.created_at>r.created_at)
             FOR UPDATE OF s
         """),
@@ -317,6 +345,20 @@ def identity(path: Path) -> tuple[int, ...]:
     )
 
 
+@dataclass
+class Publication:
+    guard: dict[Path, tuple[int, ...] | None]
+    names: list[str]
+    changed: bool = False
+    published: tuple[int, ...] | None = None
+
+    def check(self, root: Path) -> None:
+        from stellarweaver.web.direct import _guard
+
+        if _guard(root, self.names) != self.guard:
+            raise wc.Conflict("GIT_STATE_CHANGED")
+
+
 def _replace(
     root: Path,
     name: str,
@@ -324,12 +366,15 @@ def _replace(
     new: bytes | None,
     mode: int,
     expected: tuple[int, ...] | None = None,
+    publication: Publication | None = None,
 ) -> None:
     path = root / name
     if old is not None and expected is None:
         expected = identity(path)
 
     def check() -> None:
+        if publication:
+            publication.check(root)
         actual = _read(root, name)
         if actual != old:
             raise wc.Conflict(wc.changed(_digest(old), _digest(actual)), name)
@@ -344,6 +389,8 @@ def _replace(
     check()
     if new is None:
         path.unlink()
+        if publication:
+            publication.changed = True
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent)
@@ -353,13 +400,22 @@ def _replace(
             out.flush()
             os.fsync(out.fileno())
         os.chmod(tmp, mode & 0o777)
+        staged = identity(Path(tmp))
         check()
         if old is None:
             os.link(tmp, path)
         else:
             os.replace(tmp, path)
+        if publication:
+            publication.changed = True
     finally:
         Path(tmp).unlink(missing_ok=True)
+    if publication:
+        published = identity(path)
+        # link/rename may change ctime. Never adopt the identity of an IDE replacement.
+        if published[:5] != staged[:5]:
+            raise wc.Conflict("FILE_IDENTITY_CHANGED", name)
+        publication.published = published
 
 
 def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: Path) -> JSONDict:
@@ -383,6 +439,7 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
     automatic = job["policy"] == "auto" and not job.get("confirmed")
     if automatic and (not job["verified"] or job["cumulative"]):
         raise ValueError("Missing explicit review")
+    executables = set()
     after: dict[str, bytes | None] = {}
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["archive_sha256"]:
@@ -390,6 +447,8 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r:") as tar:
             for item in tar:
+                if item.mode & stat.S_IXUSR:
+                    executables.add(item.name)
                 if item.name in actions:
                     if not item.isfile() or item.size > MAX_BYTES:
                         raise ValueError("Non-file")
@@ -473,7 +532,17 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
             "conflicts": sorted(set(blocked)),
             "detail": wc.evidence("preflight", causes[blocked[0]], plan, backup, root, blocked[0]),
         }
-    if automatic and manifest_sha(snapshot_hashes(root)) != job["base_sha256"]:
+
+    def modes_match() -> bool:
+        try:
+            actual = {n for n, path in snapshot_paths(root) if path.stat().st_mode & stat.S_IXUSR}
+            return actual - {n for n in names if actions[n] == "delete"} == executables
+        except (OSError, ValueError, ToolError):
+            return False
+
+    if automatic and (
+        manifest_sha(snapshot_hashes(root)) != job["base_sha256"] or not modes_match()
+    ):
         return {"status": "ready", "reason": "different_baseline", "verified": False}
     from stellarweaver.web.administration import progress
 
@@ -495,14 +564,24 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
         ).encode(),
     )
     done: dict[str, tuple[int, ...] | None] = {}
+    from stellarweaver.web.direct import _guard
+
+    guard = _guard(root, names)
     uncertain: str | None = None
+    publication = Publication(guard, names)
     try:
-        if conflicts() or (automatic and manifest_sha(snapshot_hashes(root)) != job["base_sha256"]):
-            raise ValueError("Index or project changed")
+        if conflicts() or (
+            automatic
+            and (manifest_sha(snapshot_hashes(root)) != job["base_sha256"] or not modes_match())
+        ):
+            raise wc.Conflict(causes.get("HEAD", "GIT_STATE_CHANGED"))
         for name in names:
-            _replace(root, name, before[name], after[name], modes[name], identities[name])
+            publication = Publication(guard, names)
             uncertain = name
-            done[name] = identity(root / name) if after[name] is not None else None
+            _replace(
+                root, name, before[name], after[name], modes[name], identities[name], publication
+            )
+            done[name] = publication.published
             uncertain = None
             progress("writeback", len(done), len(names))
         if (
@@ -511,16 +590,28 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
                 _read(root, n) != after[n] or (done[n] and identity(root / n) != done[n])
                 for n in names
             )
-            or (automatic and manifest_sha(snapshot_hashes(root)) != receipt["sha256"])
+            or (
+                automatic
+                and (manifest_sha(snapshot_hashes(root)) != receipt["sha256"] or not modes_match())
+            )
         ):
-            raise ValueError("Concurrent edit")
-    except (OSError, ToolError, ValueError) as exc:
+            raise wc.Conflict(causes.get("HEAD", "POST_WRITE_CONFLICT"))
+        publication.check(root)
+    except (OSError, ToolError, ValueError, RuntimeError) as exc:
         # Never use the identity of a newer editor save as authorization to undo it.
-        unresolved = [uncertain] if uncertain is not None else []
+        unresolved = [uncertain] if uncertain is not None and publication.changed else []
         for name in reversed(done):
             try:
-                _replace(root, name, after[name], before[name], modes[name], done[name])
-            except (ValueError, OSError, ToolError):
+                _replace(
+                    root,
+                    name,
+                    after[name],
+                    before[name],
+                    modes[name],
+                    done[name],
+                    Publication(guard, names),
+                )
+            except (ValueError, OSError, ToolError, RuntimeError):
                 unresolved.append(name)
         states = {
             n: "unknown" if n in unresolved else "rolled_back" if n in done else "not_written"
@@ -532,6 +623,11 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
         if unresolved:
             return {"status": "interrupted", "conflicts": unresolved, "detail": detail}
         return {"status": "rolled_back", "detail": detail}
+    if job.get("historical"):
+        return {
+            "status": "applied",
+            "checkpoint": manifest_sha(snapshot_hashes(root)) == receipt["sha256"],
+        }
     return {"status": "applied"}
 
 
@@ -542,13 +638,18 @@ def process_one(
         row = (
             conn.execute(
                 text("""
-            SELECT r.id,r.writeback,r.workspace_snapshot,p.relative_path
+            SELECT r.id,r.writeback,h.workspace_snapshot,p.relative_path
             FROM sw.runs r JOIN sw.sessions s ON r.session_id=s.id AND r.tenant_id=s.tenant_id
+            JOIN sw.runs h ON h.session_id=s.id AND h.tenant_id=s.tenant_id
+              AND h.id=COALESCE((r.writeback->>'source_run')::uuid,r.id)
             JOIN sw.local_projects p ON p.workspace_id=s.workspace_id AND p.tenant_id=s.tenant_id
             JOIN sw.workspace_grants g ON g.tenant_id=s.tenant_id AND g.member_id=r.member_id AND g.workspace_id=s.workspace_id
             WHERE r.tenant_id=:tenant AND r.member_id=:member AND s.member_id=:member AND s.deleted_at IS NULL
-            AND r.status='completed' AND r.writeback->>'status'='queued' AND r.review IS NULL AND r.undo IS NULL
-            AND r.mode IN ('repair','auto') AND s.isolated
+            AND r.writeback->>'status'='queued' AND r.review IS NULL AND r.undo IS NULL
+            AND s.isolated AND NOT s.direct_edit AND r.status<>'active'
+            AND ((r.status='completed' AND r.mode IN ('repair','auto'))
+                OR (r.writeback->>'historical'='true' AND h.status='completed'
+                    AND h.member_id=r.member_id AND h.workspace_snapshot IS NOT NULL))
             ORDER BY r.created_at LIMIT 1 FOR UPDATE OF s,r SKIP LOCKED
         """),
                 dict(tenant=tenant, member=member),
@@ -562,7 +663,7 @@ def process_one(
         # Recheck after obtaining the session lock against a concurrent continuation.
         superseded = conn.execute(
             text("""SELECT EXISTS(SELECT 1 FROM sw.runs a JOIN sw.runs b ON a.session_id=b.session_id
-             WHERE a.id=:rid AND b.created_at>a.created_at)"""),
+             WHERE a.id=:rid AND (b.created_at,b.id)>(a.created_at,a.id))"""),
             dict(rid=rid),
         ).scalar()
         conn.execute(
@@ -581,15 +682,23 @@ def process_one(
             )
         ):
             raise ValueError("Unsupported root")
+        job = row["writeback"]
+        source = str(UUID(job.get("source_run", rid)))
+        recovery_id = str(UUID(job.get("recovery_id", rid)))
+        if job.get("historical") and (
+            not job.get("confirmed")
+            or job.get("archive") != row["workspace_snapshot"]["archive_sha256"]
+        ):
+            raise ValueError("Historical source changed")
         result = (
             {"status": "superseded"}
             if superseded
             else apply(
                 projects / relative,
-                state / tenant / rid / "history.tar",
+                state / tenant / source / "history.tar",
                 row["workspace_snapshot"],
                 row["writeback"],
-                recovery / rid,
+                recovery / recovery_id,
             )
         )
     except (

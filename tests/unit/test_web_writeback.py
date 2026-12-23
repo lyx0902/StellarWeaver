@@ -236,9 +236,9 @@ def test_rollback_keeps_new_editor_save_even_with_identical_content(delivery, mo
         original(root, name, *args)
 
     monkeypatch.setattr(wb, "_replace", race)
-    result=wb.apply(*delivery)
-    assert result["status"]=="interrupted" and result["conflicts"]==["a"]
-    assert result["detail"]["write_state"]=="unknown"
+    result = wb.apply(*delivery)
+    assert result["status"] == "interrupted" and result["conflicts"] == ["a"]
+    assert result["detail"]["write_state"] == "unknown"
     assert (delivery[0] / "a").read_bytes() == b"updated\n"
     assert (delivery[0] / "b").read_bytes() == b"delete\n"
     assert (delivery[-1] / "0").read_bytes() == b"local\n"
@@ -250,3 +250,60 @@ def test_archive_omission_does_not_substitute_for_delete_receipt(delivery):
     with pytest.raises(ValueError, match="Unconfirmed archive deletion"):
         wb.apply(*delivery)
     assert (root / "b").exists() and not backup.exists()
+
+
+def test_never_rollback_across_branch_change(delivery, monkeypatch):
+    root, *_ = delivery
+    original = wb._replace
+
+    def race(root, name, *args):
+        original(root, name, *args)
+        if name == "b":
+            git(root, "checkout", "-qb", "another")
+
+    monkeypatch.setattr(wb, "_replace", race)
+    result = wb.apply(*delivery)
+    assert result["status"] == "interrupted"
+    assert set(result["conflicts"]) == {"a", "b"}
+    assert not (root / "b").exists() and not (root / "c").exists()
+    assert (root / "a").read_bytes() == b"updated\n"
+
+
+def test_cleanup_after_publish_is_not_reported_as_rolled_back(delivery, monkeypatch):
+    root, *_ = delivery
+    original = wb.Path.unlink
+
+    def fail(self, *args, **kwargs):
+        if self.parent == root and self.name.startswith("tmp") and (root / "c").exists():
+            raise OSError("cleanup")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(wb.Path, "unlink", fail)
+    result = wb.apply(*delivery)
+    assert result["status"] == "interrupted" and "c" in result["conflicts"]
+    assert (root / "c").exists()
+    assert result["detail"]["files"][2]["state"] == "unknown"
+
+
+def test_identity_after_publication_is_bound_to_staged_file(delivery, monkeypatch):
+    root, *_ = delivery
+    original = wb.os.replace
+
+    def save(src, dest):
+        original(src, dest)
+        if dest == root / "a":
+            temp = root / "new-version"
+            temp.write_bytes(dest.read_bytes())
+            original(temp, dest)
+
+    monkeypatch.setattr(wb.os, "replace", save)
+    assert wb.apply(*delivery)["status"] == "interrupted"
+    assert (root / "a").read_bytes() == b"updated\n"
+
+
+@pytest.mark.skipif(wb.os.name == "nt", reason="Windows ignores POSIX mode bits")
+def test_executable_change_stops_auto_delivery(delivery):
+    root, *_ = delivery
+    (root / "extra").chmod(0o755)
+    assert wb.apply(*delivery)["status"] == "ready"
+    assert not (root / "c").exists()

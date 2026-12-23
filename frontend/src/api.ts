@@ -93,9 +93,10 @@ export type WriteIssue = {
   reason:string; phase:string; operation_id?:string; write_state:string; at?:number; path?:string; manifest?:boolean
   files?:{path:string;state:string;expected?:string|null;after?:string|null;actual?:string|null}[]
 }
-export type Writeback = { detail?:WriteIssue; source_rounds?:number; actions?:Record<string,string>; cumulative?:boolean; reason?:string; status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
+export type Writeback = { historical?: boolean; prior_receipts?:{recovery_id:string;status:string}[]; recovery_id?: string; checkpoint?:boolean; detail?:WriteIssue; source_rounds?:number; actions?:Record<string,string>; cumulative?:boolean; reason?:string; status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
 export type Run = {
   write_issues?:WriteIssue[]
+  can_deliver_history?: boolean
   direct_edit?: boolean
   writeback?: Writeback | null
   inputs?: RunInput[]; updates?: string[]; inputs_closed?: boolean

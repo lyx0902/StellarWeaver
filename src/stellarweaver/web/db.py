@@ -774,6 +774,16 @@ def snapshot(
         if row is None:
             return None
         result = {**row, **{k: str(row[k]) for k in ("run_id", "session_id", "workspace_id")}}
+        if (row["status"] == "blocked" and (row["outcome"] or {}).get("reason") == "User denied this invocation"
+                and conn.execute(text("""
+                    SELECT 1 FROM sw.operations o WHERE o.run_id=:id AND o.tool_name='run_command'
+                      AND o.state='denied' AND o.decision->>'executor'='sandbox'
+                      AND o.decision->>'sandbox_command_configured'='false'
+                      AND NOT EXISTS (SELECT 1 FROM sw.approvals a WHERE a.run_id=o.run_id AND a.id=o.id)
+                    LIMIT 1
+                """), {"id":run_id}).scalar()):
+            # Annotate old records on read only. Never rewrite the original decision.
+            result["outcome"] = {**row["outcome"], "error_code":"LEGACY_COMMAND_UNAVAILABLE"}
         if row["status"] == "interrupted":
             result["unconfirmed_operations"] = unconfirmed_operations(conn, run_id)
         return result

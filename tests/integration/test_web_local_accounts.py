@@ -872,6 +872,10 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
                 assert not target.exists()
                 if policy == "manual":
                     assert task["writeback"]["status"] == "ready"
+                    preview = api.get(path + "/history-delivery")
+                    assert preview.is_success, preview.text
+                    item = preview.json()["files"][0]
+                    assert item["path"] == "created.txt" and not item["reason"]
                     assert api.post(path + "/writeback", headers=HEADERS).is_success
                 else:
                     assert task["writeback"]["status"] == "queued"
@@ -891,6 +895,51 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
                 assert target.read_text() == "created"
                 assert api.post(path + "/writeback", headers=HEADERS).status_code == 409
                 target.unlink()
+            # An older, pre-writeback task followed by a blocked request. No extra model calls.
+            with db.scoped(engine, str(LOCAL_TENANT)) as conn:
+                conn.execute(text("UPDATE sw.runs SET writeback=NULL WHERE id=:id"), {"id": rid})
+            monkeypatch.setattr("stellarweaver.web.execution.offline_repair_model",
+                lambda commands: FakeModel([
+                    AssistantReply(tool_calls=(ToolCall("branch", "run_command", '{"argv":["git","branch","-a"]}'),)),
+                    AssistantReply(tool_calls=(ToolCall("bad", "run_command", '{"argv":["git","merge","other"]}'),)),
+                    AssistantReply(tool_calls=(ToolCall("retry", "run_command", '{"argv":["git","merge","other"]}'),)),
+                ]))
+            follow = api.post("/api/v1/runs", headers=HEADERS, json={
+                "request_id":str(uuid4()),"workspace_id":config.legacy_workspace,
+                "session_id":task["session_id"],"prompt":"deliver note","mode":"auto",
+            })
+            assert follow.is_success, follow.text
+            last = "/api/v1/runs/" + follow.json()["run_id"]
+            deadline = time.monotonic()+25
+            while (blocked := api.get(last).json())["status"] == "active":
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            assert blocked["status"] == "blocked" and blocked["outcome"].get("error_code") == "COMMAND_NOT_CONFIGURED", blocked
+            assert blocked["can_deliver_history"]
+            with db.scoped(engine,str(LOCAL_TENANT)) as conn:
+                assert conn.execute(text("SELECT count(*) FROM sw.approvals WHERE run_id=:id"),
+                    {"id":blocked["run_id"]}).scalar()==0
+                assert conn.execute(text("SELECT state FROM sw.operations WHERE run_id=:id AND call_id='branch'"),
+                    {"id":blocked["run_id"]}).scalar()=="ok"
+            history = last + "/history-delivery"
+            view = api.get(history).json()
+            assert view["source"] == rid and not view["files"][0]["reason"], view
+            assert api.get(history, params={"file":"created.txt"}).json()["content"] == "Y3JlYXRlZA=="
+            selection = {"version":view["version"],"paths":["created.txt"]}
+            target.write_text("other")
+            assert api.post(history,headers=HEADERS,json=selection).status_code == 409
+            target.unlink()
+            assert api.post(history,headers=HEADERS,json=selection).status_code == 202
+            assert api.post(history,headers=HEADERS,json=selection).status_code == 409
+            assert writeback.process_one(engine,str(LOCAL_TENANT),str(config.legacy_member),
+                roots,state,tmp_path / "backups")
+            assert target.read_text() == "created"
+            assert api.get(last).json()["writeback"]["status"] == "applied"
+            assert api.get(last).json()["status"] == "blocked"
+            assert api.get(history).json()["files"] == []
+            assert api.post(history,headers=HEADERS,json=selection).status_code == 409
+            target.unlink()
+            monkeypatch.setattr("stellarweaver.web.execution.offline_repair_model",fake)
             payload = {"revision": 2, "preferences": {"delivery": "direct"}}
             assert api.put(url, headers=HEADERS, json=payload).status_code == 403
             monkeypatch.setenv("SW_WEB_DIRECT_EDIT", "1")

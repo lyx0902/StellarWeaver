@@ -275,6 +275,8 @@ async def run(
             if getattr(journal,"direct",False):
                 from stellarweaver.web.direct import install
                 install(agent.registry,journal,options["checkout"])
+            from stellarweaver.web import command_policy
+            command_policy.install(agent.registry, gate, bool(getattr(journal, "direct", False)))
             agent.steering = WebInbox(journal)
             agent.soft_budget = budget
             agent.daily_acceptance = not journal.chat
@@ -305,11 +307,19 @@ async def run(
                 )
             if repair:
                 permissions = (
-                    "Scoped file edits and configured sandbox checks are automatic. Other operations require approval."
+                    "Scoped file edits and configured sandbox checks are automatic. Only supported actions can request approval."
                     if auto
-                    else "Each edit or verification requires browser permission."
+                    else "Supported edits and checks request browser permission."
                 )
+                scope = ("Direct: approved edits already affect the original directory."
+                         if getattr(journal, "direct", False) else
+                         "Isolated: edits stay in this session. For delivery to the original project, use 历史文件交付 in the Web UI without model calls."
+                         if journal.isolated else "Local workspace.")
                 prompt += (
+                    f"\n\n{scope} Read Git with git_status, git_diff, git_log, git_show. "
+                    "git branch -a and git worktree list return scoped metadata only. "
+                    "No Git add/commit/merge/push or arbitrary shell. Do not request permission or retry unsupported commands. "
+                    "When asked to deliver an existing file, direct the user to 历史文件交付. "
                     f"\n\nWorkbench repair mode: {permissions} "
                     f"Configured verification argv choices: {json.dumps(commands)} "
                     'with cwd=".". Respect a denied operation and stop.'

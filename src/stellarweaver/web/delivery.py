@@ -226,7 +226,7 @@ class Delivery:
 
     def started(self, payload: JSONDict) -> None:
         tool = payload.get("tool")
-        if tool in _CHECK_TOOLS:
+        if tool in _CHECK_TOOLS and not payload.get("web_git_query"):
             if tool == "run_python_snippet" and not snippet_has_substantive_assertion(
                 extract_python_snippet_code(payload)
             ):

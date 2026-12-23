@@ -142,8 +142,13 @@ class ApprovalGate:
         self.journal, self.stop, self.ttl = journal, stop, ttl
         self.commands = commands
         self.development = development
+        self.reasons: dict[str, str] = {}
 
     async def approve(self, invocation: JSONDict) -> str:
+        def reject(code: str) -> str:
+            self.reasons[str(invocation.get("operation_id", ""))] = code
+            return "deny"
+
         tool = invocation["tool"]
         if tool == "run_command":
             argv = invocation["argv"]
@@ -153,7 +158,7 @@ class ApprovalGate:
                 or (check is None and tuple(argv) not in self.commands)
                 or (check is not None and invocation.get("development_action") != check[0])
             ):
-                return "deny"
+                return reject("COMMAND_NOT_CONFIGURED")
             if check is None:
                 preview_argv: list[str] = argv
             elif isinstance(check[1], SnippetArgs):
@@ -176,7 +181,7 @@ class ApprovalGate:
             patch = invocation.get("preview")
             if not isinstance(patch, str) or len(patch.encode()) > 64 * 1024:
                 # A partial patch is not a sufficient consent preview.
-                return "deny"
+                return reject("PREVIEW_UNAVAILABLE")
             preview = {
                 "tool": tool,
                 "diff": patch,
@@ -194,7 +199,7 @@ class ApprovalGate:
         elif tool in WEB_SEARCH_TOOLS:
             preview = {"tool": tool, "query": invocation["query"]}
         else:
-            return "deny"
+            return reject("OPERATION_UNSUPPORTED")
         if "security" in invocation:
             preview["security"] = invocation["security"]
         operation = invocation["operation_id"]
@@ -232,7 +237,7 @@ class ApprovalGate:
                 params,
             ).scalar_one_or_none()
             if expiry is None:
-                return "deny"
+                return reject("APPROVAL_INVALIDATED")
             self.journal.add_event_in_transaction(
                 conn,
                 "approval.requested",
@@ -263,7 +268,7 @@ class ApprovalGate:
                     self.journal.add_event_in_transaction(
                         conn, "approval.expired", {"id": operation}
                     )
-                    return "deny"
+                    return reject("APPROVAL_EXPIRED")
                 used = conn.execute(
                     text("""
                     UPDATE sw.approvals SET state='consumed'
@@ -296,6 +301,6 @@ class ApprovalGate:
                         conn, "approval.invalidated", {"id": operation}
                     )
                 if state != "pending":
-                    return "deny"
+                    return reject({"denied": "USER_DENIED", "expired": "APPROVAL_EXPIRED"}.get(state, "APPROVAL_INVALIDATED"))
             await asyncio.sleep(0.15)
         raise asyncio.CancelledError()

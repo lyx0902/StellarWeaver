@@ -6,6 +6,13 @@
 - **历史逐阶段原始验收记录（M0–M10、N 阶段、Phase 1–4 至 2026-12-19）**：[archive/ACCEPTANCE_2026-12-19.md](archive/ACCEPTANCE_2026-12-19.md)
 - **当前未推进事项与演进规划**：[ROADMAP.md](ROADMAP.md)
 
+## Web 自动模式与历史文件交付验收
+
+- [命令测试](../tests/unit/test_web_command_policy.py)覆盖只读 Git 查询、未登记命令恢复与重复停止、审批原因区分。[写回测试](../tests/unit/test_web_writeback.py)覆盖分支切换、发布后异常、目标身份和权限变化。未修改 CLI、共享策略或评测入口。
+- 全量离线单测首次 966 通过、7 跳过，另有 4 项因测试临时目录位于 Git 仓库内失败。改用仓库外临时目录，复跑这 4 项及评测隔离、Web 命令、写回、直接编辑和升级回归，53 通过、1 跳过。
+- 临时 PostgreSQL 17 集成 11 项通过，含[旧会话交付](../tests/integration/test_web_local_accounts.py)。浏览器模拟接口回归 24 项通过，含[历史交付与直接编辑](../frontend/tests/history-delivery.spec.ts)。前端构建、Ruff 与 mypy 通过。
+- 新镜像在独立 Windows 挂载目录完成直接替换、自动新增和修改验证。部署后只读核对既有被阻止会话，成功找到此前完成的快照及可新增文件。未向用户项目写入，未调用在线模型或重跑基准。
+
 ## Web 工作台个人设置验收
 
 - 第一批完成侧栏简化、全页设置、常规偏好、四种能力模式与差异预览。实验记录保留原访问控制和直达链接。CLI 导出继续独立使用。

@@ -70,7 +70,11 @@ def _guard(root: Path, names: list[str]) -> dict[Path, tuple[int, ...] | None]:
         raise ValueError("Checkout changed")
     paths.add(branch)
     for name in names:
-        paths.update(root / directory / ".gitignore" for directory in Path(name).parents)
+        for directory in Path(name).parents:
+            parent = root / directory
+            if parent != root and ((parent / ".git").exists() or parent.resolve() != parent):
+                raise ValueError("Checkout changed")
+            paths.add(parent / ".gitignore")
     return {path: writeback.identity(path) if path.exists() else None for path in paths}
 
 
@@ -354,14 +358,13 @@ async def replay(
                         raise ValueError("Checkout changed while waiting to publish")
                     mode = identities[name][3] if identities[name] else 0o644
                     states[name] = "unknown"
+                    publication = writeback.Publication(guard, list(changes))
                     writeback._replace(
-                        root, name, originals[name], after[name], mode, identities[name]
+                        root, name, originals[name], after[name], mode, identities[name], publication
                     )
                     states[name] = "written_unconfirmed"
                     progress("direct", len(done) + 1, len(changes))
-                    done[name] = (
-                        writeback.identity(root / name) if after[name] is not None else None
-                    )
+                    done[name] = publication.published
                 write_durable(backup / "published.json", json.dumps(list(done)).encode())
             except (OSError, ValueError):
                 for name in reversed(done):
@@ -375,6 +378,7 @@ async def replay(
                             originals[name],
                             identities[name][3] if identities[name] else 0o644,
                             done[name],
+                            writeback.Publication(guard, list(changes)),
                         )
                         states[name] = "rolled_back"
                     except (ValueError, OSError):

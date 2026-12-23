@@ -202,6 +202,12 @@ class Submit(ModelSelection):
 HunkId = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
+class HistoryDelivery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    paths: list[str] = Field(min_length=1, max_length=128)
+
+
 class PatchSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hunks: Annotated[list[HunkId], Field(min_length=1, max_length=300)]
@@ -463,6 +469,12 @@ def public_event(event: JSONDict) -> JSONDict:
             if k in payload
         }
         reason = str(payload.get("reason", ""))
+        code, separator, _ = reason.partition(" · ")
+        if payload.get("run_status") == "blocked" and separator and code in {
+            "COMMAND_NOT_CONFIGURED", "APPROVAL_EXPIRED", "APPROVAL_INVALIDATED",
+            "USER_DENIED", "PREVIEW_UNAVAILABLE", "OPERATION_UNSUPPORTED",
+        }:
+            visible["error_code"] = code
         if payload.get("run_status") == "budget_exceeded" and reason.startswith(
             (
                 "Required context does not fit:",
@@ -1355,13 +1367,49 @@ def create_app(
         if row is None:
             raise HTTPException(404, "Run not found")
         row["can_continue"] = p.can_write and (p.member is None or row["member_id"] == p.member_id)
+        row["can_deliver_history"] = bool(
+            local_owner(p) and p.member and p.member.role == "admin" and row["can_continue"]
+            and row["isolated"] and not row.get("direct_edit") and not row.get("is_review")
+            and not row.get("is_undo") and queued and isolated and enable_repair
+            and WebDeploymentSettings.from_env().writeback_enabled
+        )
         row["can_fork"] = bool(row["can_continue"] and row.get("has_workspace_snapshot") and queued and isolated)
         if row.get("writeback") and not (local_owner(p) and row["member_id"]==p.member_id):
             row["writeback"].pop("detail",None)
+            row["writeback"].pop("prior_receipts",None)
         row.pop("member_id", None)
         if row["outcome"]:
             row["outcome"] = public_event({"type": "run.end", "payload": row["outcome"]})["payload"]
         return row
+
+    async def historical_view(p: Principal, run_id: UUID, file: str | None = None) -> JSONDict:
+        from stellarweaver.web import historical_delivery
+
+        tenant, member = settings_owner(p)
+        if not (local_owner(p) and p.member and p.member.role == "admin" and enable_repair
+                and isolated and queued and WebDeploymentSettings.from_env().writeback_enabled):
+            raise HTTPException(403, "仅启用写回的本机所有者可以交付历史文件。")
+        row = await lookup(p, run_id)
+        root = project_scope(p, row["workspace_id"])
+        if not root or not row["can_deliver_history"]:
+            raise HTTPException(403, "只允许交付自己的隔离项目。")
+        return await asyncio.to_thread(
+            historical_delivery.preview, engine, tenant, member, str(run_id), root, state_dir, file
+        )
+
+    @app.get("/api/v1/runs/{run_id}/history-delivery")
+    async def history_preview(run_id: UUID, p: Principal = require_principal,
+                              file: str | None = Query(None, max_length=1024)) -> JSONDict:
+        return await historical_view(p, run_id, file)
+
+    @app.post("/api/v1/runs/{run_id}/history-delivery", status_code=202)
+    async def history_apply(run_id: UUID, body: HistoryDelivery, p: Principal = require_principal) -> JSONDict:
+        from stellarweaver.web import historical_delivery
+
+        view = await historical_view(p, run_id)
+        return await asyncio.to_thread(
+            historical_delivery.queue, engine, *settings_owner(p), view, body.version, body.paths
+        )
 
     @app.post("/api/v1/runs/{run_id}/writeback")
     async def request_writeback(run_id: UUID, p: Principal = require_principal) -> JSONDict:

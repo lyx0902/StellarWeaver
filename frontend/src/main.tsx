@@ -6,6 +6,7 @@ import type { RunInput } from './api'
 import { ErrorBoundary } from './error-boundary'
 import { ApprovalCard, ContextMeter, Turn, runLabel } from './conversation'
 import { WriteIssueCard } from './writeConflict'
+import { HistoryDelivery } from './historyDelivery'
 import { WritebackNotice } from './writeback'
 import { BudgetEditor, type Targets } from './acceptance'
 import { Inspector, type InspectorTab } from './inspector'
@@ -560,7 +561,9 @@ function App() {
       setError('当前会话绑定直接编辑。请检查项目授权与运行模式，或新建隔离会话。')
       return
     }
-    if (direct && !confirm('直接编辑「' + workspaceName + '」？文件会立即写入原目录，包含未提交的修改。取消或验证失败不会自动回滚。')) return
+    if (run?.outcome?.error_code === 'COMMAND_NOT_CONFIGURED' && draft.trim() === run.prompt.trim() &&
+        !confirm('相同请求上次触发了未登记的命令。交付已有文件可直接使用历史文件交付，无需模型。仍要重新调用模型？')) return
+    if (direct && (!run || mode !== 'auto') && !confirm('直接编辑「' + workspaceName + '」？文件会立即写入原目录，包含未提交的修改。取消或验证失败不会自动回滚。')) return
     const payload = {
       ...(direct ? { direct_edit: true } : {}),
       ...(Object.keys(targets).length || defaults?.budget && Object.values(defaults.budget).some(v => v != null) ? {soft_budget: targets} : {}),
@@ -894,6 +897,18 @@ function App() {
             onRestore={body => { setDraft(previous => previous ? previous + '\n' + body : body); composer.current?.focus() }}
             onOpen={id => openRun(id)} />}
           {!active && run?.write_issues?.map(issue=><WriteIssueCard key={issue.operation_id} runId={runId} issue={issue}/>)}
+          {run?.can_deliver_history && canContinue && writable && !active && !activeThread?.archived &&
+            <HistoryDelivery key={'history-'+runId} run={run} token={token} switched={defaults?.delivery==='direct'}
+              onNew={() => {
+                const text=draft
+                newThread(threadWorkspace)
+                setMode(defaults?.mode==='repair'?'repair':'auto')
+                setDraft(text)
+              }} onQueue={(id,item)=>{
+                if(readRunId()!==runId) return
+                if(id!==runId) openRun(id,null,false,true)
+                else setSnapshot(prev=>prev?.run_id===id?{...prev,writeback:item}:prev)
+              }}/>}
           {run?.writeback && !active && <WritebackNotice onDiff={()=>setPanel('changes')} key={runId} token={token} run={run} allowed={writable && canContinue && latestIsKnown} />}
           {writable && (!active || accepting) && !run?.is_review && <BudgetEditor
             key={runId + String(accepting)} runId={runId} events={visibleEvents} live={Boolean(accepting)}
