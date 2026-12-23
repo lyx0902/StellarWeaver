@@ -8,6 +8,9 @@ x-projects: &projects
     create_host_path: false
 
 x-local: &local
+  SW_WEB_PUBLIC_PORT: ${SW_WORKBENCH_PORT:-8787}
+  SW_WEB_DATABASE_PORT: ${SW_PG_PORT:-55434}
+  SW_WEB_DIRECT_EDIT: ${SW_WORKBENCH_DIRECT_EDIT:-0}
   SW_WEB_WRITEBACK: ${SW_WORKBENCH_WRITEBACK:-0}
   SW_WEB_LOCAL_OWNER_ID: ${SW_G5_LOCAL_OWNER_ID:?set SW_G5_LOCAL_OWNER_ID}
   SW_WEB_PROJECTS_ROOT: /projects
@@ -41,11 +44,13 @@ services:
       SW_WEB_DB_HOST: db
       SW_WEB_DB_PASSWORD: ${SW_PG_APP_PASSWORD:?set SW_PG_APP_PASSWORD}
       SW_WEB_LOCAL_OWNER_ID: ${SW_G5_LOCAL_OWNER_ID:?set SW_G5_LOCAL_OWNER_ID}
+      SW_WEB_DIRECT_EDIT: ${SW_WORKBENCH_DIRECT_EDIT:-0}
       SW_WEB_WRITEBACK: ${SW_WORKBENCH_WRITEBACK:-0}
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     read_only: true
+    tmpfs: ["/tmp:size=128m,noexec,nosuid,nodev"]
     volumes:
       - <<: *projects
         read_only: false

@@ -185,6 +185,7 @@ class BudgetUpdate(BaseModel):
 
 
 class Submit(ModelSelection):
+    direct_edit: bool = False
     soft_budget: Targets | None = None
     model_config = ConfigDict(extra="forbid")
     workspace_id: UUID
@@ -866,6 +867,22 @@ def create_app(
             raise HTTPException(422, "普通会话不支持项目覆盖。")
         return root
 
+    def direct_checkout(p: Principal, root: Path | None) -> JSONDict:
+        from stellarweaver.web.direct import checkout
+        dep = WebDeploymentSettings.from_env()
+        if (root and local_owner(p) and p.member and p.member.role=="admin" and enable_repair and isolated and queued
+                and dep.writeback_enabled and dep.direct_enabled):
+            return checkout(root)
+        return {}
+
+    @app.get("/api/v1/settings/system")
+    def system_status(p:Principal=require_principal)->JSONDict:
+        from stellarweaver.web import administration
+        tenant,member=settings_owner(p)
+        if not local_owner(p):
+            raise HTTPException(403,"系统状态仅向本机所有者开放。")
+        return administration.describe(engine,tenant,member,state_dir)
+
     @app.get("/api/v1/settings")
     def get_settings(p: Principal = require_principal, workspace: str | None = None) -> JSONDict:
         from stellarweaver.web import writeback
@@ -884,6 +901,8 @@ def create_app(
             "window_limit": context_window,
             "repair": enable_repair,
             "sync": local_owner(p),
+            "admin":local_owner(p),
+            "direct":bool(direct_checkout(p,root)),
             "writeback": local_owner(p)
             and enable_repair
             and WebDeploymentSettings.from_env().writeback_enabled,
@@ -904,7 +923,7 @@ def create_app(
         body: prefs.Update, p: Principal = require_principal, workspace: str | None = None
     ) -> JSONDict:
         owner = settings_owner(p)
-        project_scope(p, workspace)
+        root = project_scope(p, workspace)
         prefs.write(
             engine,
             *owner,
@@ -914,6 +933,7 @@ def create_app(
             workspace=workspace,
             window=context_window,
             can_sync=local_owner(p),
+            can_direct=bool(direct_checkout(p,root)),
             can_writeback=local_owner(p)
             and enable_repair
             and WebDeploymentSettings.from_env().writeback_enabled,
@@ -1035,13 +1055,13 @@ def create_app(
         return Response(status_code=204)
 
     @app.delete("/api/v1/threads/{session_id}", status_code=202)
-    def delete_thread(session_id: UUID, p: Principal = require_principal) -> JSONDict:
+    def delete_thread(session_id: UUID, p: Principal = require_principal, archived_only: bool=False) -> JSONDict:
         require_write(p)
         if p.access is None or p.member_id is None:
             raise HTTPException(404, "找不到会话。")
         try:
             accepted = db.delete_thread(
-                engine, str(p.tenant), str(session_id), p.access, p.member_id
+                engine, str(p.tenant), str(session_id), p.access, p.member_id, archived_only=archived_only
             )
         except db.RunUnavailable as exc:
             raise HTTPException(
@@ -1178,11 +1198,21 @@ def create_app(
             if body.soft_budget
             else (web_snapshot or {}).get("budget")
         ) or None
+        if body.direct_edit:
+            base = direct_checkout(p, root)
+            if (not base or not web_snapshot or web_snapshot.get("delivery")!="direct"
+                or not repair or body.fork_from_run_id or undo):
+                raise HTTPException(409,"直接编辑未授权或项目状态已变化，请重新检查工作区设置。")
+            web_snapshot.update(checkout=base,source="direct")
+        elif web_snapshot and web_snapshot.get("delivery")=="direct":
+            if not body.session_id and repair and not body.fork_from_run_id:
+                raise HTTPException(409,"请刷新项目设置并明确确认直接编辑。")
+            web_snapshot.update(delivery="isolated",source="head")
         if web_snapshot is not None:
             web_snapshot["budget"] = targets or {}
             if body.fork_from_run_id:
                 web_snapshot["source"] = "fork"
-            elif body.session_id:
+            elif body.session_id and not body.direct_edit:
                 web_snapshot["source"]="session"
         async with submission_lock:
             busy = repair and root in repair_roots
@@ -1229,7 +1259,7 @@ def create_app(
                     409,
                     "请从原线程最新完成的改动发起反馈。"
                     if expected_previous_run
-                    else "Thread unavailable or already running",
+                    else "直接编辑会话与现有任务、写回或工作区策略冲突，请等待任务结束或新建会话。" if body.direct_edit else "Thread unavailable or already running",
                 ) from exc
             except db.InterruptedConfirmationRequired as exc:
                 raise HTTPException(
@@ -1502,6 +1532,7 @@ def create_app(
             and enable_repair
             and row["isolated"]
             and row["can_continue"]
+            and not row.get("direct_edit")
             and not row["is_review"]
             and row["status"] != "active"
             and row["status"] != "interrupted"

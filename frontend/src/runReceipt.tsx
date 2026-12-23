@@ -140,8 +140,8 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
         {settings.preferences && <><dt>工作台设置</dt><dd>v{settings.preferences.revision} · {settings.preferences.profile}
           {' · 原生搜索' + (settings.preferences.native_search ? '开' : '关') + ' · Tavily ' + (settings.preferences.tavily ? '开' : '关')}</dd></>}
         {settings.preferences?.source && <><dt>配置范围</dt><dd>{settings.preferences.workspace ? '项目覆盖' : '个人默认'}
-          {' · ' + (new Map([['head','HEAD'],['local','本地快照'],['fork','历史分叉'],['session','沿用会话']]).get(settings.preferences.source) ?? '隔离')}
-          {' · ' + (settings.preferences.delivery === 'auto' ? '验证后写回' : settings.preferences.delivery === 'manual' ? '手动写回' : '仅隔离')}</dd></>}
+          {' · ' + (new Map([['direct','原项目'],['head','HEAD'],['local','本地快照'],['fork','历史分叉'],['session','沿用会话']]).get(settings.preferences.source) ?? '隔离')}
+          {' · ' + (settings.preferences.delivery === 'direct' ? '直接编辑' : settings.preferences.delivery === 'auto' ? '验证后写回' : settings.preferences.delivery === 'manual' ? '手动写回' : '仅隔离')}</dd></>}
         <dt>配置指纹</dt><dd><code title={settings.config_sha256}>{settings.config_sha256.slice(0, 16)}</code></dd>
         {model && <>
           <dt>模型设置</dt><dd>单次输出上限 {number(model.max_output_tokens)} Token

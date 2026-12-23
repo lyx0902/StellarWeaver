@@ -346,12 +346,15 @@ Web 消息按 `position` 排序，作用域是同一租户、线程和运行。�
 | `g16_run_model` | 保存任务选择的模型与思考档位。 |
 | `g17_web_preferences` | 在 `sw.memberships` 保存个人偏好、版本、加密凭据、最近一次连接检查，在 `sw.runs.web_snapshot` 保存提交时的能力配置和随机凭据版本标识。历史行允许无快照。 |
 | `g18_project_settings` | `sw.memberships.web_projects` 保存按成员及项目划分的差异配置，`sw.runs.writeback` 保存写回状态、目标文件与写前哈希。部分索引覆盖待执行请求。 |
+| `g19_direct` | `sw.memberships.web_history` 保存最近 30 次变更，密钥仅记录操作。`web_health` 保存脱敏的服务心跳。项目覆盖中的 `_direct_revision` 绑定有效授权。`sw.sessions.direct_edit` 默认关闭，`sw.operations.direct_request` 绑定待处理的工具意图和 Writer 回执，待处理项有部分索引。 |
 
 本地可选服务 writer 将写前副本保存到 `writeback_recovery` 卷的 `/recovery/<run_id>/` 目录。请单独备份该卷。`manifest.json` 包含按序排列的相对路径、权限、写前与写后哈希。编号文件从 0 开始，保存相应文件写前的内容，写前不存在的文件没有编号副本。恢复前停止写回，先核对当前哈希并保留后来的本地改动。卷可能包含项目源代码，请限制访问。删除会话不会自动清除此卷。
 
 恢复包含个人密钥的备份时，API 与 Worker 必须使用原来的 `SW_WORKBENCH_SETTINGS_KEY`。数据库转储不包含该主密钥。个人密钥使用 AES-256-GCM 加密，绑定租户、成员、服务与版本。备份中仍有密钥后四位，请限制访问。更换主密钥前需要安排用户重录凭据或另行迁移密文。
 
 通过 Compose 启动时，`migrate` 服务先用管理员权限升级，再启动日常服务。开发环境可以用 `STELLARWEAVER_MIGRATION_DSN` 指定管理员 DSN 后运行 `uv run --locked --extra web python -m stellarweaver.web migrate`，并通过 `STELLARWEAVER_DATABASE_DSN` 为 API 或 worker 提供应用账号 DSN。数据库镜像初始化脚本在首次创建空数据卷时建立数据库角色。运行中的密码轮换需同步更新数据库角色与 Compose 配置。
+
+开启 Writer 后另有 `writeback_recovery` 卷，直接编辑的操作清单与写前副本位于 `/recovery/direct`。数据库、工作台状态卷和此恢复卷需分别备份。直接编辑的项目原文位于宿主项目目录，清理工作台会话不会删除项目和恢复卷。恢复数据库前请停止所有写入并核对未完成操作，避免重放。
 
 当前 Compose 项目沿用既有 `stellarweaver-compose_postgres_data` 和 `stellarweaver-compose_workbench_state` 两个卷。数据库卷在容器内挂载到 `/var/lib/postgresql/data`。worker 在 `/state` 保存 worktree 和制品，API 只读挂载同一状态卷回查输出。其他部署的卷名以 `SW_WORKBENCH_POSTGRES_VOLUME` 和 `SW_WORKBENCH_STATE_VOLUME` 为准。
 

@@ -98,6 +98,28 @@ function App() {
   const modelListing = projectPrefs && listing ? { ...listing, default_model: projectPrefs.model ?? listing.deployment_model ?? listing.default_model,
     models: listing.models?.map(m => ({ ...m, default_thinking: projectPrefs.efforts?.[m.id] ?? listing.deployment_efforts?.[m.id] ?? m.default_thinking })) } : listing
   const mode = listing?.repair_enabled && !chatting ? selectedMode ?? run?.mode ?? defaults?.mode ?? 'auto' : 'read-only'
+  const direct = run ? !!run.direct_edit : !chatting && mode !== 'read-only' && defaults?.delivery === 'direct'
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => {
+      const theme = listing?.preferences?.theme
+      document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme ?? 'light'
+      document.documentElement.dataset.density = listing?.preferences?.density ?? 'standard'
+    }
+    apply()
+    media.addEventListener('change', apply)
+    return () => media.removeEventListener('change', apply)
+  }, [listing?.preferences?.theme, listing?.preferences?.density])
+  const watched = useRef<string | null>(null)
+  useEffect(() => {
+    if (run?.status === 'active') { watched.current = run.run_id; return }
+    if (!run || watched.current !== run.run_id) return
+    watched.current = null
+    if (listing?.preferences?.notify && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      try { new Notification('StellarWeaver', { body: '当前任务已结束 · ' + runLabel(run.status), tag: run.run_id }) }
+      catch { /* Browser may require a service worker. */ }
+    }
+  }, [run?.run_id, run?.status, listing?.preferences?.notify])
   const sameMode = Boolean(run?.isolated) === Boolean(!chatting && listing?.isolated)
   const canContinue = Boolean(threadWorkspace && sameMode && !run?.is_review && run?.can_continue !== false)
   const recovery = Boolean(run && latestIsKnown &&
@@ -127,7 +149,7 @@ function App() {
     ? skillDraft.items : newest?.skills ?? run?.skills ?? []
   const canPickSkills = writable && loaded && Boolean(selectedWorkspace) && !activeThread?.archived
     && (!runId || canContinue) && !active
-  const canAskUndo = Boolean(runId && canContinue && latestIsKnown && run?.isolated && !active
+  const canAskUndo = Boolean(runId && canContinue && latestIsKnown && run?.isolated && !run.direct_edit && !active
     && !activeThread?.archived && !recovery && listing?.repair_enabled && panel === 'changes')
   const canPickModel = writable && loaded && !active && !submitting && !activeThread?.archived
     && (!runId || canContinue)
@@ -519,7 +541,13 @@ function App() {
     event.preventDefault()
     if (accepting) return sendInput('steer')
     if (!canSend || !selection.target || !draft.trim()) return
+    if (direct && (mode === 'read-only' || defaults?.delivery !== 'direct')) {
+      setError('当前会话绑定直接编辑。请检查项目授权与运行模式，或新建隔离会话。')
+      return
+    }
+    if (direct && !confirm('直接编辑「' + workspaceName + '」？文件会立即写入原目录，包含未提交的修改。取消或验证失败不会自动回滚。')) return
     const payload = {
+      ...(direct ? { direct_edit: true } : {}),
       ...(Object.keys(targets).length || defaults?.budget && Object.values(defaults.budget).some(v => v != null) ? {soft_budget: targets} : {}),
       workspace_id: selectedWorkspace, prompt: draft.trim(), mode: chatting ? 'read-only' : mode,
       ...selection.target,
@@ -783,7 +811,8 @@ function App() {
         <div className="thread-heading"><h1 title={title}>{title}</h1>
           <div className="thread-meta">
             {workspaceName && <span>{workspaceName}</span>}
-            {!chatting && (run?.isolated || (!runId && listing.isolated)) && <span className="meta-segment">独立工作区</span>}
+            {!chatting && (run?.isolated || (!runId && listing.isolated)) && <span className={'meta-segment' + (direct ? ' direct-label' : '')}>{direct ? '直接编辑 · 立即写入原目录' : '独立工作区'}</span>}
+            {run?.outcome?.error_code?.startsWith('DIRECT_') && <strong className="direct-label">已停止直接写入，请核对本地变更与恢复副本</strong>}
             {run?.fork_from_run_id && <span className="meta-segment">分叉自 {run.fork_from_run_id.slice(0, 8)}</span>}
             {run && <><span className="meta-segment" data-testid="run-status" aria-label={runLabel(run.status)}>{runLabel(run.status)}</span>
               <span className="sr-only" data-testid="session-id">{run.session_id}</span></>}
@@ -809,7 +838,7 @@ function App() {
         {!runId && <div className="empty-state">
           <span className="empty-mark" aria-hidden="true">✦</span>
           <h2>今天想完成什么？</h2>
-          <p>{chatting ? '直接开始对话。' : listing.isolated ? '新线程从仓库已提交的 HEAD 创建独立工作区。' : '选择项目，开始一个新任务。'}</p>
+          <p>{chatting ? '直接开始对话。' : direct ? '直接编辑原项目，测试仍在沙箱内执行。已写入的文件不会随任务取消而回滚。' : listing.isolated ? defaults?.source === 'local' ? '新线程将从本地修改创建独立工作区。' : '新线程从仓库已提交的 HEAD 创建独立工作区。' : '选择项目，开始一个新任务。'}</p>
         </div>}
         <div className="chat-width">
           {conversation.map(turn => <Turn collapse={listing.preferences?.collapse} key={turn.run_id} run={turn} focused={turn.run_id === runId}

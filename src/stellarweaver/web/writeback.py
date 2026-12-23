@@ -113,11 +113,14 @@ def request_for(
 
 def enqueue(engine: Engine, tenant: str, member: str, run: str) -> JSONDict:
     with db.scoped(engine, tenant) as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:scope), 3)"), {"scope": tenant})
         value = conn.execute(
             text("""
             UPDATE sw.runs SET writeback=jsonb_set(writeback,'{status}','"queued"')
             WHERE id=:run AND member_id=:member AND status='completed'
               AND writeback->>'status' IN ('ready','conflict')
+              AND NOT EXISTS (SELECT 1 FROM sw.sessions a JOIN sw.sessions b ON b.workspace_id=a.workspace_id
+                JOIN sw.runs busy ON busy.session_id=b.id WHERE a.id=sw.runs.session_id AND b.direct_edit AND busy.status='active')
             RETURNING writeback-'before'
         """),
             dict(run=run, member=member),
@@ -368,11 +371,18 @@ def main() -> None:
                     WHERE member_id=:member AND writeback->>'status'='applying'"""),
             dict(member=member),
         )
+    from stellarweaver.web import administration, direct
+    tick = 0.0
     while True:
+        if time.monotonic() >= tick:
+            administration.heartbeat(engine,tenant,member,"writer",{"direct":dep.direct_enabled})
+            tick=time.monotonic()+10
+        if dep.direct_enabled and direct.process_one(engine,tenant,member,Path("/projects"),Path("/recovery")):
+            continue
         if not process_one(
             engine, tenant, member, Path("/projects"), Path("/state"), Path("/recovery")
         ):
-            time.sleep(2)
+            time.sleep(0.3 if dep.direct_enabled else 2)
 
 
 if __name__ == "__main__":

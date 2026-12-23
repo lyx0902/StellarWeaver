@@ -6,6 +6,7 @@ test('full-page account settings, profiles, credential actions and mobile diagno
     native_search: true, tavily: true, efforts: {}, model: null, history: 'history', mode: 'auto' }
   const key = { personal: false, shared: true, suffix: '' }
   const data = {
+    admin:true, direct:true, history:[{revision:1,time:12345,before:preferences,changes:{theme:'dark'}}],
     window_limit: 200000, sync: true, writeback: true, repair: true,
     sandbox: { image:'fixture',profile:'sandbox-workspace',development:false,commands:[['python','-m','unittest']] },
     revision: 0, preferences, deployment, effective: deployment, builtin: deployment, bounds: { max_retries: [0,8], fresh_tool_rounds: [1,8] },
@@ -19,9 +20,13 @@ test('full-page account settings, profiles, credential actions and mobile diagno
       provider: 'fake', context_window_tokens: 200000, repair_enabled: true, settings_enabled: true, experiment_available: true,
       workspaces: [{ id: 'project', kind: 'project', label: '仓库' }], preferences: data.preferences,
     } })
+    if (path === 'settings/system') return route.fulfill({json:{port:8787, pg_port:15434, running:1,queued:2,pending:0,
+      web_health:{worker:{fresh:true, slots:2, executor:true, harness:deployment}, writer:{fresh:true}},
+      archived:[], storage:{artifacts:0, snapshots:0, workspaces:0}, database_bytes:1024}})
     if (path === 'settings' && route.request().method() === 'PUT') {
       const body = route.request().postDataJSON()
-      expect(body.revision).toBe(0)
+      expect(body.revision).toBe(data.revision)
+      if (body.preferences.delivery === 'direct') expect(body.confirm_direct).toBe(true)
       data.preferences = body.preferences
       data.revision++
       data.effective = { ...deployment, task_evidence: true }
@@ -66,6 +71,28 @@ test('full-page account settings, profiles, credential actions and mobile diagno
   await page.getByRole('button', { name: '保存密钥' }).click()
   await expect(page.getByText(/•••• cret/)).toBeVisible()
   await expect(page.getByLabel('Google Gemini API Key')).toHaveCount(0)
+  await page.getByText('外观与通知').click()
+  await page.getByLabel('颜色主题').selectOption('dark')
+  await page.getByLabel('界面密度').selectOption('compact')
+  await page.getByRole('button', {name:'保存设置'}).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme','dark')
+  await expect(page.locator('html')).toHaveAttribute('data-density','compact')
+  await page.getByText('配置历史',{exact:true}).click()
+  await expect(page.getByText('载入此次变更前的设置')).toBeVisible()
+  await page.getByText('系统与部署').click()
+  await expect(page.getByText(/127.0.0.1:15434/)).toBeVisible()
+  await page.getByText('部署参数',{exact:true}).click()
+  await expect(page.getByText(/SW_PG_PORT=15434/)).toBeVisible()
+  await page.getByText('工作区与 Git').click()
+  await expect(page.getByRole('radio',{name:/直接编辑原项目/})).toBeDisabled()
+  await page.getByLabel('配置范围').selectOption('project')
+  await page.getByText('直接编辑原项目',{exact:true}).click()
+  page.once('dialog',d => d.dismiss())
+  await page.getByRole('button',{name:'保存设置'}).click()
+  expect(data.revision).toBe(3)
+  page.once('dialog',d => d.accept())
+  await page.getByRole('button',{name:'保存设置'}).click()
+  await expect(page.getByText(/已保存至 v4/)).toBeVisible()
   await page.setViewportSize({width:390,height:844})
   await page.getByRole('button', { name: '配置诊断' }).click()
   await page.getByLabel('筛选配置').fill('SW_WEB_TASK')

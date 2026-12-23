@@ -324,7 +324,7 @@ def settle(journal: PgJournal, conn: Connection, success: bool) -> None:
                     model=first["model"],
                     reasoning_effort=first["reasoning_effort"],
                     web_snapshot={**first["web_snapshot"], "source": "session"}
-                    if first["web_snapshot"] and first["web_snapshot"].get("source")
+                    if first["web_snapshot"] and first["web_snapshot"].get("source") and first["web_snapshot"].get("delivery")!="direct"
                     else first["web_snapshot"],
                     soft_budget=(first["web_snapshot"] or {}).get("budget") or None,
                     transaction=conn,

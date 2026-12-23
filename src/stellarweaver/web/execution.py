@@ -272,6 +272,9 @@ async def run(
             )
             if not native_search and tavily_key:
                 register_tavily_search(agent.registry,api_key=tavily_key)
+            if getattr(journal,"direct",False):
+                from stellarweaver.web.direct import install
+                install(agent.registry,journal,options["checkout"])
             agent.steering = WebInbox(journal)
             agent.soft_budget = budget
             agent.daily_acceptance = not journal.chat
@@ -370,7 +373,7 @@ async def run(
                             provenance={"source_kind": "server_settings"},
                             extensions_summary=(*catalog, *pinned_skills),
                             execution_backend=backend,
-                            isolated_worktree=bool(journal.delivery and journal.delivery.isolated),
+                            isolated_worktree=bool(journal.delivery and journal.delivery.isolated and not getattr(journal,"direct",False)),
                         )
                     )
                     return await agent.run(prompt, history=history, public_prompt=raw_prompt)

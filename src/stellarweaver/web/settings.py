@@ -306,6 +306,9 @@ class WebDeploymentSettings(BaseModel):
     verify_commands_json: str = '[["python","-m","unittest","-q"]]'
     development_tools: bool = False
     sandbox_profile: str = "sandbox-workspace"
+    direct_enabled: bool = False
+    public_port: int = 8787
+    database_port: int = 55434
     writeback_enabled: bool = False
     tavily_enabled: bool = False
     preferences_key: str = Field(default="", repr=False)
@@ -344,6 +347,9 @@ class WebDeploymentSettings(BaseModel):
             ),
             development_tools=os.getenv("SW_WEB_DEVELOPMENT_TOOLS", "0") == "1",
             sandbox_profile=os.getenv("SW_WEB_SANDBOX_PROFILE", "sandbox-workspace"),
+            direct_enabled=env_bool("SW_WEB_DIRECT_EDIT",False),
+            public_port=env_int("SW_WEB_PUBLIC_PORT",8787),
+            database_port=env_int("SW_WEB_DATABASE_PORT",55434),
             writeback_enabled=env_bool("SW_WEB_WRITEBACK",False),
             tavily_enabled=env_bool("SW_WEB_TAVILY_ENABLED", False),
             preferences_key=os.getenv("SW_WEB_PREFERENCES_KEY", ""),

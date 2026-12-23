@@ -66,3 +66,9 @@
   .pref-page .topbar button { padding:6px }
   .pref-scroll input[type=number] { width:125px }
 }
+
+.sys-tabs { margin:18px 0 }
+.sys-tabs button:last-child { margin-inline-start:auto }
+.pref-scroll article button { margin-block:10px }
+.pref-scroll article p { padding-block:4px }
+.pref-scroll .direct-label { color:var(--warn); border-inline-start:3px solid currentColor; line-height:1.8 }

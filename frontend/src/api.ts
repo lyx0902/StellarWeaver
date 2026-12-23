@@ -91,6 +91,7 @@ export type RunInput = {
 }
 export type Writeback = { status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
 export type Run = {
+  direct_edit?: boolean
   writeback?: Writeback | null
   inputs?: RunInput[]; updates?: string[]; inputs_closed?: boolean
   run_id: string; session_id: string; status: string; prompt: string; provider?: string

@@ -263,6 +263,17 @@ def _execute_claimed(
         and tenant == str(local.legacy_tenant)
         and not chat
     )
+    direct = (web_snapshot or {}).get("delivery")=="direct"
+    if direct or job.get("direct_edit"):
+        from stellarweaver.web.direct import authorized, checkout
+        from stellarweaver.web.settings import WebDeploymentSettings
+        dep = WebDeploymentSettings.from_env()
+        if not (direct and job.get("direct_edit") and root and owner_project and repair and isolation
+                and job["isolated"] and not job.get("fork") and not job["undo"] and not job["review"]
+                and dep.writeback_enabled and dep.direct_enabled and web_snapshot
+                and web_snapshot.get("checkout") and checkout(root)==web_snapshot["checkout"]
+                and authorized(engine,tenant,job["member_id"],job["workspace_id"],web_snapshot.get("direct_grant"))):
+            setup_error="DIRECT_EDIT_UNAVAILABLE"
     configured = (
         root is not None
         and root.is_dir()
@@ -273,6 +284,7 @@ def _execute_claimed(
     )
     if (
         configured
+        and not direct
         and isolation is not None
         and root is not None
         and not chat
@@ -337,8 +349,9 @@ def _execute_claimed(
         member_id=job["member_id"],
         metered=job_provider != "fake",
         chat=chat,
-        snapshot_enabled=configured and not chat and job["isolated"] and job["review"] is None,
+        snapshot_enabled=configured and not direct and not chat and job["isolated"] and job["review"] is None,
     )
+    journal.direct = direct
     if owner_project and web_snapshot and not job["undo"] and not job["review"] and job["isolated"]:
         journal.writeback_policy = web_snapshot.get("delivery", "isolated")
     journal.append_event("run.claimed", {})
@@ -424,6 +437,9 @@ def run_team_worker(
             ) as workers,
             ThreadPoolExecutor(max_workers=1, thread_name_prefix="web-probe") as probes,
         ):
+            from stellarweaver.web import administration
+            next_status=0.0
+            status_check: Future[None] | None=None
             probe: Future[None] | None = None
             try:
                 while not shutdown.is_set():
@@ -449,6 +465,9 @@ def run_team_worker(
                                 except Exception:
                                     logger.exception("Stale job sweep failed for tenant=%s", tenant)
                             next_stale_sweep = monotonic() + 30.0
+                        if local and monotonic()>=next_status and (not status_check or status_check.done()):
+                            status_check=probes.submit(administration.worker_health,engine,str(local.legacy_tenant),str(local.legacy_member),slots,remote[0])
+                            next_status=monotonic()+10
                         if provider!="fake" and (probe is None or probe.done()):
                             if probe and probe.exception():
                                 logger.warning("Web credential check failed")

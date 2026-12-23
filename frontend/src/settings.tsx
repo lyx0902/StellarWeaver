@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Mode, type ModelOption } from './api'
 import './settings.css'
+import { SystemPanel, HistoryPanel, type HistoryEntry } from './settingsSystem'
 import { Advanced, type Resources } from './settingsAdvanced'
 import type { Workspace } from './api'
 import type { Targets } from './acceptance'
@@ -10,12 +11,14 @@ type Profile = 'existing' | 'standard' | 'enhanced' | 'custom'
 export type Preferences = {
   window?: number | null; budget?: Targets; recall?: boolean; reuse_grants?: boolean
   discover_skills?: boolean; chat_skills?: boolean; commands?: string[][] | null
-  source?: 'head' | 'local'; untracked?: boolean; delivery?: 'isolated' | 'manual' | 'auto'
+  source?: 'head' | 'local'; untracked?: boolean; delivery?: 'isolated' | 'manual' | 'auto' | 'direct'
+  theme?: 'light' | 'dark' | 'system'; density?: 'compact' | 'standard' | 'relaxed'; notify?: boolean
   profile: Profile; overrides: Fields; mode: Mode; history: 'history' | 'fresh'
   auto_title: boolean; auto_scroll: boolean; focus: boolean; collapse: boolean
   model: string | null; efforts: Record<string, string>; native_search: boolean; tavily: boolean
 }
 type Data = Resources & {
+  admin?: boolean; history?: HistoryEntry[]
   revision: number; preferences: Preferences; deployment: Fields; builtin: Fields; effective: Fields
   profiles: Record<string, Fields>; bounds: Record<string, [number, number]>
   models: ModelOption[]; default_model: string; vault: boolean; online: boolean
@@ -45,7 +48,7 @@ const descriptions = { existing: '跟随服务配置', standard: '减少探索�
 const services: Record<string, string> = { deepseek: 'DeepSeek', gemini: 'Google Gemini', tavily: 'Tavily' }
 const statuses: Record<string, string> = { pending: '等待 Worker 检查…', ok: '连接正常', auth: '认证失败或权限不足', rate: '请求受限', network: '网络不可达', missing: '未配置密钥', invalid: '密钥无法读取', error: '服务异常', expired: '检查已超时' }
 const display = (value: Fields[string] | undefined) => value === undefined ? '—' : typeof value === 'boolean' ? (value ? '开' : '关') : String(value)
-const tabs = ['常规', '模型与密钥', 'Agent 能力', '联网搜索', '工作区与 Git', '上下文与预算', '安全与权限', '配置诊断']
+const tabs = ['常规', '模型与密钥', 'Agent 能力', '联网搜索', '工作区与 Git', '上下文与预算', '安全与权限', '配置诊断', '外观与通知', '配置历史', '系统与部署']
 function Switch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return <button type="button" role="switch" aria-label={label} aria-checked={checked} className="pref-switch" onClick={() => onChange(!checked)} />
 }
@@ -112,13 +115,16 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
       setError('连续失败阻断阈值不能低于提醒阈值')
       return
     }
+    const direct = !service && !reset && draft?.delivery === 'direct'
+    if (direct && !confirm('确认允许直接编辑「' + projects.find(p => p.id === scope)?.label + '」？新建修改任务将立即更改原目录，可能修改未提交文件。请先备份，避免与 IDE 并发编辑。')) return
+    if (!service && !reset && draft?.delivery === 'auto' && data.preferences.delivery !== 'auto' && !confirm('确认启用验证后自动写回？')) return
     if (reset && !confirm('清除此项目的所有覆盖，恢复跟随个人设置？')) return
     if (action === 'remove' && !confirm('移除个人密钥？后续任务将使用部署密钥（如有）。使用旧密钥的排队任务需重新提交。')) return
     setBusy(true); setError(''); setMessage('')
     try {
       const next = await api<Data>(token, service ? 'settings/keys/' + service : url, {
         method: service ? 'POST' : 'PUT', body: JSON.stringify({ revision: data.revision,
-          ...(service ? { action, secret: action === 'replace' ? secret : undefined } : { preferences: draft, reset }) }),
+          ...(service ? { action, secret: action === 'replace' ? secret : undefined } : { preferences: draft, reset, ...(direct ? {confirm_direct:true} : {}) }) }),
       })
       accept(next)
       setSecret(''); setEditing('')
@@ -165,7 +171,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
       </select>
       <button className="quiet" onClick={onReturn}>返回会话 →</button></header>
     <div className="pref-layout">
-      <nav aria-label="设置分类">{tabs.map((name, i) => <button key={name} aria-current={i === tab ? 'page' : undefined}
+      <nav aria-label="设置分类">{tabs.map((name, i) => i === 10 && !data.admin ? null : <button key={name} aria-current={i === tab ? 'page' : undefined}
         onClick={() => { setTab(i); setQuery(''); setSecret(''); setEditing('') }}>{name}</button>)}</nav>
       <div className="pref-scroll" key={tab}><fieldset disabled={busy}>
         <h2>{tabs[tab]}</h2>
@@ -176,6 +182,30 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
           onAudit={onAudit} onSkills={onSkills} fields={values} setField={(k,v) => change({profile: 'custom', overrides: {
             ...Object.fromEntries(Object.entries(values).filter(([name]) => !locked.includes(name))), [k]: v,
           }})} />}
+        {tab === 8 && (scope ? <p>外观与通知跟随账户，请在顶部切换至个人默认。</p> : <>
+          <p>保存后立即应用。系统主题会随设备切换。</p>
+          <h3>外观</h3>
+          <label className="pref-row">颜色主题<select value={draft.theme ?? 'light'} onChange={e => change({theme:e.target.value as Preferences['theme']})}>
+            <option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option>
+          </select></label>
+          <label className="pref-row">界面密度<select value={draft.density ?? 'standard'} onChange={e => change({density:e.target.value as Preferences['density']})}>
+            <option value="compact">紧凑</option><option value="standard">标准</option><option value="relaxed">宽松</option>
+          </select></label>
+          <h3>桌面通知</h3>
+          <div className="pref-row"><div>当前任务结束时通知<small>仅在此页面位于后台时通知，不包含会话内容。每台设备都需要浏览器授权。</small></div>
+            <Switch label="任务结束通知" checked={!!draft.notify} onChange={async notify => {
+              if (notify && (!('Notification' in window) || await Notification.requestPermission().catch(() => 'denied') !== 'granted')) {
+                setError('此浏览器暂未允许通知，请先检查网站权限。'); return
+              }
+              change({notify})
+            }}/></div>
+        </>)}
+        {tab === 9 && <HistoryPanel entries={data.history ?? []} labels={labels} restore={before => {
+          if (dirty && !confirm('放弃当前草稿并载入历史设置？')) return
+          setDraft(scope ? {...before, theme:draft.theme,density:draft.density,notify:draft.notify,focus:draft.focus,auto_scroll:draft.auto_scroll,collapse:draft.collapse,chat_skills:draft.chat_skills} : before)
+          setError(''); setMessage('已载入历史设置，检查并保存后才会生效')
+        }} />}
+        {tab === 10 && data.admin && <SystemPanel token={token} deployment={data.deployment} labels={labels} />}
         {tab === 0 && <>
           <p>偏好跟随当前工作台账户。已提交的任务继续使用提交时的配置。</p>
           <h3>新任务默认值</h3>

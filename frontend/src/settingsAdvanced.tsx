@@ -3,7 +3,7 @@ import type { Targets } from './acceptance'
 
 export type Resources = {
   last?: {tools?: string[]; executor?: string; network?: string} | null
-  overridden?: boolean; window_limit?: number; sync?: boolean; writeback?: boolean; repair?: boolean
+  direct?: boolean; overridden?: boolean; window_limit?: number; sync?: boolean; writeback?: boolean; repair?: boolean
   repository?: { branch?: string; head?: string }
   sandbox?: { image: string; profile: string; development: boolean; commands: string[][] }
   usage?: { today: { tokens: number; requests: number }; quota: { limit_tokens: number; used_tokens: number } }
@@ -33,11 +33,11 @@ export function Advanced({ tab, prefs, data, change, project, onAudit, onSkills,
   }
   const quota = data.usage?.quota
   if (tab === 4) return <>
-    <p>任务始终在隔离的 Git 工作树中执行。切换策略不会搬迁已建立的会话。</p>
+    <p>默认在独立 Git 工作树中编辑。切换策略不会搬迁已建立的会话。</p>
     {project && data.repository && <div className="pref-diff">{data.repository.head
       ? <><b>{data.repository.branch}</b>　HEAD <code>{data.repository.head.slice(0, 12)}</code></>
       : '无法读取项目 Git 版本，请确认仓库可用。'}</div>}
-    <h3>新会话的起点</h3>
+    {prefs.delivery !== 'direct' && <><h3>新会话的起点</h3>
     <div className="pref-cards">
       <button aria-pressed={prefs.source !== 'local'} onClick={() => change({source:'head',untracked:false})}>
         <b>最近一次提交</b><small>从当前 HEAD 开始，不带入本地改动。</small></button>
@@ -45,17 +45,18 @@ export function Advanced({ tab, prefs, data, change, project, onAudit, onSkills,
         <b>当前工作区</b><small>同步已跟踪文件的未提交内容和删除。不会修改暂存区。</small></button>
     </div>
     {prefs.source === 'local' && <Option name="包含未跟踪文件" active={!!prefs.untracked} toggle={untracked => change({untracked})} />}
-    <p>始终排除受保护文件及 Git 忽略的未跟踪文件。历史分叉从所选轮次的快照建立。完整补丁仍以 HEAD 为基准，可能包含同步来的本地修改。</p>
-    <h3>修改完成后</h3>
+    <p>始终排除受保护文件及 Git 忽略的未跟踪文件。历史分叉从所选轮次的快照建立。完整补丁仍以 HEAD 为基准，可能包含同步来的本地修改。</p></>}
+    <h3>工作区策略</h3>
     {([['isolated','仅展示修改','保留在工作树，继续使用现有审阅与补丁下载。'],
       ['manual','显示一键写回','查看本轮文件清单后，手动应用到原项目。'],
-      ['auto','验证通过后自动写回','全部必需检查通过且无冲突时应用，否则保留供手动审阅。']] as const)
+      ['auto','验证通过后自动写回','全部必需检查通过且无冲突时应用，否则保留供手动审阅。'],
+      ['direct','直接编辑原项目', !project ? '请先在顶部选择具体项目。' : !data.direct ? '需本机所有者、启用直接编辑的部署和可用 Git 分支。' : '仅修改模式与自动模式。读写当前文件，测试继续隔离。']] as const)
       .map(([id,label,detail]) => <label className="pref-row" key={id}><div><b>{label}</b><small>{detail}</small></div>
         <input type="radio" name="delivery" checked={(prefs.delivery ?? 'isolated') === id}
-          disabled={id !== 'isolated' && !data.writeback}
-          onChange={() => { if (id !== 'auto' || confirm('后续任务通过验证后将自动写入原项目。确定启用？')) change({delivery:id}) }} /></label>)}
+          disabled={id === 'direct' ? !project || !data.direct : id !== 'isolated' && !data.writeback}
+          onChange={() => { change({delivery:id}) }} /></label>)}
     {!data.writeback && <p>写回仅向部署已开启写回服务的本机初始管理员开放。</p>}
-    <div className="pref-diff">写回前核对 HEAD、暂存区和文件版本，并保存恢复副本。只应用本轮改动，遇到冲突整批停止。不会自动提交或推送。</div>
+    {prefs.delivery === 'direct' ? <div className="pref-diff direct-label">每次写入立即生效。修改前保存恢复副本，目标版本或暂存区冲突时停止后续写入。取消、失败和停用不会撤回已落盘内容。此模式不支持分叉、整轮补丁复验或一键撤销。</div> : <div className="pref-diff">写回前核对 HEAD、暂存区和文件版本，并保存恢复副本。只应用本轮改动，遇到冲突整批停止。不会自动提交或推送。</div>}
   </>
   if (tab === 5) return <>
     <p>窗口上限由部署决定。任务软预算只提醒，不中断执行。</p>

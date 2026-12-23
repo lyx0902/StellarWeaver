@@ -507,6 +507,14 @@ CLI `resume` 打开原 SQLite 会话并协调未闭合操作。Web worker 重启
 
 本地 writer 挂载可写项目根、只读工作台状态卷和独立恢复卷，具备应用数据库角色。没有 Docker 套接字、模型密钥或个人密钥加密主密钥。此服务仅用于可信本地开发环境。共享部署默认不启用，原 API 与 Worker 的只读项目挂载保持不变。
 
+### 本机直接编辑和系统状态
+
+`g19_direct` 将会话的原目录编辑标志与验证隔离分开保存。API 只接受本机初始管理员对指定项目显式启用，提交时绑定分支、HEAD 和本次授权版本。队列按租户串行检查项目内互斥，阻止并发直接任务与在途写回。停用再启用会产生新的授权版本，旧请求失效。默认隔离工作树和原有手动、自动写回沿用原路径。
+
+[直接编辑模块](../src/stellarweaver/web/direct.py) 在 Web 实例的工具注册表上包装执行函数。Worker 只读原项目，保留工具预览、Hook、策略判定与审批。执行前以本轮文件基线及此前已成功写入的摘要核对目标版本。只有已经持久化允许决策和执行意图的操作才能请求 Writer。Writer 在事务中核对任务状态、领取次数、授权、Git 状态和目标内容，重新准备白名单内的文件操作，核对写前写后摘要，独占创建恢复目录并由内置工具保存写前内容。遇到冲突暂停后续落盘和自动追问。恢复目录已经存在时拒绝重放。Writer 不启动模型、LSP 或项目命令。只有文件工具操作立即生效，命令仍由隔离执行器运行。
+
+[系统状态](../src/stellarweaver/web/administration.py) 只向本机所有者返回部署诊断。Worker 和 Writer 每约 10 秒上报一次，45 秒后视为过期。Executor 由 Worker 探测。端口依据 Compose 同源变量，页面不读取 Docker Socket、宿主文件或密钥。容量统计限当前租户的状态目录及整库大小，归档清理复用既有删除和审计路径。
+
 ### 实验记录发布链路
 
 维护者将报表放入配置的只读目录。FastAPI 通过 `PublishedExperiments` 读取 Terminal-Bench 4.1、SWE-bench Lite、固定安全夹具和历史单题。Terminal-Bench 由 Web 发布器复用 Harbor 的只读汇总并投影成紧凑报告，保留计划分母、逐题 Verifier、用量来源、审校结果和可比性指纹。React 将实验记录作为工作台主内容页，展示分母、题目明细及逐题对照。日常任务及会话事件由 PostgreSQL Journal 记录。 [Terminal-Bench 发布](../src/stellarweaver/web/terminal_experiments.py) · [报告读取](../src/stellarweaver/web/experiment_records.py) · [实验看板](../frontend/src/experiment.tsx)

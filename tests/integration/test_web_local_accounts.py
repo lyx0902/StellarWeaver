@@ -789,7 +789,7 @@ def test_local_account_feedback_reverification_and_ide_handoff(
 
 
 def test_local_owner_writeback(tmp_path, monkeypatch):
-    from stellarweaver.web import writeback
+    from stellarweaver.web import direct, writeback
 
     dsn = os.getenv("STELLARWEAVER_WRITEBACK_TEST_DSN")
     image = os.getenv("STELLARWEAVER_G4_TEST_IMAGE")
@@ -885,6 +885,90 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
                 assert target.read_text() == "created"
                 assert api.post(path + "/writeback", headers=HEADERS).status_code == 409
                 target.unlink()
+            payload = {"revision": 2, "preferences": {"delivery": "direct"}}
+            assert api.put(url, headers=HEADERS, json=payload).status_code == 403
+            monkeypatch.setenv("SW_WEB_DIRECT_EDIT", "1")
+            assert api.get(url).json()["direct"]
+            assert api.put(url, headers=HEADERS, json=payload).status_code == 403
+            payload["confirm_direct"] = True
+            assert api.put("/api/v1/settings", headers=HEADERS, json=payload).status_code == 403
+            updated = api.put(url, headers=HEADERS, json=payload)
+            assert updated.is_success, updated.text
+            assert updated.json()["history"][0]["before"]["delivery"] == "auto"
+            assert api.put(url, headers=HEADERS, json=payload).status_code == 409
+            assert start(api, config.legacy_workspace, "missing", mode="auto").status_code == 409
+
+            def submit_direct(**kwargs):
+                return api.post(
+                    "/api/v1/runs",
+                    headers=HEADERS,
+                    json={
+                        "request_id": str(uuid4()),
+                        "workspace_id": config.legacy_workspace,
+                        "prompt": "make note",
+                        "mode": "auto",
+                        "direct_edit": True,
+                        **kwargs,
+                    },
+                )
+
+            assert submit_direct(session_id=task["session_id"]).status_code == 409
+            response = submit_direct()
+            assert response.is_success, response.text
+            rid = response.json()["run_id"]
+            assert submit_direct().status_code == 409
+            deadline = time.monotonic() + 15
+            while not direct.process_one(
+                engine, str(LOCAL_TENANT), str(config.legacy_member), roots, tmp_path / "backups"
+            ):
+                assert time.monotonic() < deadline, api.get("/api/v1/runs/" + rid).text
+                time.sleep(0.1)
+            completed(api, rid)
+            task = api.get("/api/v1/runs/" + rid).json()
+            assert target.exists(), task
+            assert task["direct_edit"] and not task["can_fork"] and not task["writeback"]
+            assert target.read_text() == "created"
+            assert list((tmp_path / "backups" / "direct" / rid).glob("*/manifest.json"))
+            assert not (state / "g4" / str(LOCAL_TENANT) / task["session_id"]).exists()
+            sys = api.get("/api/v1/settings/system")
+            assert sys.is_success and sys.json()["direct"], sys.text
+            assert (
+                api.delete(
+                    "/api/v1/threads/" + task["session_id"] + "?archived_only=true", headers=HEADERS
+                ).status_code
+                == 409
+            )
+            target.unlink()
+            response = submit_direct(session_id=task["session_id"])
+            assert response.is_success, response.text
+            rid = response.json()["run_id"]
+            deadline = time.monotonic() + 15
+            while True:
+                with db.scoped(engine, str(LOCAL_TENANT)) as conn:
+                    if conn.execute(
+                        text(
+                            "SELECT 1 FROM sw.operations WHERE run_id=:rid AND direct_request->>'status'='pending'"
+                        ),
+                        dict(rid=rid),
+                    ).scalar():
+                        break
+                assert time.monotonic() < deadline, api.get("/api/v1/runs/" + rid).text
+                time.sleep(0.1)
+            assert api.put(
+                url, headers=HEADERS, json={"revision": 3, "preferences": {}, "reset": True}
+            ).is_success
+            assert api.put(url, headers=HEADERS, json={**payload, "revision": 4}).is_success
+            assert direct.process_one(
+                engine, str(LOCAL_TENANT), str(config.legacy_member), roots, tmp_path / "backups"
+            )
+            assert not target.exists()
+            deadline = time.monotonic() + 25
+            while (failed := api.get("/api/v1/runs/" + rid).json())["status"] == "active":
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            assert failed["status"] == "failed"
+            assert failed["outcome"]["error_code"] == "DIRECT_CONFLICT"
+            assert not target.exists()
     finally:
         stop.set()
         worker.join(12)

@@ -493,6 +493,7 @@ def submit(
         "context_window_tokens": context_window_tokens,
         "member": member,
         "fork": None,
+        "direct": (web_snapshot or {}).get("delivery")=="direct",
         "web_snapshot": json.dumps(web_snapshot) if web_snapshot else None,
     }
     with (nullcontext(transaction) if transaction is not None else scoped(engine, tenant)) as conn:
@@ -513,7 +514,7 @@ def submit(
                 (SELECT e.event->'payload'->'targets' FROM sw.events e WHERE e.run_id=r.id
                  AND e.event->>'type'='budget.updated' AND e.event->'payload'->>'initial'='true'
                  ORDER BY seq LIMIT 1) AS initial_budget,
-                s.workspace_id,s.isolated,s.deleted_at,r.member_id::text AS member_id
+                s.workspace_id,s.isolated,s.direct_edit,s.deleted_at,r.member_id::text AS member_id
             FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
             WHERE r.request_key=:key
         """),
@@ -527,6 +528,7 @@ def submit(
                 raise ThreadUnavailable()
             if (
                 existing["member_id"] != member
+                or existing["direct_edit"] != params["direct"]
                 or (existing["initial_budget"] or {}) != (soft_budget or {})
                 or (
                     str(existing["workspace_id"]),
@@ -564,6 +566,14 @@ def submit(
             conn.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext(:scope), 3)"), {"scope": tenant}
             )
+            if params["direct"] and (not isolated or not member or mode not in REPAIR_MODES or fork_from_run_id or undo or review):
+                raise ThreadUnavailable()
+            if conn.execute(text("""
+                SELECT 1 FROM sw.sessions s JOIN sw.runs r ON r.session_id=s.id
+                WHERE s.workspace_id=:workspace AND (s.direct_edit OR :direct)
+                  AND (r.status='active' OR r.writeback->>'status' IN ('queued','applying')) LIMIT 1
+            """),params).scalar():
+                raise ThreadUnavailable()
             queued_count = conn.execute(
                 text("SELECT count(*) FROM sw.run_jobs WHERE state<>'done'")
             ).scalar_one()
@@ -643,14 +653,14 @@ def submit(
 
         if session_id is None:
             conn.execute(
-                text("""INSERT INTO sw.sessions(tenant_id,id,workspace_id,isolated,member_id)
-                     VALUES (:tenant,:session,:workspace,:isolated,:member)"""),
+                text("""INSERT INTO sw.sessions(tenant_id,id,workspace_id,isolated,member_id,direct_edit)
+                     VALUES (:tenant,:session,:workspace,:isolated,:member,:direct)"""),
                 params,
             )
         else:
             thread = (
                 conn.execute(
-                    text("""SELECT workspace_id,isolated,archived_at,deleted_at,member_id::text AS member_id FROM sw.sessions
+                    text("""SELECT workspace_id,isolated,direct_edit,archived_at,deleted_at,member_id::text AS member_id FROM sw.sessions
                      WHERE id=:session FOR UPDATE"""),
                     params,
                 )
@@ -661,6 +671,7 @@ def submit(
                 thread is None
                 or str(thread["workspace_id"]) != workspace
                 or thread["isolated"] != isolated
+                or thread["direct_edit"] != params["direct"]
                 or thread["archived_at"] is not None
                 or thread["deleted_at"] is not None
                 or (member is not None and thread["member_id"] != member)
@@ -735,7 +746,7 @@ def snapshot(
                 r.cancel_requested,r.inputs_closed,r.outcome,r.report IS NOT NULL AS has_report,
                 r.writeback-'before' AS writeback,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
-                s.workspace_id,s.isolated,s.next_seq AS through_seq,j.state AS job_state,
+                s.workspace_id,s.isolated,s.direct_edit,s.next_seq AS through_seq,j.state AS job_state,
                 s.title AS thread_title,
                 r.continuation,r.review IS NOT NULL AS is_review,r.skills,(r.undo IS NOT NULL) AS is_undo,
                 r.workspace_snapshot IS NOT NULL AS has_workspace_snapshot,
@@ -840,7 +851,7 @@ def claim(
             SELECT r.id AS run_id,r.session_id,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,
                 r.continuation,r.review,r.skills,r.undo,r.context_window_tokens,
                 r.web_snapshot,r.fork,source.workspace_snapshot AS fork_snapshot,
-                s.workspace_id,s.isolated,r.member_id::text AS member_id
+                s.workspace_id,s.isolated,s.direct_edit,r.member_id::text AS member_id
             FROM sw.run_jobs j JOIN sw.runs r ON (j.tenant_id,j.run_id)=(r.tenant_id,r.id)
             JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
             LEFT JOIN sw.runs source ON source.tenant_id=r.tenant_id
@@ -992,11 +1003,11 @@ def archive_thread(
         return True
 
 
-def delete_thread(engine: Engine, tenant: str, session: str, access: Access, actor: str) -> bool:
+def delete_thread(engine: Engine, tenant: str, session: str, access: Access, actor: str, *, archived_only:bool=False) -> bool:
     with scoped(engine, tenant) as conn:
         row = conn.execute(
             text(f"""
-                SELECT s.deleted_at FROM sw.sessions s
+                SELECT s.deleted_at,s.archived_at FROM sw.sessions s
                 WHERE s.id=:session AND s.member_id=:actor AND {_ACCESS} FOR UPDATE
             """),
             {"session": session, **access.bindings(), "actor": actor},
@@ -1005,6 +1016,10 @@ def delete_thread(engine: Engine, tenant: str, session: str, access: Access, act
             return False
         if row.deleted_at is not None:
             return True
+        if archived_only and row.archived_at is None:
+            raise RunUnavailable()
+        if conn.execute(text("SELECT 1 FROM sw.runs WHERE session_id=:session AND writeback->>'status' IN ('queued','applying') LIMIT 1"),{"session":session}).scalar():
+            raise RunUnavailable()
         if conn.execute(
             text("""
                 SELECT EXISTS (

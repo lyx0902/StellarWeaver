@@ -92,6 +92,8 @@ class PgJournal:
         self.path = Path("postgresql") / run_id
         self.delivery = Delivery(workspace, state_dir, isolated=isolated) if repair else None
         self.isolated = isolated
+        self.direct = False
+        self.direct_conflict: str | None = None
         self.snapshot_enabled = snapshot_enabled
         self.claim = claim
         self.connection_interrupted = False
@@ -427,7 +429,12 @@ class PgJournal:
             self._message(conn, Message("tool", body, tool_call_id=result.call_id))
         if self.delivery is not None:
             self.delivery.result(result)
-            if (
+            if (self.direct and result.tool_name in {"create_file","edit_file","apply_patch"}
+                    and (result.status=="unknown" or result.data.get("code") in {
+                        "FILE_CHANGED","PATCH_BASE_CHANGED","AUTHORIZATION_CHANGED","FILE_EXISTS",
+                    })):
+                self.direct_conflict=self.direct_conflict or "DIRECT_CONFLICT"
+            if not self.direct and (
                 (
                     result.tool_name in {"edit_file", "create_file", "apply_patch"}
                     and result.status == "ok"
@@ -500,13 +507,21 @@ class PgJournal:
                 else "RUN_EXECUTION_FAILED",
                 "failure_phase": "model" if self.model_request_failed else "runtime",
             }
+        if self.direct and self.direct_conflict and event_type in {"run.completed","run.failed"}:
+            event_type = "run.failed"
+            outcome = {**outcome, "run_status": "failed", "task_assessment": "partial",
+                       "error_code": self.direct_conflict, "failure_phase": "runtime"}
         # Compute expensive filesystem/Git delivery reports and snapshots OUTSIDE the DB
         # FOR UPDATE transaction so we never hold row locks or hit 5s statement_timeout.
         delivery = self.delivery
         report = None
         if delivery is not None:
             report = delivery.report(self.run_id, outcome)
-            if self.isolated:
+            if self.direct:
+                report["direct_edit"]=True
+                if self.direct_conflict:
+                    report["direct_conflict"]=self.direct_conflict
+            if self.isolated and not self.direct:
                 try:
                     report["review"] = candidate(self.workspace)
                 except ToolError as exc:

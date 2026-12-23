@@ -71,6 +71,9 @@ class Preferences(Form):
     history: Literal["history", "fresh"] = "history"
     auto_title: bool = True
     auto_scroll: bool = True
+    theme: Literal["light","dark","system"] = "light"
+    density: Literal["compact","standard","relaxed"] = "standard"
+    notify: bool = False
     focus: bool = True
     collapse: bool = True
     window: int | None = Field(None, ge=2048, le=1_048_576)
@@ -82,7 +85,7 @@ class Preferences(Form):
     commands: list[list[str]] | None = Field(None, min_length=1, max_length=12)
     source: Literal["head", "local"] = "head"
     untracked: bool = False
-    delivery: Literal["isolated", "manual", "auto"] = "isolated"
+    delivery: Literal["isolated", "manual", "auto", "direct"] = "isolated"
     native_search: bool = True
     tavily: bool = True
 
@@ -113,6 +116,7 @@ class Preferences(Form):
 
 class Update(Form):
     revision: int = Field(ge=0)
+    confirm_direct: bool = False
     reset: bool = False
     preferences: Preferences
 
@@ -155,7 +159,7 @@ def read(engine: Engine, tenant: str, member: str) -> JSONDict:
         row = (
             conn.execute(
                 text("""
-            SELECT web_projects,web_preferences,web_revision,web_secrets,web_probe
+            SELECT web_history,web_projects,web_preferences,web_revision,web_secrets,web_probe
             FROM sw.memberships WHERE tenant_id=:tenant AND id=:member
         """),
                 {"member": member, "tenant": tenant},
@@ -167,11 +171,13 @@ def read(engine: Engine, tenant: str, member: str) -> JSONDict:
 
 
 def scoped_row(row: JSONDict, workspace: str | None) -> JSONDict:
-    overrides = row.get("web_projects", {}).get(workspace, {})
+    overrides = dict(row.get("web_projects", {}).get(workspace, {}))
+    grant = overrides.pop("_direct_revision",None)
     return {
         **row,
         "web_preferences": {**row.get("web_preferences", {}), **overrides},
         "workspace": workspace if overrides else None,
+        "direct_grant":grant,
     }
 
 
@@ -180,6 +186,7 @@ def snapshot(row: JSONDict) -> JSONDict:
     return {
         "revision": row["web_revision"],
         "profile": prefs.profile,
+        **({"direct_grant":row["direct_grant"]} if prefs.delivery=="direct" else {}),
         "workspace": row.get("workspace"),
         **prefs.model_dump(
             include={
@@ -227,10 +234,14 @@ def write(
     window: int = 200000,
     can_sync: bool = False,
     can_writeback: bool = False,
+    can_direct: bool = False,
 ) -> None:
     prefs = change.preferences
     row = read(engine, tenant, member)
     projects = dict(row["web_projects"])
+    previous = Preferences.model_validate(scoped_row(row,workspace)["web_preferences"]).model_dump()
+    if change.revision != row["web_revision"]:
+        raise HTTPException(409, "设置已在其他窗口更改，请刷新后再试。")
     defaults = Preferences.model_validate(row["web_preferences"])
     if workspace:
         if change.reset:
@@ -242,7 +253,7 @@ def write(
             diff = {
                 k: v
                 for k, v in values.items()
-                if original[k] != v and k not in {"auto_scroll", "focus", "collapse", "chat_skills"}
+                if original[k] != v and k not in {"auto_scroll", "focus", "collapse", "chat_skills","theme","density","notify"}
             }
             if "profile" in diff or "overrides" in diff:
                 diff.update(profile=prefs.profile, overrides=prefs.overrides)
@@ -250,6 +261,15 @@ def write(
                 projects[workspace] = diff
             else:
                 projects.pop(workspace, None)
+    if prefs.delivery == "direct" and not (workspace and can_direct and change.confirm_direct):
+        raise HTTPException(403, "直接编辑仅限本机所有者在指定项目明确确认后启用。")
+    current = Preferences.model_validate({**defaults.model_dump(), **projects.get(workspace, {})} if workspace else prefs.model_dump()).model_dump()
+    if workspace and prefs.delivery=="direct":
+        # A disable/enable cycle cannot revive a stale request or queued successor.
+        projects[workspace]["_direct_revision"]=row["web_projects"].get(workspace,{}).get("_direct_revision",change.revision+1)
+    history = [{"revision":change.revision+1, "time":int(time.time()), "workspace":workspace,
+                "before":previous, "changes":{k:v for k,v in current.items() if previous[k]!=v},
+                "reset":change.reset}, *row["web_history"][:29]]
     if prefs.source == "local" and not can_sync:
         raise HTTPException(403, "当前部署不允许同步未提交修改。")
     if prefs.delivery != "isolated" and not can_writeback:
@@ -280,7 +300,7 @@ def write(
     with db.scoped(engine, tenant) as conn:
         updated = conn.execute(
             text("""
-            UPDATE sw.memberships SET web_projects=CAST(:projects AS jsonb),web_preferences=CAST(:prefs AS jsonb),web_revision=web_revision+1
+            UPDATE sw.memberships SET web_history=CAST(:history AS jsonb),web_projects=CAST(:projects AS jsonb),web_preferences=CAST(:prefs AS jsonb),web_revision=web_revision+1
             WHERE id=:member AND tenant_id=:tenant AND web_revision=:revision RETURNING web_revision
         """),
             dict(
@@ -288,6 +308,7 @@ def write(
                 tenant=tenant,
                 revision=change.revision,
                 projects=json.dumps(projects),
+                history=json.dumps(history),
                 prefs=(defaults if workspace else prefs).model_dump_json(),
             ),
         ).scalar()
@@ -303,7 +324,7 @@ def key_action(
         row = (
             conn.execute(
                 text("""
-            SELECT web_secrets,web_probe,web_revision FROM sw.memberships
+            SELECT web_history,web_secrets,web_probe,web_revision FROM sw.memberships
             WHERE tenant_id=:tenant AND id=:member FOR UPDATE
         """),
                 who,
@@ -352,11 +373,13 @@ def key_action(
             probe = {}
         conn.execute(
             text("""
-            UPDATE sw.memberships SET web_secrets=CAST(:keys AS jsonb), web_probe=CAST(:probe AS jsonb),
+            UPDATE sw.memberships SET web_history=CAST(:history AS jsonb),web_secrets=CAST(:keys AS jsonb), web_probe=CAST(:probe AS jsonb),
             web_revision=web_revision+:increment WHERE id=:member AND tenant_id=:tenant
         """),
             {
                 **who,
+                "history": json.dumps(row["web_history"] if change.action=="test" else [
+                    {"revision":change.revision+1,"time":int(time.time()),"service":service,"action":change.action}, *row["web_history"][:29]]),
                 "keys": json.dumps(keys),
                 "probe": json.dumps(probe),
                 "increment": int(change.action != "test"),
@@ -442,6 +465,7 @@ def describe(
     return {
         "revision": row["web_revision"],
         "preferences": prefs.model_dump(),
+        "history":[entry for entry in row.get("web_history", []) if entry.get("workspace")==workspace],
         "overridden": bool(row.get("workspace")),
         "deployment": WebHarnessSettings.from_env().model_dump(),
         "builtin": WebHarnessSettings().model_dump(),

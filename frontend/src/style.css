@@ -383,3 +383,22 @@ a { color: var(--accent); }
 .file-read-state { padding: 2px 6px; border-radius: 5px; background: #e8edf5; color: #475873; font-size: 12px; font-weight: 500; }
 .diff-caution, .file-read-state:is([data-read-status="unreadable"], [data-read-status="missing"], [data-read-status="incomplete"]) { color: #81490a; background: #fff3dc; }
 .diff-caution { padding: 8px 10px; border-radius: 6px; font-size: 12px; }
+
+.direct-label { color:var(--warn); font-weight:650 }
+:root[data-density=compact] .turn { margin-bottom:16px }
+:root[data-density=compact] .sidebar .thread-row { padding-block:3px; min-height:28px }
+:root[data-density=compact] .pref-row { padding-block:7px; min-height:40px }
+:root[data-density=relaxed] .turn { margin-bottom:40px }
+:root[data-density=relaxed] .sidebar .thread-row { padding-block:11px }
+:root[data-density=relaxed] .pref-row { padding-block:19px; min-height:68px }
+:root[data-theme=dark] {
+  color-scheme:dark; color:#e1e8f4; background:#111723;
+  --paper:#192232; --canvas:#111723; --nav:#141d2c; --nav-ink:#d9e2f0; --muted:#a7b7cf;
+  --line:#324156; --accent:#9cb6ff; --accent-soft:#263a60; --good:#7bdcac; --warn:#ffca85; --bad:#ff9dab;
+}
+:root[data-theme=dark] :is(input,textarea,select,button,pre,.pref-layout nav,.pref-row,.pref-scope,.pref-diff,.pref-key,.composer,.thread-row,.user-text,.topbar,dialog) { border-color:var(--line) }
+:root[data-theme=dark] :is(input,select,textarea,pre,.pref-layout nav,.pref-scope,.pref-diff,.pref-key,dialog,.notice,.pref-matrix,.assistant-text code) { background:var(--canvas); color:inherit }
+:root[data-theme=dark] :is(button:not(.primary,.pref-switch),a) { color:var(--nav-ink) }
+:root[data-theme=dark] :is(.pref-layout nav [aria-current],.sidebar button[aria-current],button:not(.primary,.pref-switch):hover,button[aria-pressed=true]) { background:var(--accent-soft); color:var(--accent) }
+:root[data-theme=dark] :is(.primary,.agent-mark,.empty-mark,.brand-mark,.pref-switch[aria-checked=true]) { background:#405dbe; color:white }
+:root[data-theme=dark] .direct-label { color:var(--warn) }
