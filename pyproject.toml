@@ -80,6 +80,7 @@ exclude = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
+addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
 markers = [
   "live_model: explicitly requested real provider checks",
