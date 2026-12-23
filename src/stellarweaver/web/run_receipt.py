@@ -371,6 +371,13 @@ def build_run_receipt(events: Iterable[JSONDict], outcome: JSONDict) -> JSONDict
             details["approvals"] += 1
         elif kind == "tool.completed":
             details["tools"] += 1
+            lsp=payload.get("direct_lsp") or (payload.get("data") or {}).get("direct_lsp")
+            if isinstance(lsp,dict):
+                from stellarweaver.web.direct_diagnostics import STATS
+                summary=details.setdefault("direct_lsp",dict.fromkeys(STATS,0))
+                for k in STATS:
+                    if type(lsp.get(k)) is int and lsp[k]>=0:
+                        summary[k]+=lsp[k]
             if payload.get("status") in {"denied", "cancelled"}:
                 details[payload["status"]] += 1
             if payload.get("status") == "ok" and payload.get("tool_name") in {
@@ -466,7 +473,7 @@ def read_run_receipt(conn: Connection, run_id: str, outcome: JSONDict) -> JSONDi
         SELECT CASE WHEN event->>'type'='tool.completed' THEN
             jsonb_build_object('type','tool.completed','timestamp',event->'timestamp','seq',seq,
                 'payload',jsonb_build_object('operation_id',event->'payload'->'operation_id',
-                'status',event->'payload'->'status','tool_name',event->'payload'->'tool_name'))
+                'direct_lsp',event->'payload'->'data'->'direct_lsp','status',event->'payload'->'status','tool_name',event->'payload'->'tool_name'))
             ELSE event END FROM sw.events WHERE run_id=:run
           AND event->>'type' IN ('run.settings', 'model.started', 'model.completed', 'model.failed',
               'model.retry_scheduled', 'model.length_continuation', 'model.truncated_thinking',

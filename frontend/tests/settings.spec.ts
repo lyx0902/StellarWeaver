@@ -20,6 +20,13 @@ test('full-page account settings, profiles, credential actions and mobile diagno
       provider: 'fake', context_window_tokens: 200000, repair_enabled: true, settings_enabled: true, experiment_available: true,
       workspaces: [{ id: 'project', kind: 'project', label: '仓库' }], preferences: data.preferences,
     } })
+    if (path === 'settings/projects/project/revoke-direct') {
+      expect(route.request().method()).toBe('POST')
+      Object.assign(data.preferences, { delivery:'isolated' })
+      data.revision++
+      return route.fulfill({status:204})
+    }
+    if (path === 'settings/system/activity') return route.fulfill({json:{pending:4}})
     if (path === 'settings/system') return route.fulfill({json:{port:8787, pg_port:15434, running:1,queued:2,pending:0,
       web_health:{worker:{fresh:true, slots:2, executor:true, harness:deployment}, writer:{fresh:true}},
       archived:[], storage:{artifacts:0, snapshots:0, workspaces:0}, database_bytes:1024}})
@@ -79,10 +86,21 @@ test('full-page account settings, profiles, credential actions and mobile diagno
   await expect(page.locator('html')).toHaveAttribute('data-density','compact')
   await page.getByText('配置历史',{exact:true}).click()
   await expect(page.getByText('载入此次变更前的设置')).toBeVisible()
+  await page.getByText('载入此次变更前的设置').click()
+  await expect(page.getByText(/恢复预览/)).toBeVisible()
+  await page.getByRole('button',{name:'取消',exact:true}).click()
   await page.getByText('系统与部署').click()
   await expect(page.getByText(/127.0.0.1:15434/)).toBeVisible()
   await page.getByText('部署参数',{exact:true}).click()
   await expect(page.getByText(/SW_PG_PORT=15434/)).toBeVisible()
+  const port=page.getByRole('spinbutton').first()
+  await port.fill('8989')
+  await page.getByRole('button',{name:'刷新状态'}).click()
+  await expect(port).toHaveValue('8989')
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  await expect(port).toHaveValue('8989')
+  await page.getByText('服务状态',{exact:true}).click()
+  await expect(page.getByText(/等待审批 4/)).toBeVisible()
   await page.getByText('工作区与 Git').click()
   await expect(page.getByRole('radio',{name:/直接编辑原项目/})).toBeDisabled()
   await page.getByLabel('配置范围').selectOption('project')
@@ -93,6 +111,15 @@ test('full-page account settings, profiles, credential actions and mobile diagno
   page.once('dialog',d => d.accept())
   await page.getByRole('button',{name:'保存设置'}).click()
   await expect(page.getByText(/已保存至 v4/)).toBeVisible()
+  const revoke = page.getByRole('button',{name:'撤销直接编辑授权'})
+  page.once('dialog',d => d.dismiss())
+  await revoke.click()
+  expect(data.revision).toBe(4)
+  page.once('dialog',d => d.accept())
+  await revoke.click()
+  await expect(revoke).toHaveCount(0)
+  await expect(page.getByText(/已撤销直接编辑授权/)).toBeVisible()
+  expect(data.revision).toBe(5)
   await page.setViewportSize({width:390,height:844})
   await page.getByRole('button', { name: '配置诊断' }).click()
   await page.getByLabel('筛选配置').fill('SW_WEB_TASK')
@@ -111,7 +138,9 @@ test('writeback requires confirmation before queuing and displays the final rece
     if (path === 'auth/config') return route.fulfill({json:{password:true}})
     if (path === 'workspaces') return route.fulfill({json:{ provider:'fake', isolated:true, repair_enabled:true,
       context_window_tokens:200000, workspaces:[{id:'p',label:'Project',kind:'project'}] }})
-    const wb = {status, paths:['example.txt'], verified:true}
+    const wb = {status, paths:['example.txt'], verified:true,cumulative:true,source_rounds:2,actions:{'example.txt':'modify'},
+      detail: status==='ready'?{reason:'FILE_CONTENT_CHANGED',phase:'preflight',write_state:'not_written',
+        files:[{path:'example.txt',state:'not_written',expected:'abc123',actual:'def456'}]}:undefined}
     if (path === 'runs/r') return route.fulfill({json:{...run,writeback:wb}})
     if (path === 'runs/r/writeback') {
       expect(route.request().method()).toBe('POST')
@@ -124,6 +153,9 @@ test('writeback requires confirmation before queuing and displays the final rece
     return route.fulfill({json:[]})
   })
   await page.goto('/?run=r')
+  await expect(page.getByText(/涉及 2 轮修改/)).toBeVisible()
+  await page.getByText(/查看诊断/).click()
+  await expect(page.getByText(/写前 abc123/)).toBeVisible()
   page.once('dialog',d => d.dismiss())
   await page.getByRole('button',{name:'一键写回'}).click()
   expect(status).toBe('ready')

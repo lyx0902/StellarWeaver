@@ -16,7 +16,7 @@ from stellarweaver.domain import JSONDict
 from stellarweaver.tools.commands import _wait_cleanup
 from stellarweaver.tools.development import DevelopmentArgs, SnippetArgs, decode_development
 from stellarweaver.tools.workspace import ToolError
-from stellarweaver.web.isolation import Isolation, _archive, snapshot_paths
+from stellarweaver.web.isolation import Isolation, _archive, command_id, snapshot_paths
 from stellarweaver.web.output_archive import store_executor_output
 from stellarweaver.web.snapshots import SnapshotState, Transfer, pack_transfer
 
@@ -64,7 +64,7 @@ class RemoteRunner:
                 if args.keyword is not None:
                     params["keyword"] = args.keyword
         else:
-            params["command"] = self.isolation.commands.index(tuple(argv))
+            params["command_id"] = command_id(argv)
         with (
             tempfile.TemporaryDirectory() as directory,
             (Path(directory) / "source.tar").open("w+b") as archive,
@@ -120,6 +120,14 @@ class RemoteRunner:
                         response = await upload(transfer)
                     response.raise_for_status()
                     result: JSONDict = response.json()
+                    if development is None and (
+                        result["data"].get("command_id") != command_id(argv)
+                        or result["data"].get("argv") != argv
+                    ):
+                        raise ToolError(
+                            "COMMAND_IDENTITY_MISMATCH",
+                            "Executor returned a different verification command.",
+                        )
                     await asyncio.to_thread(store_executor_output, result, artifacts_dir)
                     if transfer is not None:
                         self.snapshots.previous = (

@@ -41,7 +41,7 @@ def recover_stale_jobs(
         runs = (
             conn.execute(
                 text("""
-            SELECT r.id, r.session_id, s.isolated
+            SELECT r.id, r.session_id, s.isolated,s.direct_edit
             FROM sw.runs r
             JOIN sw.sessions s ON (r.tenant_id, r.session_id) = (s.tenant_id, s.id)
             JOIN sw.run_jobs j ON (r.tenant_id, r.id) = (j.tenant_id, j.run_id)
@@ -66,6 +66,7 @@ def recover_stale_jobs(
                 state_dir if state_dir is not None else Path("."),
                 isolated=bool(row["isolated"] and state_dir is not None),
             )
+            journal.direct = bool(row["direct_edit"])
             journal.interrupt(conn, "WORKER_HEARTBEAT_STALE")
             recovered += 1
     if recovered:
@@ -80,7 +81,7 @@ def recover_interrupted(
         runs = (
             conn.execute(
                 text("""
-            SELECT r.id,r.session_id,s.isolated,j.state='running' AS claimed
+            SELECT r.id,r.session_id,s.isolated,s.direct_edit,j.state='running' AS claimed
             FROM sw.runs r JOIN sw.sessions s ON (r.tenant_id,r.session_id)=(s.tenant_id,s.id)
             LEFT JOIN sw.run_jobs j ON (r.tenant_id,r.id)=(j.tenant_id,j.run_id)
             WHERE r.status='active' AND (j.run_id IS NULL OR (:recover_jobs AND j.state='running'))
@@ -97,6 +98,7 @@ def recover_interrupted(
                 state_dir if state_dir is not None else Path("."),
                 isolated=bool(row["isolated"] and state_dir is not None),
             )
+            journal.direct = bool(row["direct_edit"])
             journal.interrupt(
                 conn, "WORKER_INTERRUPTED" if row["claimed"] else "SERVER_INTERRUPTED"
             )
@@ -263,6 +265,16 @@ def _execute_claimed(
         and tenant == str(local.legacy_tenant)
         and not chat
     )
+    project_checkout = None
+    if (
+        owner_project
+        and root
+        and web_snapshot
+        and web_snapshot.get("delivery") in {"manual", "auto"}
+    ):
+        from stellarweaver.web.direct import checkout as project_state
+
+        project_checkout = project_state(root)
     direct = (web_snapshot or {}).get("delivery")=="direct"
     if direct or job.get("direct_edit"):
         from stellarweaver.web.direct import authorized, checkout
@@ -353,6 +365,7 @@ def _execute_claimed(
     )
     journal.direct = direct
     if owner_project and web_snapshot and not job["undo"] and not job["review"] and job["isolated"]:
+        journal.project_checkout = project_checkout
         journal.writeback_policy = web_snapshot.get("delivery", "isolated")
     journal.append_event("run.claimed", {})
     if not configured or setup_error is not None:

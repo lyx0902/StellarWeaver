@@ -568,11 +568,14 @@ def submit(
             )
             if params["direct"] and (not isolated or not member or mode not in REPAIR_MODES or fork_from_run_id or undo or review):
                 raise ThreadUnavailable()
-            if conn.execute(text("""
+            if conn.execute(
+                text("""
                 SELECT 1 FROM sw.sessions s JOIN sw.runs r ON r.session_id=s.id
-                WHERE s.workspace_id=:workspace AND (s.direct_edit OR :direct)
+                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND (s.direct_edit OR :direct)
                   AND (r.status='active' OR r.writeback->>'status' IN ('queued','applying')) LIMIT 1
-            """),params).scalar():
+            """),
+                params,
+            ).scalar():
                 raise ThreadUnavailable()
             queued_count = conn.execute(
                 text("SELECT count(*) FROM sw.run_jobs WHERE state<>'done'")
@@ -677,6 +680,13 @@ def submit(
                 or (member is not None and thread["member_id"] != member)
             ):
                 raise ThreadUnavailable()
+            if conn.execute(
+                text(
+                    "SELECT 1 FROM sw.runs WHERE session_id=:session AND writeback->>'status'='applying' LIMIT 1"
+                ),
+                params,
+            ).scalar():
+                raise ThreadUnavailable()
             previous = (
                 conn.execute(
                     text("""SELECT id,status,outcome,skills,provider,model,review IS NOT NULL AS is_review
@@ -744,7 +754,7 @@ def snapshot(
                 text(f"""
             SELECT r.id AS run_id,r.session_id,r.status,r.prompt,r.provider,r.model,r.reasoning_effort,r.mode,r.created_at,
                 r.cancel_requested,r.inputs_closed,r.outcome,r.report IS NOT NULL AS has_report,
-                r.writeback-'before' AS writeback,
+                r.writeback-'before'-'after' AS writeback,
                 r.outcome->>'final_text' AS final_text,r.context_window_tokens,
                 s.workspace_id,s.isolated,s.direct_edit,s.next_seq AS through_seq,j.state AS job_state,
                 s.title AS thread_title,
@@ -1005,6 +1015,7 @@ def archive_thread(
 
 def delete_thread(engine: Engine, tenant: str, session: str, access: Access, actor: str, *, archived_only:bool=False) -> bool:
     with scoped(engine, tenant) as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:scope), 3)"), {"scope": tenant})
         row = conn.execute(
             text(f"""
                 SELECT s.deleted_at,s.archived_at FROM sw.sessions s

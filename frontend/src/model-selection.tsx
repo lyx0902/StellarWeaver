@@ -9,9 +9,9 @@ export function modelIdentity(run: Run) {
 }
 
 // A selection belongs to one source turn. Never reuse it across sessions or auto-follow-ups.
-export function useModelSelection(listing: Workspaces | null, source?: Run | null) {
+export function useModelSelection(listing: Workspaces | null, source?: Run | null, scope = "") {
   const [choice, setChoice] = useState<Choice | null>(null)
-  const key = JSON.stringify([source?.run_id, source?.provider, source?.model, source?.reasoning_effort])
+  const key = JSON.stringify([scope, source?.session_id, source?.run_id, source?.provider, source?.model, source?.reasoning_effort])
   const manual = choice?.key === key ? choice : null
   const models = listing?.models ?? []
   const onlineHistory = source && source.provider !== 'fake' && !source.is_review

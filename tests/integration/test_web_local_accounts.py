@@ -467,8 +467,10 @@ def test_password_accounts_workspace_selection_archives_and_chat(
             result = owner.get("/api/v1/runs/" + project.json()["run_id"]).json()
             assert result["context_window_tokens"] == 64000
             assert owner.get(scope).json()["last"]["harness"]["subagent_exploration"] is False
-            assert owner.put(scope,json={"revision":2,"reset":True,"preferences":{}},headers=HEADERS).is_success
-            assert owner.get(scope).json()["preferences"]["profile"]=="enhanced"
+            assert owner.put(
+                scope, json={"revision": 2, "reset": True, "preferences": {}}, headers=HEADERS
+            ).is_success
+            assert owner.get(scope).json()["preferences"]["profile"] == "enhanced"
             chat_id = chat.json()["run_id"]
             session_id = chat.json()["session_id"]
             completed(owner, chat_id)
@@ -873,6 +875,10 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
                     assert api.post(path + "/writeback", headers=HEADERS).is_success
                 else:
                     assert task["writeback"]["status"] == "queued"
+                assert (
+                    api.delete("/api/v1/threads/" + task["session_id"], headers=HEADERS).status_code
+                    == 409
+                )
                 assert writeback.process_one(
                     engine,
                     str(LOCAL_TENANT),
@@ -932,12 +938,54 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
             assert not (state / "g4" / str(LOCAL_TENANT) / task["session_id"]).exists()
             sys = api.get("/api/v1/settings/system")
             assert sys.is_success and sys.json()["direct"], sys.text
+            lsp = api.get(url).json()["last"]["direct_lsp"]
+            assert lsp["unsupported"] == 1 and lsp["completed"] == 0
+            activity = api.get("/api/v1/settings/system/activity").json()
+            assert activity["pending"] == 0 and "tasks" in activity and "storage" not in activity
+            assert "storage" not in api.get("/api/v1/settings/system/storage").json()
+            assert "storage" in api.get("/api/v1/settings/system/storage?scan=true").json()
             assert (
                 api.delete(
                     "/api/v1/threads/" + task["session_id"] + "?archived_only=true", headers=HEADERS
                 ).status_code
                 == 409
             )
+            tenant = str(LOCAL_TENANT)
+            with monkeypatch.context() as env:
+                env.setenv("SW_WEB_PROJECTS_ROOT", str(roots))
+                env.setenv("SW_WEB_LOCAL_OWNER_ID", str(config.legacy_member))
+                with db.scoped(engine, tenant) as conn:
+                    assert direct.recovery_root(conn, rid) == roots / "test"
+                    op = conn.execute(
+                        text(
+                            "SELECT id,direct_request FROM sw.operations WHERE run_id=:rid AND direct_request->>'status'='done'"
+                        ),
+                        dict(rid=rid),
+                    ).one()
+            params = dict(run=rid, op=op.id)
+
+            def restore_request(req):
+                with db.scoped(engine, tenant) as conn:
+                    conn.execute(
+                        text(
+                            "UPDATE sw.operations SET direct_request=CAST(:req AS jsonb) WHERE run_id=:run AND id=:op"
+                        ),
+                        dict(**params, req=json.dumps(req)),
+                    )
+
+            restore_request({"status": "applying"})
+            assert not direct.expire(engine, tenant, params)
+            with db.scoped(engine, tenant) as conn:
+                direct.recover_writer(conn, str(config.legacy_member), tmp_path / "backups")
+                recovered = conn.execute(
+                    text("SELECT direct_request FROM sw.operations WHERE run_id=:run AND id=:op"),
+                    params,
+                ).scalar_one()
+                assert recovered["status"] == "DIRECT_RECHECK_REQUIRED"
+                assert recovered["recovery_marker"] == "verified"
+            restore_request({"status": "claimed"})
+            assert direct.expire(engine, tenant, params)
+            restore_request(op.direct_request)
             target.unlink()
             response = submit_direct(session_id=task["session_id"])
             assert response.is_success, response.text
@@ -954,9 +1002,47 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
                         break
                 assert time.monotonic() < deadline, api.get("/api/v1/runs/" + rid).text
                 time.sleep(0.1)
-            assert api.put(
-                url, headers=HEADERS, json={"revision": 3, "preferences": {}, "reset": True}
-            ).is_success
+            activity_url = "/api/v1/settings/system/activity"
+            active = api.get(activity_url).json()
+            assert any(t["id"] == rid and t["phase"] == "writer" for t in active["tasks"])
+            with db.scoped(engine, tenant) as conn:
+                conn.execute(
+                    text("""
+                    INSERT INTO sw.approvals(tenant_id,run_id,id,state,expires_at,preview,fingerprint)
+                    SELECT tenant_id,run_id,id,'pending',clock_timestamp()-interval '1 minute','{}'::jsonb,'expired'
+                    FROM sw.operations WHERE run_id=:rid AND direct_request->>'status'='pending'
+                    ON CONFLICT(tenant_id,run_id,id) DO UPDATE SET state='pending',expires_at=excluded.expires_at
+                """),
+                    dict(rid=rid),
+                )
+            assert api.get(activity_url).json()["pending"] == 0
+            revoke = "/api/v1/settings/projects/" + config.legacy_workspace + "/revoke-direct"
+            with db.scoped(engine, str(LOCAL_TENANT)) as conn:
+                conn.execute(
+                    text(
+                        "UPDATE sw.memberships SET web_preferences=CAST(:prefs AS jsonb) WHERE id=:member"
+                    ),
+                    dict(
+                        prefs=json.dumps(
+                            {"model": "retired-model", "efforts": {"retired-model": "high"}}
+                        ),
+                        member=str(config.legacy_member),
+                    ),
+                )
+            assert api.get(url).json()["invalid_models"] == ["retired-model"]
+            assert api.get("/api/v1/workspaces").is_success
+            assert api.post(revoke, headers=HEADERS).status_code == 204
+            assert api.get(url).json()["preferences"]["delivery"] == "isolated"
+            assert api.post(revoke, headers=HEADERS).status_code == 204
+            assert api.get(url).json()["revision"] == 4
+            assert (
+                api.put(
+                    url,
+                    headers=HEADERS,
+                    json={"revision": 4, "preferences": {"model": "retired-model"}},
+                ).status_code
+                == 422
+            )
             assert api.put(url, headers=HEADERS, json={**payload, "revision": 4}).is_success
             assert direct.process_one(
                 engine, str(LOCAL_TENANT), str(config.legacy_member), roots, tmp_path / "backups"
@@ -968,6 +1054,9 @@ def test_local_owner_writeback(tmp_path, monkeypatch):
                 time.sleep(0.1)
             assert failed["status"] == "failed"
             assert failed["outcome"]["error_code"] == "DIRECT_CONFLICT"
+            issue = failed["write_issues"][0]
+            assert issue["reason"] == "GRANT_CHANGED" and issue["write_state"] == "not_written"
+            assert issue["files"][0]["path"] == "created.txt"
             assert not target.exists()
     finally:
         stop.set()

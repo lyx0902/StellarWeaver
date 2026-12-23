@@ -5,6 +5,7 @@ import { InputQueue } from './input-queue'
 import type { RunInput } from './api'
 import { ErrorBoundary } from './error-boundary'
 import { ApprovalCard, ContextMeter, Turn, runLabel } from './conversation'
+import { WriteIssueCard } from './writeConflict'
 import { WritebackNotice } from './writeback'
 import { BudgetEditor, type Targets } from './acceptance'
 import { Inspector, type InspectorTab } from './inspector'
@@ -135,8 +136,11 @@ function App() {
     && !stopping && !run.is_undo && !activeThread?.archived
   const canQueue = accepting && Boolean(run?.job_state)
   const active = latestStatus === 'active'
-  const selection = useModelSelection(modelListing, newest ?? run)
-  const canSend = Boolean(selection.target) && writable && loaded && Boolean(selectedWorkspace) && (!runId || (canContinue && historyTurns.length > 0))
+  const [generation, setGeneration] = useState(0)
+  const draftKey = JSON.stringify([selectedWorkspace, run?.session_id ?? generation])
+  const selection = useModelSelection(modelListing, newest ?? run, draftKey)
+  const [readyDraft, setReadyDraft] = useState('')
+  const canSend = readyDraft === draftKey && Boolean(currentProject) && Boolean(selection.target) && writable && loaded && Boolean(selectedWorkspace) && (!runId || (canContinue && historyTurns.length > 0))
     && !activeThread?.archived && !needLatest && !active && (!recovery || acknowledged) && !submitting
   const currentReport = delivery?.run_id === runId ? delivery : null
   const liveDiff = extractLiveDiff(visibleEvents)
@@ -144,7 +148,7 @@ function App() {
   const showLiveDiffBadge = Boolean(
     !currentReport && liveDiff && (liveChangedFiles > 0 || liveDiff.diff_status === 'unavailable')
   )
-  const skillKey = run?.session_id ?? selectedWorkspace ?? ''
+  const skillKey = draftKey
   const pickedSkills = skillDraft?.key === skillKey
     ? skillDraft.items : newest?.skills ?? run?.skills ?? []
   const canPickSkills = writable && loaded && Boolean(selectedWorkspace) && !activeThread?.archived
@@ -432,12 +436,22 @@ function App() {
     setView(next)
   }
 
-  function newThread(workspaceId?: string) {
-    if (workspaceId) setWorkspace(workspaceId)
-    else if (threadWorkspace) setWorkspace(threadWorkspace)
-    setDraft('')
+  function switchWorkspace(id?: string) {
+    if (id) setWorkspace(id)
+    setGeneration(n => n + 1)
+    selection.reset()
     setSkillDraft(null)
     setMode(null)
+    setAcknowledged(false)
+    setError('')
+    setForkTarget(null)
+    request.current = null
+    inputRequest.current = null
+  }
+
+  function newThread(workspaceId?: string) {
+    switchWorkspace(workspaceId ?? threadWorkspace ?? undefined)
+    setDraft('')
     openRun('')
     if (listing?.preferences?.focus !== false) requestAnimationFrame(() => composer.current?.focus())
   }
@@ -533,14 +547,15 @@ function App() {
   }
 
   useEffect(() => {
+    setReadyDraft(draftKey)
     setTargets(Object.fromEntries(Object.entries(defaults?.budget ?? {}).filter(([,v]) => v != null)))
     setContinuation(defaults?.history ?? 'history')
-  }, [runId, selectedWorkspace, defaults?.history, JSON.stringify(defaults?.budget)])
+  }, [runId, draftKey, defaults?.history, JSON.stringify(defaults?.budget)])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (accepting) return sendInput('steer')
-    if (!canSend || !selection.target || !draft.trim()) return
+    if (!canSend || readyDraft !== draftKey || !selection.target || !draft.trim()) return
     if (direct && (mode === 'read-only' || defaults?.delivery !== 'direct')) {
       setError('当前会话绑定直接编辑。请检查项目授权与运行模式，或新建隔离会话。')
       return
@@ -812,7 +827,7 @@ function App() {
           <div className="thread-meta">
             {workspaceName && <span>{workspaceName}</span>}
             {!chatting && (run?.isolated || (!runId && listing.isolated)) && <span className={'meta-segment' + (direct ? ' direct-label' : '')}>{direct ? '直接编辑 · 立即写入原目录' : '独立工作区'}</span>}
-            {run?.outcome?.error_code?.startsWith('DIRECT_') && <strong className="direct-label">已停止直接写入，请核对本地变更与恢复副本</strong>}
+            {!run?.write_issues?.length && run?.outcome?.error_code?.startsWith('DIRECT_') && <strong className="direct-label">已停止直接写入，请核对本地变更与恢复副本</strong>}
             {run?.fork_from_run_id && <span className="meta-segment">分叉自 {run.fork_from_run_id.slice(0, 8)}</span>}
             {run && <><span className="meta-segment" data-testid="run-status" aria-label={runLabel(run.status)}>{runLabel(run.status)}</span>
               <span className="sr-only" data-testid="session-id">{run.session_id}</span></>}
@@ -878,7 +893,8 @@ function App() {
             editable={Boolean(accepting)} onRefresh={() => setInputRefresh(n => n + 1)}
             onRestore={body => { setDraft(previous => previous ? previous + '\n' + body : body); composer.current?.focus() }}
             onOpen={id => openRun(id)} />}
-          {run?.writeback && !active && <WritebackNotice key={runId} token={token} run={run} allowed={writable && canContinue && latestIsKnown} />}
+          {!active && run?.write_issues?.map(issue=><WriteIssueCard key={issue.operation_id} runId={runId} issue={issue}/>)}
+          {run?.writeback && !active && <WritebackNotice onDiff={()=>setPanel('changes')} key={runId} token={token} run={run} allowed={writable && canContinue && latestIsKnown} />}
           {writable && (!active || accepting) && !run?.is_review && <BudgetEditor
             key={runId + String(accepting)} runId={runId} events={visibleEvents} live={Boolean(accepting)}
             token={token} value={targets} change={setTargets} />}
@@ -896,7 +912,7 @@ function App() {
           <div className="composer-toolbar">
             <div className="composer-meta">
               {!runId && listing.workspaces.length > 1 && <label className="inline-label composer-workspace">项目
-                <select value={workspace} onChange={event => setWorkspace(event.target.value)}>
+                <select value={workspace} disabled={submitting} onChange={event => switchWorkspace(event.target.value)}>
                   {listing.workspaces.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                 </select></label>}
               {run && writable && canContinue && !activeThread?.archived && !active && <label className="inline-label composer-continuation">

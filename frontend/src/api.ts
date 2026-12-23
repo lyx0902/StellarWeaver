@@ -89,8 +89,13 @@ export type RunInput = {
   state: 'pending' | 'injected' | 'requested' | 'scheduled' | 'paused' | 'expired'
   next_run_id?: string | null; reason?: string | null
 }
-export type Writeback = { status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
+export type WriteIssue = {
+  reason:string; phase:string; operation_id?:string; write_state:string; at?:number; path?:string; manifest?:boolean
+  files?:{path:string;state:string;expected?:string|null;after?:string|null;actual?:string|null}[]
+}
+export type Writeback = { detail?:WriteIssue; source_rounds?:number; actions?:Record<string,string>; cumulative?:boolean; reason?:string; status: string; policy?: string; paths?: string[]; conflicts?: string[]; verified?: boolean }
 export type Run = {
+  write_issues?:WriteIssue[]
   direct_edit?: boolean
   writeback?: Writeback | null
   inputs?: RunInput[]; updates?: string[]; inputs_closed?: boolean

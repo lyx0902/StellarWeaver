@@ -41,11 +41,11 @@ from stellarweaver.web.oidc import CALLBACK, OIDC, SESSION_COOKIE, OIDCConfig  #
 def test_executor_passes_validated_archive_to_child_from_start(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(Isolation, "reap", lambda _: None)
 
-    async def verify(_, archive, *_args, **_kwargs):
+    async def verify(_, archive, argv, *_args, **_kwargs):
         raw = os.read(archive.fileno(), 10240)
         with tarfile.open(fileobj=io.BytesIO(raw)) as snapshot:
             assert snapshot.getnames() == ["test_small.py"]
-        return {"status": "ok", "data": {"process_management": {"cleanup_confirmed": True}}}
+        return {"status": "ok", "data": {"argv": argv, "process_management": {"cleanup_confirmed": True}}}
 
     monkeypatch.setattr(DockerRunner, "run_archive", verify)
     package = io.BytesIO()
@@ -55,12 +55,15 @@ def test_executor_passes_validated_archive_to_child_from_start(monkeypatch: pyte
         entry.size = len(content)
         snapshot.addfile(entry, io.BytesIO(content))
     token = uuid4().hex
+    from stellarweaver.web.isolation import command_id
+
+    digest = command_id(["python", "-m", "unittest"])
     broker = create_broker(
         Isolation("fixture:local", (("python", "-m", "unittest"),), "fixture"), token
     )
     with TestClient(broker) as client:
         response = client.post(
-            f"/verify/{uuid4()}?command=0&timeout=5",
+            f"/verify/{uuid4()}?command_id={digest}&timeout=5",
             content=package.getvalue(),
             headers={"Authorization": "Bearer " + token},
         )
@@ -628,3 +631,56 @@ def test_oidc_pkce_signed_session_and_revocation(engine, tmp_path: Path):
             ).status_code
             == 401
         )
+
+
+@pytest.mark.asyncio
+async def test_remote_subset_keeps_command_identity(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from stellarweaver.tools.workspace import ToolError
+    from stellarweaver.web.isolation import git
+    from stellarweaver.web.remote_runner import RemoteRunner
+
+    git(tmp_path, "init")
+    (tmp_path / "sample").write_bytes(b"test")
+    commands = (("python", "-V"), ("ruff", "check"), ("python", "-m", "pytest"))
+    config = Isolation("fixture:local", commands, "fixture")
+    token = uuid4().hex
+    app = create_broker(config, token)
+    client = httpx.AsyncClient
+    observed = []
+
+    def transport(*args, **kwargs):
+        return client(*args, transport=httpx.ASGITransport(app=app), **kwargs)
+
+    async def verify(self, archive, argv, **kwargs):
+        observed.append(tuple(argv))
+        return {
+            "status": "ok",
+            "data": {"argv": argv, "process_management": {"cleanup_confirmed": True}},
+        }
+
+    monkeypatch.setattr(httpx, "AsyncClient", transport)
+    monkeypatch.setattr(DockerRunner, "run_archive", verify)
+    runner = RemoteRunner(
+        tmp_path, replace(config, commands=commands[:0:-1]), "http://executor.invalid", token
+    )
+    for cmd in runner.isolation.commands:
+        result = await runner(list(cmd), tmp_path)
+        assert result["status"] == "ok" and result["data"]["argv"] == list(cmd)
+    assert observed == [commands[2], commands[1]]
+    with pytest.raises(ToolError):
+        await runner(list(commands[0]), tmp_path)
+    app = create_broker(replace(config, commands=commands[:1]), token)
+    assert (await runner(list(commands[2]), tmp_path))["status"] == "unknown"
+    assert len(observed) == 2
+    app = create_broker(config, token)
+
+    async def wrong_receipt(self, archive, argv, **kwargs):
+        return {
+            "status": "ok",
+            "data": {"argv": list(commands[0]), "process_management": {"cleanup_confirmed": True}},
+        }
+
+    monkeypatch.setattr(DockerRunner, "run_archive", wrong_receipt)
+    assert (await runner(list(commands[2]), tmp_path))["status"] == "unknown"

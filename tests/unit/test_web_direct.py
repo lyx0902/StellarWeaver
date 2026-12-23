@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 from stellarweaver.tools.workspace import ToolError
-from stellarweaver.web.direct import checkout, replay, validate
+from stellarweaver.web.direct import checkout, observe, replay, validate
 from stellarweaver.web.isolation import git
 
 
@@ -135,3 +135,112 @@ async def test_patch_checks_entire_set_before_writing(repo, tmp_path):
     await replay(repo, tmp_path / "backup", op, req)
     assert (repo / "target").read_bytes() == (repo / "second").read_bytes() == b"after"
     assert len(list((tmp_path / "backup").glob("*.before"))) == 2
+
+
+def test_nested_ignore_and_private_rules(repo):
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".gitignore").write_text("*.bin")
+    for path in ("sub/sample.bin", ".stellarweaverignore"):
+        with pytest.raises(ValueError):
+            validate(repo, checkout(repo), {path: (None, digest(b"test"))})
+
+
+def test_publish_races(repo, tmp_path, monkeypatch):
+    import asyncio
+
+    from stellarweaver.web import writeback
+
+    request = {"checkout": checkout(repo), "syntax": False}
+    original = writeback._replace
+
+    def changed(root, name, *args):
+        (root / name).unlink()
+        (root / name).write_bytes(b"IDE")
+        original(root, name, *args)
+
+    monkeypatch.setattr(writeback, "_replace", changed)
+    with pytest.raises(ValueError):
+        asyncio.run(replay(repo, tmp_path / "race", intent(), request))
+    assert (repo / "target").read_bytes() == b"IDE"
+
+
+def test_new_patch_file_never_clobbers_ide(repo, tmp_path, monkeypatch):
+    import asyncio
+
+    from stellarweaver.web import writeback
+
+    request = {"checkout": checkout(repo), "syntax": False}
+    original = writeback.os.link
+
+    def collision(src, dest):
+        dest.write_bytes(b"IDE")
+        original(src, dest)
+
+    monkeypatch.setattr(writeback.os, "link", collision)
+    op = {
+        "tool": "apply_patch",
+        "operation_id": str(uuid4()),
+        "files": [{"path": "new", "before_sha256": None, "after_sha256": digest(b"new")}],
+        "arguments_json": json.dumps(
+            {"changes": [{"path": "new", "content": "new", "expected_sha256": None}]}
+        ),
+    }
+    with pytest.raises(FileExistsError):
+        asyncio.run(replay(repo, tmp_path / "collision", op, request))
+    assert (repo / "new").read_bytes() == b"IDE"
+
+
+def test_post_publish_checkout_check(repo, tmp_path, monkeypatch):
+    import asyncio
+
+    from stellarweaver.web import writeback
+
+    request = {"checkout": checkout(repo), "syntax": False}
+    original = writeback._replace
+
+    def changed(root, name, *args):
+        original(root, name, *args)
+        git(repo, "checkout", "-qb", "other")
+
+    monkeypatch.setattr(writeback, "_replace", changed)
+    with pytest.raises(ValueError):
+        asyncio.run(replay(repo, tmp_path / "post", intent(), request))
+    assert (tmp_path / "post" / "published.json").exists()
+    assert not (tmp_path / "post" / "verified.json").exists()
+
+
+def test_interrupted_publication_needs_writer_evidence(repo):
+    op = intent()
+    req = {"status": "applying", "checkout": checkout(repo)}
+    assert observe(None, op, req)["requires_attention"]
+    assert observe(repo, op, req)["recovery_classification"] == "unknown"
+    assert (
+        observe(repo, op, {"status": "claimed"})["recovery_classification"]
+        == "not_entered_execution"
+    )
+    (repo / "target").write_bytes(b"after")
+    assert observe(repo, op, req)["requires_attention"]
+    req["recovery_marker"] = "verified"
+    assert not observe(repo, op, req)["requires_attention"]
+    (repo / "target").write_bytes(b"external")
+    assert observe(repo, op, req)["recovery_classification"] == "conflict"
+
+
+@pytest.mark.asyncio
+async def test_checkout_changes_while_waiting_for_publish(repo, tmp_path):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def waited():
+        git(repo, "checkout", "-qb", "new-branch")
+        yield
+
+    with pytest.raises(ValueError, match="Checkout changed"):
+        await replay(
+            repo,
+            tmp_path / "backup",
+            intent(),
+            {"checkout": checkout(repo), "syntax": False},
+            waited,
+        )
+    assert (repo / "target").read_bytes() == b"before"

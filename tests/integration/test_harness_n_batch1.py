@@ -330,7 +330,7 @@ async def test_remote_pipeline_timing_merges_worker_and_executor_metrics(
 
     async def fake_execute(runner, archive, command, **kwargs):
         assert command == argv and archive.tell() == 0
-        data = {"process_management": {"cleanup_confirmed": True}}
+        data = {"argv": command, "process_management": {"cleanup_confirmed": True}}
         if runner.pipeline_metrics:
             data["sandbox_timing_ms"] = {"execute": 3.5}
         return {"status": "ok", "data": data}

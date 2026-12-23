@@ -875,6 +875,22 @@ def create_app(
             return checkout(root)
         return {}
 
+    @app.get("/api/v1/settings/system/activity")
+    def system_activity(p: Principal = require_principal) -> JSONDict:
+        from stellarweaver.web import administration
+        tenant,member=settings_owner(p)
+        if not local_owner(p):
+            raise HTTPException(403,"系统状态仅向本机所有者开放。")
+        return administration.activity(engine,tenant,member)
+
+    @app.get("/api/v1/settings/system/storage")
+    def system_capacity(p: Principal = require_principal,scan:bool=False) -> JSONDict:
+        from stellarweaver.web import administration
+        tenant,_=settings_owner(p)
+        if not local_owner(p):
+            raise HTTPException(403,"系统状态仅向本机所有者开放。")
+        return administration.capacity(engine,tenant,state_dir,scan)
+
     @app.get("/api/v1/settings/system")
     def system_status(p:Principal=require_principal)->JSONDict:
         from stellarweaver.web import administration
@@ -940,6 +956,17 @@ def create_app(
         )
         return get_settings(p,workspace)
 
+    @app.post("/api/v1/settings/projects/{workspace_id}/revoke-direct", status_code=204)
+    def revoke_direct(workspace_id: UUID, p: Principal = require_principal) -> Response:
+        tenant, member = settings_owner(p)
+        if not local_owner(p) or not any(
+            item["id"] == str(workspace_id) and item["relative_path"] is not None
+            for item in p.local_projects or []
+        ):
+            raise HTTPException(403, "无权管理此项目。")
+        prefs.revoke_direct(engine, tenant, member, str(workspace_id))
+        return Response(status_code=204)
+
     @app.post("/api/v1/settings/keys/{service}")
     def set_key(
         service: prefs.Service, body: prefs.KeyUpdate, p: Principal = require_principal
@@ -984,9 +1011,7 @@ def create_app(
                 for item in projects
                 if item["id"] in saved.get("web_projects", {})
             },
-            "preferences": prefs.Preferences.model_validate(
-                saved.get("web_preferences", {})
-            ).model_dump(),
+            "preferences": prefs.stored(saved.get("web_preferences", {})).model_dump(),
             "provider": provider,
             "default_model": default_model,
             "models": models,
@@ -1170,7 +1195,7 @@ def create_app(
                     web_snapshot.pop("commands", None)
                 if (web_snapshot.get("window") or 0) > context_window:
                     raise HTTPException(422, "个人上下文窗口超过部署上限，请重新选择。")
-            defaults = prefs.Preferences.model_validate(saved.get("web_preferences", {}))
+            defaults = prefs.stored(saved.get("web_preferences", {}))
             selected_model = body.model
             if (
                 not body.provider
@@ -1331,6 +1356,8 @@ def create_app(
             raise HTTPException(404, "Run not found")
         row["can_continue"] = p.can_write and (p.member is None or row["member_id"] == p.member_id)
         row["can_fork"] = bool(row["can_continue"] and row.get("has_workspace_snapshot") and queued and isolated)
+        if row.get("writeback") and not (local_owner(p) and row["member_id"]==p.member_id):
+            row["writeback"].pop("detail",None)
         row.pop("member_id", None)
         if row["outcome"]:
             row["outcome"] = public_event({"type": "run.end", "payload": row["outcome"]})["payload"]
@@ -1356,6 +1383,9 @@ def create_app(
     async def inspect(run_id: UUID, p: Principal = require_principal) -> JSONDict:
         tenant = str(p.tenant)
         row = await lookup(p, run_id)
+        if row.get("direct_edit") and row["status"]!="active" and local_owner(p) and row["can_continue"] and p.member_id:
+            from stellarweaver.web.write_conflicts import receipts
+            row["write_issues"]=await asyncio.to_thread(receipts,engine,tenant,p.member_id,str(run_id))
         row["inputs"] = await asyncio.to_thread(read_inputs, tenant, str(run_id), row["can_continue"])
         if row["status"] == "active" and row["mode"] in db.REPAIR_MODES and p.can_write:
 

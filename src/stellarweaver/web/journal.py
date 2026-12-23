@@ -83,6 +83,7 @@ class PgJournal:
         self.workspace = workspace
         self.auto_title = True
         self.writeback_policy="isolated"
+        self.project_checkout: JSONDict | None = None
         self.member_id, self.metered = member_id, metered
         self.chat = chat
         self.pending_acceptance: JSONDict | None = None
@@ -533,28 +534,59 @@ class PgJournal:
             workspace_snapshot = capture_workspace(
                 self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
             )
+        request = None
+        if self.writeback_policy in {"manual", "auto"} and delivery and report:
+            from stellarweaver.web import writeback
+
+            try:
+                previous = writeback.outstanding(
+                    self.engine, self.tenant, self.session_id, self.run_id
+                )
+            except ValueError:
+                previous = None
+            request = writeback.request_for(
+                self.writeback_policy,
+                delivery.baseline,
+                report,
+                workspace_snapshot,
+                outcome,
+                workspace=self.workspace,
+                previous=previous,
+                checkout=self.project_checkout,
+            )
         with self.execution_scope() as conn:
-            return self.finish_in_transaction(conn, outcome, event_type, report, workspace_snapshot)
+            return self.finish_in_transaction(
+                conn, outcome, event_type, report, workspace_snapshot, request
+            )
 
     def _interrupted_operations(
         self, conn: Connection, unconfirmed: list[JSONDict]
     ) -> list[JSONDict]:
         """Observe unfinished work without manufacturing a final tool result."""
-        rows = conn.execute(
-            text("""
-                SELECT id::text AS operation_id,tool_name,state,intent
+        rows = (
+            conn.execute(
+                text("""
+                SELECT id::text AS operation_id,tool_name,state,intent,direct_request
                 FROM sw.operations WHERE run_id=:run
                   AND ((state IN ('planned','approved','started') AND result IS NULL)
                        OR (state='unknown' AND intent IS NOT NULL))
                 ORDER BY CASE WHEN state IN ('started','unknown') THEN 0 ELSE 1 END,id
                 LIMIT 100
             """),
-            self._keys,
-        ).mappings().all()
+                self._keys,
+            )
+            .mappings()
+            .all()
+        )
         write_tools = {"edit_file", "create_file", "apply_patch"}
         workspace = None
-        if self.isolated and any(
-            row["state"] == "started" and row["tool_name"] in write_tools for row in rows
+        from stellarweaver.web import direct
+
+        direct_root = direct.recovery_root(conn, self.run_id) if self.direct else None
+        if (
+            self.isolated
+            and not self.direct
+            and any(row["state"] == "started" and row["tool_name"] in write_tools for row in rows)
         ):
             try:
                 root = saved_worktree(
@@ -569,6 +601,17 @@ class PgJournal:
             state, name = row["state"], row["tool_name"]
             intent = row["intent"] or {}
             details: JSONDict = {}
+            if self.direct and state in {"started", "unknown"} and name in write_tools:
+                operations.append(
+                    {
+                        "operation_id": row["operation_id"],
+                        "tool_name": name,
+                        "previous_state": state,
+                        "path": intent.get("path"),
+                        **direct.observe(direct_root, intent, row["direct_request"]),
+                    }
+                )
+                continue
             if state == "started" and name in write_tools:
                 if workspace is None:
                     details = {"code": "RECOVERY_WORKTREE_UNAVAILABLE", "actual_state": "unavailable"}
@@ -652,6 +695,7 @@ class PgJournal:
         event_type: str,
         report: JSONDict | None = None,
         workspace_snapshot: JSONDict | None = None,
+        request: JSONDict | None = None,
     ) -> AgentEvent:
         cancelled = conn.execute(
             text(
@@ -677,15 +721,7 @@ class PgJournal:
                     clear_snapshot_binding=True,
                     force_unsafe=True,
                 )
-        from stellarweaver.web.writeback import request_for
-
-        request = request_for(
-            self.writeback_policy,
-            self.delivery.baseline if self.delivery else None,
-            report,
-            workspace_snapshot,
-            outcome,
-        )
+            request = None
         if (
             conn.execute(
                 text("""

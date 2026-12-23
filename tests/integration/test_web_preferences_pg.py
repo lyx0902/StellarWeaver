@@ -114,4 +114,23 @@ def test_member_preferences_and_job_versions(tmp_path, monkeypatch):
         assert api.post(keys, json={"revision": 3, "action": "remove"}).is_success
         with pytest.raises(ValueError):
             prefs.credential(prefs.read(engine, str(tenant), member)["web_secrets"], *args)
+        assert api.get(url + "/system/activity", headers=auth(other)).status_code == 403
+        workspace = next(iter(actors[token].workspace_map()))
+        scope = url + "?workspace=" + str(workspace)
+        assert api.put(scope, json={"revision": 4, "preferences": {"mode": "repair"}}).is_success
+        assert api.put(scope, json={"revision": 5, "preferences": {"mode": "auto"}}).is_success
+        assert api.put(
+            url, json={"revision": 6, "preferences": {"profile": "enhanced", "mode": "repair"}}
+        ).is_success
+        record = api.get(scope).json()["history"][0]
+        assert record["schema_version"] == 2 and record["before_overrides"]["mode"] == "repair"
+        assert "_direct_revision" not in str(record)
+        restore = record["previews"]["inherit"]
+        saved = api.put(
+            scope,
+            json={"revision": 7, "preferences": restore["preferences"], "pins": restore["pins"]},
+        )
+        assert saved.is_success and "mode" in saved.json()["project_fields"], saved.text
+        assert api.put(url, json={"revision": 8, "preferences": {"mode": "read-only"}}).is_success
+        assert api.get(scope).json()["preferences"]["mode"] == "repair"
     engine.dispose()

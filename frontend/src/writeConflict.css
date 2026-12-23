@@ -1,0 +1,8 @@
+.write-issue{border-left:3px solid #da6156;padding:10px 14px;margin:6px 0;border-radius:6px;background:color-mix(in srgb,#d36a50 8%,transparent);font-size:13px;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+.write-issue[data-state="not_written"]{border-color:#d49833;background:color-mix(in srgb,#d49833 8%,transparent)}
+.write-issue[data-state="rolled_back"]{border-color:#5679d2;background:color-mix(in srgb,#5679d2 8%,transparent)}
+ .write-issue[data-state="written_verified"]{border-color:#268254;background:color-mix(in srgb,#268254 8%,transparent)}
+.write-issue summary{cursor:pointer}
+.write-issue p,.write-issue details div{margin:5px 0}
+.write-issue small{display:block;font-variant-numeric:tabular-nums}
+.write-issue button{background:transparent;font-size:12px;color:inherit;margin:4px 6px 4px 0;padding:3px 8px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:6px}

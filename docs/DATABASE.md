@@ -345,8 +345,16 @@ Web 消息按 `position` 排序，作用域是同一租户、线程和运行。�
 | `g15_run_inputs` | 新增按租户隔离的运行消息队列、收尾标志和审批失效标记。先迁移，再同步启动新版本 API 和 Worker。 |
 | `g16_run_model` | 保存任务选择的模型与思考档位。 |
 | `g17_web_preferences` | 在 `sw.memberships` 保存个人偏好、版本、加密凭据、最近一次连接检查，在 `sw.runs.web_snapshot` 保存提交时的能力配置和随机凭据版本标识。历史行允许无快照。 |
-| `g18_project_settings` | `sw.memberships.web_projects` 保存按成员及项目划分的差异配置，`sw.runs.writeback` 保存写回状态、目标文件与写前哈希。部分索引覆盖待执行请求。 |
+| `g18_project_settings` | `sw.memberships.web_projects` 保存按成员及项目划分的差异配置，`sw.runs.writeback` 保存写回状态、交付基线、动作清单、累计标志与写前写后哈希。部分索引覆盖待执行请求。 |
 | `g19_direct` | `sw.memberships.web_history` 保存最近 30 次变更，密钥仅记录操作。`web_health` 保存脱敏的服务心跳。项目覆盖中的 `_direct_revision` 绑定有效授权。`sw.sessions.direct_edit` 默认关闭，`sw.operations.direct_request` 绑定待处理的工具意图和 Writer 回执，待处理项有部分索引。 |
+
+第七批继续复用 g19。`web_history` 的 V2 项目记录用 `before_overrides`、`after_overrides` 保存项目指定值，`before` 保存当时有效值，`changes` 保存变化后的字段。授权版本不写入可恢复字段。兼容只有 `before` 的旧记录。撤权和密钥操作只保留相应审计信息。
+
+`direct_request.diagnostic` 和 `writeback.detail` 保存故障时的有限文件证据，写前副本仍在恢复卷。`tool.completed` 和 `run.receipt` 汇总直接编辑的 LSP 统计。`web_health.writer` 仅增加写入进展和恢复卷容量汇总。部署无需新增表或迁移。
+
+`direct_request.status` 正常依次经过 `pending`、`claimed`、`applying`、`done`。超时撤销只允许前两个阶段。Writer 启动时不重放遗留请求，已领取但未发布的请求标为冲突，已进入发布阶段的请求标为 `DIRECT_RECHECK_REQUIRED` 并附带恢复标记，供人工核对。撤权移除项目 `_direct_revision` 并写入独立历史记录。
+
+删除会话和手动写回入队共用租户事务锁，重新核对会话状态。在途写回阻止删除，后台清理同时移除 `web_snapshot` 和 `writeback`，保留用量和审计记录。
 
 本地可选服务 writer 将写前副本保存到 `writeback_recovery` 卷的 `/recovery/<run_id>/` 目录。请单独备份该卷。`manifest.json` 包含按序排列的相对路径、权限、写前与写后哈希。编号文件从 0 开始，保存相应文件写前的内容，写前不存在的文件没有编号副本。恢复前停止写回，先核对当前哈希并保留后来的本地改动。卷可能包含项目源代码，请限制访问。删除会话不会自动清除此卷。
 

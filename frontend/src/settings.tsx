@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Mode, type ModelOption } from './api'
 import './settings.css'
-import { SystemPanel, HistoryPanel, type HistoryEntry } from './settingsSystem'
+import { SystemPanel, HistoryPanel, fieldNames, type HistoryEntry } from './settingsSystem'
 import { Advanced, type Resources } from './settingsAdvanced'
 import type { Workspace } from './api'
 import type { Targets } from './acceptance'
@@ -18,13 +18,14 @@ export type Preferences = {
   model: string | null; efforts: Record<string, string>; native_search: boolean; tavily: boolean
 }
 type Data = Resources & {
-  admin?: boolean; history?: HistoryEntry[]
+  personal_defaults?: Preferences; project_fields?:string[]
+  invalid_models?: string[]; admin?: boolean; history?: HistoryEntry[]
   revision: number; preferences: Preferences; deployment: Fields; builtin: Fields; effective: Fields
   profiles: Record<string, Fields>; bounds: Record<string, [number, number]>
   models: ModelOption[]; default_model: string; vault: boolean; online: boolean
   keys: Record<string, { personal: boolean; shared: boolean; suffix: string | null }>
   probe: { service?: string; status?: string; requested?: number }
-  last: { mode: string; revision: number | null; harness: Fields } | null
+  last: { direct_lsp?:Record<string,number>; mode: string; revision: number | null; harness: Fields } | null
 }
 const labels: Record<string, string> = {
   smart_tool_truncation: '智能截断工具输出', calibrated_context_budget: '校准上下文预算',
@@ -58,6 +59,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
   token: string; repair: boolean; onSaved: () => Promise<void>; onReturn: () => void; onMenu: () => void
 }) {
   const [data, setData] = useState<Data>()
+  const [pins,setPins]=useState<string[]>([])
   const [draft, setDraft] = useState<Preferences>()
   const [scope, setScope] = useState('')
   const url = scope ? 'settings?workspace=' + encodeURIComponent(scope) : 'settings'
@@ -70,7 +72,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
   const [secret, setSecret] = useState('')
   const [probe, setProbe] = useState<Data['probe']>({})
   function accept(next: Data) {
-    setData(next); setDraft(next.preferences); setProbe(next.probe)
+    setData(next); setPins(next.project_fields??[]); setDraft(next.preferences); setProbe(next.probe)
   }
   useEffect(() => {
     const abort = new AbortController()
@@ -93,9 +95,23 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
     return () => { clearTimeout(timer); abort.abort() }
   }, [token, probe])
 
-  if (!data || !draft) return <section className="pref-loading"><button onClick={onReturn}>返回会话</button>{error || '正在读取设置…'}</section>
+  async function revoke() {
+    if (!scope || !confirm('立即撤销此项目的直接编辑授权？未发布的旧请求将失效，已写入的文件保留。当前草稿将放弃。')) return
+    setBusy(true)
+    try {
+      await api(token,'settings/projects/'+encodeURIComponent(scope)+'/revoke-direct',{method:'POST'})
+      setError('')
+      setMessage('已撤销直接编辑授权，已落盘的修改保持不变。')
+      setScope(''); setData(undefined); setDraft(undefined)
+      await onSaved()
+    } catch(err) { setError(String(err)) } finally { setBusy(false) }
+  }
+  if (!data || !draft) return <section className="pref-loading"><button onClick={onReturn}>返回会话</button>{error || '正在读取设置…'}{scope && error && <button disabled={busy} onClick={revoke}>撤销直接编辑授权</button>}</section>
   const change = (value: Partial<Preferences>) => { setDraft({ ...draft, ...value }); setMessage(''); setError('') }
-  const dirty = JSON.stringify(draft) !== JSON.stringify(data.preferences)
+  const defaults=data.personal_defaults
+  const projectKeys=defaults ? Object.keys(defaults).filter(k=>!['theme','density','notify','chat_skills','auto_scroll','focus','collapse','overrides'].includes(k)) : []
+  const custom=(k:string)=>pins.includes(k) || JSON.stringify(draft[k as keyof Preferences])!==JSON.stringify(defaults?.[k as keyof Preferences])
+  const dirty = JSON.stringify(pins)!==JSON.stringify(data.project_fields??[]) || JSON.stringify(draft) !== JSON.stringify(data.preferences)
   const values: Fields = { ...data.deployment, ...data.profiles[draft.profile], ...draft.overrides }
   const changes = Object.keys(values).filter(key => data.effective[key] !== values[key])
   const matching = Object.keys(values).filter(key => (labels[key] + ' SW_WEB_' + key).toLowerCase().includes(query.trim().toLowerCase()))
@@ -124,7 +140,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
     try {
       const next = await api<Data>(token, service ? 'settings/keys/' + service : url, {
         method: service ? 'POST' : 'PUT', body: JSON.stringify({ revision: data.revision,
-          ...(service ? { action, secret: action === 'replace' ? secret : undefined } : { preferences: draft, reset, ...(direct ? {confirm_direct:true} : {}) }) }),
+          ...(service ? { action, secret: action === 'replace' ? secret : undefined } : { preferences: draft, reset, ...(scope ? {pins} : {}), ...(direct ? {confirm_direct:true} : {}) }) }),
       })
       accept(next)
       setSecret(''); setEditing('')
@@ -176,8 +192,22 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
       <div className="pref-scroll" key={tab}><fieldset disabled={busy}>
         <h2>{tabs[tab]}</h2>
         {scope && <div className="pref-scope"><div><b>{projects.find(p => p.id === scope)?.label}</b> · {data.overridden ? '已设置项目覆盖' : '跟随个人默认'}
-          <small>仅保存与个人默认不同的选项。密钥和界面偏好由账户共享。</small></div>
+          <small>可按项恢复继承，历史恢复可固定当时的值。密钥和界面偏好由账户共享。</small></div>
+          {data.preferences.delivery === 'direct' && <button onClick={revoke}>撤销直接编辑授权</button>}
           {data.overridden && <button onClick={() => save(undefined, undefined, true)}>恢复继承</button>}</div>}
+        {scope && defaults && <details className="pref-diff"><summary>查看配置来源与单项继承</summary>
+          {projectKeys.map(k=><div className="pref-row" key={k}>{fieldNames[k]??k}
+            {custom(k)?<span>项目自定义　<button onClick={()=>{
+              const keys=k==='profile'?['profile','overrides']:[k]
+              setPins(pins.filter(name=>!keys.includes(name)))
+              change(Object.fromEntries(keys.map(name=>[name,defaults[name as keyof Preferences]])))
+            }}>恢复继承</button></span>:<span>继承个人设置</span>}</div>)}
+        </details>}
+        {!!data.invalid_models?.length && <div className="pref-diff">已失效的模型或档位 · {data.invalid_models.join('、')}。请清理旧选项并重新选择后保存。
+          <button onClick={() => change({
+            model: draft.model && data.invalid_models?.includes(draft.model) ? null : draft.model,
+            efforts:Object.fromEntries(Object.entries(draft.efforts).filter(([k]) => !data.invalid_models?.includes(k))),
+          })}>清理失效选项</button></div>}
         {tab >= 4 && tab <= 6 && <Advanced tab={tab} prefs={draft} data={data} change={change} project={scope}
           onAudit={onAudit} onSkills={onSkills} fields={values} setField={(k,v) => change({profile: 'custom', overrides: {
             ...Object.fromEntries(Object.entries(values).filter(([name]) => !locked.includes(name))), [k]: v,
@@ -200,8 +230,9 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
               change({notify})
             }}/></div>
         </>)}
-        {tab === 9 && <HistoryPanel entries={data.history ?? []} labels={labels} restore={before => {
+        {tab === 9 && <HistoryPanel entries={data.history ?? []} labels={labels} current={draft} pins={pins} restore={(before, restoredPins) => {
           if (dirty && !confirm('放弃当前草稿并载入历史设置？')) return
+          setPins(restoredPins)
           setDraft(scope ? {...before, theme:draft.theme,density:draft.density,notify:draft.notify,focus:draft.focus,auto_scroll:draft.auto_scroll,collapse:draft.collapse,chat_skills:draft.chat_skills} : before)
           setError(''); setMessage('已载入历史设置，检查并保存后才会生效')
         }} />}
@@ -259,6 +290,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
         {tab === 7 && <>
           <p>左起为代码默认、服务环境、当前已保存设置，以及最近一次实际运行。项目、只读和普通对话启用的能力不同。</p>
           <div className="pref-diff">当前使用 {modes[data.preferences.profile]} · v{data.revision}
+            {data.last?.direct_lsp && <p>最近直接编辑 · Worker 诊断完成 {data.last.direct_lsp.completed} 个文件 · 未启用 {data.last.direct_lsp.disabled} · 超时 {data.last.direct_lsp.timeout} · 已过期 {data.last.direct_lsp.stale} · 耗时 {data.last.direct_lsp.elapsed_ms} ms</p>}
             <div>{data.last ? '最近运行 · ' + data.last.mode + ' · ' + (data.last.revision == null ? '旧版收据' : 'v' + data.last.revision) : '还没有可供对比的运行收据'}</div>
           </div>
           <p>端口、挂载、沙箱、部署密钥和环境变量变更需要重建对应容器。个人设置无需重启。</p>
@@ -291,7 +323,7 @@ export default function SettingsPage({token, repair, projects, onSaved, onReturn
       </fieldset></div>
     </div>
     <footer><span role={error ? 'alert' : 'status'}>{error || message || (dirty ? '有未保存的更改' : '已与服务同步')}</span>
-      <button disabled={busy || !dirty} onClick={() => { setDraft(data.preferences); setError(''); setMessage('') }}>放弃更改</button>
+      <button disabled={busy || !dirty} onClick={() => { setDraft(data.preferences); setPins(data.project_fields??[]); setError(''); setMessage('') }}>放弃更改</button>
       <button className="primary" disabled={busy || !dirty || !!editing} onClick={() => save()}>{busy ? '处理中…' : '保存设置'}</button></footer>
   </section>
 }

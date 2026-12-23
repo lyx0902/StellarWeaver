@@ -1,4 +1,4 @@
-"""Private G5 verification service. The worker supplies only a snapshot and a command index."""
+"""Private G5 verification service. The worker supplies only a snapshot and a command digest."""
 
 import asyncio
 import base64
@@ -22,7 +22,7 @@ from stellarweaver.domain import JSONDict
 from stellarweaver.tools.commands import _wait_cleanup
 from stellarweaver.tools.development import Action, DevelopmentArgs, SnippetArgs, development_argv
 from stellarweaver.tools.workspace import ToolError, Workspace
-from stellarweaver.web.isolation import _MAX_BYTES, _MAX_FILES, DockerRunner, Isolation
+from stellarweaver.web.isolation import _MAX_BYTES, _MAX_FILES, DockerRunner, Isolation, command_id
 from stellarweaver.web.output_archive import export_executor_output
 from stellarweaver.web.snapshots import (
     ARCHIVE_LIMIT,
@@ -111,6 +111,9 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
         request: Request,
         timeout_seconds: Annotated[float, Query(alias="timeout", gt=0, le=300)],
         command: Annotated[int | None, Query(ge=0)] = None,
+        identity: Annotated[
+            str | None, Query(alias="command_id", pattern=r"^[a-f0-9]{64}$")
+        ] = None,
         action: Action | None = None,
         target: str | None = None,
         framework: str | None = None,
@@ -127,8 +130,8 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
         if (snapshot is None) != (scope is None) or (base is not None and snapshot is None):
             raise HTTPException(422, "Incomplete snapshot metadata")
         if (
-            command is not None
-            and command < len(isolation.commands)
+            identity is not None
+            and command is None
             and action is None
             and target is None
             and framework is None
@@ -136,8 +139,16 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
             and keyword is None
             and snippet_header is None
         ):
-            argv = list(isolation.commands[command])
-        elif command is None and action == "run_python_snippet" and isolation.development:
+            matches = [cmd for cmd in isolation.commands if command_id(cmd) == identity]
+            if len(matches) != 1:
+                raise HTTPException(422, "Verification command is no longer registered")
+            argv = list(matches[0])
+        elif (
+            identity is None
+            and command is None
+            and action == "run_python_snippet"
+            and isolation.development
+        ):
             if not snippet_header:
                 raise HTTPException(422, "Missing snippet payload")
             try:
@@ -148,7 +159,7 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
             except (ValueError, UnicodeError, binascii.Error) as exc:
                 raise HTTPException(422, "Invalid python snippet") from exc
             argv = development_argv("run_python_snippet", snippet)
-        elif command is None and action is not None and isolation.development:
+        elif identity is None and command is None and action is not None and isolation.development:
             try:
                 args = DevelopmentArgs.model_validate(
                     {
@@ -233,6 +244,10 @@ def create_broker(isolation: Isolation, token: str, slots: int = 2) -> FastAPI:
                 )
                 if snapshot is not None:
                     result["data"]["snapshot_manifest_sha256"] = snapshot
+                if identity is not None:
+                    if result["data"].get("argv") != argv:
+                        raise HTTPException(502, "Execution identity mismatch")
+                    result["data"]["command_id"] = identity
                 await asyncio.to_thread(export_executor_output, result, output_dir)
                 return result
         except SnapshotMismatch as exc:

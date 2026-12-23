@@ -91,7 +91,7 @@ async def test_incremental_remote_upload_checks_tree_and_falls_back(tmp_path, mo
     async def run_archive(self, archive, command, **kwargs):
         assert command == argv and archive.tell() == 0
         observed.append(archive_files(archive))
-        return {"status": "ok", "data": {"process_management": {"cleanup_confirmed": True}}}
+        return {"status": "ok", "data": {"argv": command, "process_management": {"cleanup_confirmed": True}}}
 
     monkeypatch.setattr(httpx, "AsyncClient", local_transport)
     monkeypatch.setattr(DockerRunner, "run_archive", run_archive)

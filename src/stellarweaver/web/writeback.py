@@ -17,8 +17,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from stellarweaver.domain import JSONDict
+from stellarweaver.tools.files import write_durable
 from stellarweaver.tools.workspace import ToolError, Workspace
 from stellarweaver.web import db
+from stellarweaver.web import write_conflicts as wc
+from stellarweaver.web.delivery import manifest_sha
 from stellarweaver.web.isolation import git, snapshot_hashes, snapshot_paths
 from stellarweaver.web.review import _entries
 from stellarweaver.web.snapshots import ARCHIVE_LIMIT, MAX_BYTES, _safe_path
@@ -72,18 +75,102 @@ def seed(source: Path, work: Path, untracked: bool) -> None:
         raise ValueError("Source changed during initialization")
 
 
+PROTECTED = {
+    ".github",
+    ".gitmodules",
+    ".gitattributes",
+    ".gitignore",
+    ".stellarweaverignore",
+    ".vscode",
+    ".idea",
+    ".gitlab-ci.yml",
+    "agents.md",
+    "stellarweaver.toml",
+}
+
+
+def validate_paths(root: Path, names: list[str]) -> None:
+    """Apply the same target restrictions to both project writing modes, including new paths."""
+    workspace = Workspace(root)
+    for name in names:
+        parts = Path(name).parts
+        if (
+            not _safe_path(name)
+            or any(p.lower() in PROTECTED or p.endswith((" ", ".")) for p in parts)
+            or any((root.joinpath(*parts[:i]) / ".git").exists() for i in range(1, len(parts)))
+        ):
+            raise wc.Conflict("PROTECTED_PATH", name)
+        if workspace.is_ignored(name):
+            raise wc.Conflict("IGNORED_PATH", name)
+    if names:
+        ignored = git(
+            root, "check-ignore", "-z", "--stdin", patch=b"".join(n.encode() + b"\0" for n in names)
+        )
+        if ignored:
+            raise wc.Conflict("IGNORED_PATH", ignored.split(b"\0")[0].decode("utf8", "replace"))
+
+
+def outstanding(engine: Engine, tenant: str, session: str, run: str) -> list[JSONDict]:
+    """Only completed file operations since the last successful delivery can be carried forward."""
+    with db.scoped(engine, tenant) as conn:
+        rows = conn.execute(
+            text("""
+            SELECT report->'patches' AS patches, report->'changed_paths' AS paths,
+                   writeback->>'status' AS delivery, status, mode, undo IS NOT NULL AS undo
+            FROM sw.runs WHERE session_id=:session AND id<>:run ORDER BY created_at DESC,id DESC LIMIT 65
+        """),
+            dict(session=session, run=run),
+        ).mappings()
+        previous: list[JSONDict] = []
+        for row in rows:
+            if row["delivery"] == "applied":
+                break
+            if (
+                len(previous) >= 64
+                or row["undo"]
+                or (
+                    row["mode"] in db.REPAIR_MODES
+                    and (row["status"] != "completed" or row["patches"] is None)
+                )
+            ):
+                raise ValueError("Incomplete earlier round")
+            previous.append({"patches": row["patches"] or [], "changed_paths": row["paths"] or []})
+        return previous[::-1]
+
+
+def _edits(report: JSONDict) -> dict[str, tuple[str | None, str | None]]:
+    edits: dict[str, tuple[str | None, str | None]] = {}
+    for patch in report.get("patches", []):
+        for file in patch.get("files") or [patch]:
+            name = file["path"]
+            old, new = file["before_sha256"], file["after_sha256"]
+            if new is None and file.get("action") != "delete":
+                raise ValueError("No explicit deletion")
+            if name in edits:
+                if edits[name][1] != old:
+                    raise ValueError("Non-contiguous changes")
+                old = edits[name][0]
+            edits[name] = (old, new)
+    net = {n: v for n, v in edits.items() if v[0] != v[1]}
+    if set(net) != set(report["changed_paths"]):
+        raise ValueError("Unattributed or excluded change")
+    return net
+
+
 def request_for(
     policy: str,
     baseline: dict[str, str] | None,
     report: JSONDict | None,
     snapshot: JSONDict | None,
     outcome: JSONDict,
+    *,
+    workspace: Path,
+    previous: list[JSONDict] | None = None,
+    checkout: JSONDict | None = None,
 ) -> JSONDict | None:
     if policy not in {"manual", "auto"} or not report or outcome["run_status"] != "completed":
         return None
     paths = report.get("changed_paths", [])
-    if not paths:
-        return {"status": "empty"}
     if (
         not snapshot
         or baseline is None
@@ -94,6 +181,43 @@ def request_for(
         or outcome.get("error_code")
     ):
         return {"status": "blocked"}
+    try:
+        if previous is None or not checkout:
+            raise ValueError("Unknown delivery baseline")
+        current = snapshot_hashes(workspace)
+        if current is None or manifest_sha(current) != snapshot["sha256"]:
+            raise ValueError("Changed during handoff")
+        origin = dict(baseline)
+        for earlier in reversed(previous):
+            for name, (old, new) in _edits(earlier).items():
+                if origin.get(name) != new:
+                    raise ValueError("Earlier change unavailable")
+                if old is None:
+                    origin.pop(name, None)
+                else:
+                    origin[name] = old
+        changes = _edits(report)
+        for name, (old, new) in changes.items():
+            if baseline.get(name) != old or current.get(name) != new:
+                raise ValueError("Mismatched operation")
+        paths = sorted(n for n in origin.keys() | current.keys() if origin.get(n) != current.get(n))
+        if not paths:
+            return {"status": "empty"}
+        if len(paths) > 128 or len({n.casefold() for n in paths}) != len(paths):
+            raise ValueError("Unsupported batch")
+        validate_paths(workspace, paths)
+        for name in paths:
+            if _digest(_read(workspace, name)) != current.get(name):
+                raise ValueError("Excluded file is still present")
+    except wc.Conflict as exc:
+        return {
+            "status": "blocked",
+            "reason": exc.reason,
+            "conflicts": [exc.path] if exc.path else [],
+        }
+    except (ToolError, OSError, ValueError, KeyError, TypeError):
+        return {"status": "blocked", "reason": "unproven_changes"}
+    cumulative = origin != baseline
     verified = (
         report["verification"] == "passed"
         and report["verification_summary"].get("safe_to_continue") is True
@@ -103,25 +227,47 @@ def request_for(
         and report["proof"]["covered_checks"] == report["proof"]["required_checks"]
     )
     return {
-        "status": "queued" if policy == "auto" and verified else "ready",
+        "status": "queued" if policy == "auto" and verified and not cumulative else "ready",
+        "cumulative": cumulative,
+        "source_rounds": sum(bool(item["changed_paths"]) for item in previous)
+        + int(bool(report["changed_paths"])),
+        "checkout": checkout,
+        "base_sha256": manifest_sha(origin),
+        "actions": {
+            n: "delete" if n not in current else "create" if n not in origin else "modify"
+            for n in paths
+        },
+        "after": {n: current.get(n) for n in paths},
         "policy": policy,
         "verified": verified,
         "paths": paths,
-        "before": {name: baseline.get(name) for name in paths},
+        "before": {name: origin.get(name) for name in paths},
     }
 
 
 def enqueue(engine: Engine, tenant: str, member: str, run: str) -> JSONDict:
     with db.scoped(engine, tenant) as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:scope), 3)"), {"scope": tenant})
+        eligible = conn.execute(
+            text("""
+            SELECT s.id FROM sw.sessions s JOIN sw.runs r ON s.id=r.session_id
+            WHERE r.id=:run AND s.member_id=:member AND s.deleted_at IS NULL AND NOT s.direct_edit
+              AND r.writeback ? 'actions' AND NOT EXISTS (
+                SELECT 1 FROM sw.runs newer WHERE newer.session_id=s.id AND newer.created_at>r.created_at)
+            FOR UPDATE OF s
+        """),
+            dict(run=run, member=member),
+        ).scalar()
+        if not eligible:
+            raise HTTPException(409, "会话已删除、已存在新轮次或缺少安全写回清单。")
         value = conn.execute(
             text("""
-            UPDATE sw.runs SET writeback=jsonb_set(writeback,'{status}','"queued"')
+            UPDATE sw.runs SET writeback=jsonb_set(writeback-'detail'-'conflicts'-'reason','{status}','"queued"') || jsonb_build_object('confirmed',true)
             WHERE id=:run AND member_id=:member AND status='completed'
               AND writeback->>'status' IN ('ready','conflict')
               AND NOT EXISTS (SELECT 1 FROM sw.sessions a JOIN sw.sessions b ON b.workspace_id=a.workspace_id
                 JOIN sw.runs busy ON busy.session_id=b.id WHERE a.id=sw.runs.session_id AND b.direct_edit AND busy.status='active')
-            RETURNING writeback-'before'
+            RETURNING writeback-'before'-'after'
         """),
             dict(run=run, member=member),
         ).scalar()
@@ -157,10 +303,45 @@ def _read(root: Path, name: str) -> bytes | None:
         return stream.read(MAX_BYTES + 1)
 
 
-def _replace(root: Path, name: str, old: bytes | None, new: bytes | None, mode: int) -> None:
+def identity(path: Path) -> tuple[int, ...]:
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+        raise ValueError("Not a regular unlinked file")
+    return (
+        meta.st_dev,
+        meta.st_ino,
+        meta.st_size,
+        meta.st_mode,
+        meta.st_mtime_ns,
+        meta.st_ctime_ns,
+    )
+
+
+def _replace(
+    root: Path,
+    name: str,
+    old: bytes | None,
+    new: bytes | None,
+    mode: int,
+    expected: tuple[int, ...] | None = None,
+) -> None:
     path = root / name
-    if _read(root, name) != old:
-        raise ValueError("Concurrent edit")
+    if old is not None and expected is None:
+        expected = identity(path)
+
+    def check() -> None:
+        actual = _read(root, name)
+        if actual != old:
+            raise wc.Conflict(wc.changed(_digest(old), _digest(actual)), name)
+        if expected is not None:
+            current = identity(path)
+            if current != expected:
+                raise wc.Conflict(
+                    "FILE_MODE_CHANGED" if current[3] != expected[3] else "FILE_IDENTITY_CHANGED",
+                    name,
+                )
+
+    check()
     if new is None:
         path.unlink()
         return
@@ -172,8 +353,7 @@ def _replace(root: Path, name: str, old: bytes | None, new: bytes | None, mode: 
             out.flush()
             os.fsync(out.fileno())
         os.chmod(tmp, mode & 0o777)
-        if _read(root, name) != old:
-            raise ValueError("Concurrent edit")
+        check()
         if old is None:
             os.link(tmp, path)
         else:
@@ -196,23 +376,50 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
         or archive.stat().st_size > ARCHIVE_LIMIT
     ):
         raise ValueError("Invalid delivery")
-    after: dict[str, bytes | None] = {k: None for k in names}
+    validate_paths(root, names)
+    actions = job["actions"]
+    if set(actions) != set(names) or set(job["after"]) != set(names):
+        raise ValueError("Incomplete plan")
+    automatic = job["policy"] == "auto" and not job.get("confirmed")
+    if automatic and (not job["verified"] or job["cumulative"]):
+        raise ValueError("Missing explicit review")
+    after: dict[str, bytes | None] = {}
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["archive_sha256"]:
             raise ValueError("Archive changed")
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r:") as tar:
             for item in tar:
-                if item.name in after:
+                if item.name in actions:
                     if not item.isfile() or item.size > MAX_BYTES:
                         raise ValueError("Non-file")
                     body = tar.extractfile(item)
                     if body is None:
                         raise ValueError("Missing member")
+                    if item.name in after:
+                        raise ValueError("Duplicate archive path")
                     after[item.name] = body.read()
+    for n in names:
+        if actions[n] == "delete" and n not in after and job["before"][n] is not None:
+            after[n] = None
+        elif actions[n] != ("create" if job["before"][n] is None else "modify") or n not in after:
+            raise ValueError("Unconfirmed archive deletion")
+        if _digest(after[n]) != job["after"][n]:
+            raise ValueError("Archive and operations disagree")
+
+    plan = {n: (job["before"][n], job["after"][n]) for n in names}
+    causes: dict[str, str] = {}
 
     def conflicts() -> list[str]:
+        validate_paths(root, names)
+        from stellarweaver.web.direct import checkout as project_state
+
+        current = project_state(root)
+        if not job.get("checkout") or current != job["checkout"]:
+            causes["HEAD"] = wc.git_reason(job.get("checkout") or {}, current)
+            return ["HEAD"]
         if git(root, "rev-parse", "HEAD").decode().strip() != receipt["base_commit"]:
+            causes["HEAD"] = "GIT_HEAD_CHANGED"
             return ["HEAD"]
         staged = _entries(git(root, "ls-files", "--stage", "-z", "--", *names))
         base = _entries(git(root, "ls-tree", "-r", "-z", "HEAD", "--", *names))
@@ -230,11 +437,13 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
                 or n in ignored
                 or (entry and entry[0][0] not in (b"100644", b"100755"))
             ):
+                causes[n] = "IGNORED_PATH" if n in ignored else "GIT_TARGET_STAGED"
                 bad.append(n)
         return bad
 
     before = {}
     modes = {}
+    identities = {}
     blocked = conflicts()
     size = 0
     for name in names:
@@ -249,21 +458,33 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
                 or b"\0" in old
                 or _digest(old.replace(b"\r\n", b"\n")) != job["before"][name]
             ):
+                causes.setdefault(name, wc.changed(job["before"][name], _digest(old)))
                 blocked.append(name)
                 continue
             new = after[name]
             if new is not None and b"\0" not in new:
                 after[name] = new.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         before[name] = old
+        identities[name] = identity(root / name) if old is not None else None
         modes[name] = (root / name).stat().st_mode if old is not None else 0o644
     if blocked:
-        return {"status": "conflict", "conflicts": sorted(set(blocked))}
+        return {
+            "status": "conflict",
+            "conflicts": sorted(set(blocked)),
+            "detail": wc.evidence("preflight", causes[blocked[0]], plan, backup, root, blocked[0]),
+        }
+    if automatic and manifest_sha(snapshot_hashes(root)) != job["base_sha256"]:
+        return {"status": "ready", "reason": "different_baseline", "verified": False}
+    from stellarweaver.web.administration import progress
+
+    progress("writeback", 0, len(names))
     backup.mkdir(parents=True, exist_ok=False, mode=0o700)
     for i, name in enumerate(names):
         data = before[name]
         if data is not None:
-            (backup / str(i)).write_bytes(data)
-    (backup / "manifest.json").write_text(
+            write_durable(backup / str(i), data)
+    write_durable(
+        backup / "manifest.json",
         json.dumps(
             {
                 "paths": names,
@@ -271,22 +492,46 @@ def apply(root: Path, archive: Path, receipt: JSONDict, job: JSONDict, backup: P
                 "before": {n: _digest(v) for n, v in before.items()},
                 "after": {n: _digest(v) for n, v in after.items()},
             }
-        ),
-        encoding="utf8",
+        ).encode(),
     )
-    done = []
+    done: dict[str, tuple[int, ...] | None] = {}
+    uncertain: str | None = None
     try:
-        if conflicts():
-            raise ValueError("Index changed")
+        if conflicts() or (automatic and manifest_sha(snapshot_hashes(root)) != job["base_sha256"]):
+            raise ValueError("Index or project changed")
         for name in names:
-            _replace(root, name, before[name], after[name], modes[name])
-            done.append(name)
-        if conflicts() or any(_read(root, n) != after[n] for n in names):
+            _replace(root, name, before[name], after[name], modes[name], identities[name])
+            uncertain = name
+            done[name] = identity(root / name) if after[name] is not None else None
+            uncertain = None
+            progress("writeback", len(done), len(names))
+        if (
+            conflicts()
+            or any(
+                _read(root, n) != after[n] or (done[n] and identity(root / n) != done[n])
+                for n in names
+            )
+            or (automatic and manifest_sha(snapshot_hashes(root)) != receipt["sha256"])
+        ):
             raise ValueError("Concurrent edit")
-    except (OSError, ToolError, ValueError):
+    except (OSError, ToolError, ValueError) as exc:
+        # Never use the identity of a newer editor save as authorization to undo it.
+        unresolved = [uncertain] if uncertain is not None else []
         for name in reversed(done):
-            _replace(root, name, after[name], before[name], modes[name])
-        return {"status": "rolled_back"}
+            try:
+                _replace(root, name, after[name], before[name], modes[name], done[name])
+            except (ValueError, OSError, ToolError):
+                unresolved.append(name)
+        states = {
+            n: "unknown" if n in unresolved else "rolled_back" if n in done else "not_written"
+            for n in names
+        }
+        detail = wc.evidence(
+            "applying", wc.reason_for(exc), plan, backup, root, getattr(exc, "path", None), states
+        )
+        if unresolved:
+            return {"status": "interrupted", "conflicts": unresolved, "detail": detail}
+        return {"status": "rolled_back", "detail": detail}
     return {"status": "applied"}
 
 
@@ -297,15 +542,14 @@ def process_one(
         row = (
             conn.execute(
                 text("""
-            SELECT r.id,r.writeback,r.workspace_snapshot,p.relative_path,
-              EXISTS(SELECT 1 FROM sw.runs newer WHERE newer.session_id=r.session_id AND newer.created_at>r.created_at) AS superseded
+            SELECT r.id,r.writeback,r.workspace_snapshot,p.relative_path
             FROM sw.runs r JOIN sw.sessions s ON r.session_id=s.id AND r.tenant_id=s.tenant_id
             JOIN sw.local_projects p ON p.workspace_id=s.workspace_id AND p.tenant_id=s.tenant_id
             JOIN sw.workspace_grants g ON g.tenant_id=s.tenant_id AND g.member_id=r.member_id AND g.workspace_id=s.workspace_id
             WHERE r.tenant_id=:tenant AND r.member_id=:member AND s.member_id=:member AND s.deleted_at IS NULL
             AND r.status='completed' AND r.writeback->>'status'='queued' AND r.review IS NULL AND r.undo IS NULL
             AND r.mode IN ('repair','auto') AND s.isolated
-            ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+            ORDER BY r.created_at LIMIT 1 FOR UPDATE OF s,r SKIP LOCKED
         """),
                 dict(tenant=tenant, member=member),
             )
@@ -315,6 +559,12 @@ def process_one(
         if not row:
             return False
         rid = str(row["id"])
+        # Recheck after obtaining the session lock against a concurrent continuation.
+        superseded = conn.execute(
+            text("""SELECT EXISTS(SELECT 1 FROM sw.runs a JOIN sw.runs b ON a.session_id=b.session_id
+             WHERE a.id=:rid AND b.created_at>a.created_at)"""),
+            dict(rid=rid),
+        ).scalar()
         conn.execute(
             text(
                 """UPDATE sw.runs SET writeback=jsonb_set(writeback,'{status}','"applying"') WHERE id=:id"""
@@ -333,7 +583,7 @@ def process_one(
             raise ValueError("Unsupported root")
         result = (
             {"status": "superseded"}
-            if row["superseded"]
+            if superseded
             else apply(
                 projects / relative,
                 state / tenant / rid / "history.tar",
@@ -342,11 +592,19 @@ def process_one(
                 recovery / rid,
             )
         )
-    except (ValueError, OSError, ToolError, tarfile.TarError, KeyError, TypeError):
-        result = {"status": "blocked"}
+    except (
+        ValueError,
+        OSError,
+        ToolError,
+        tarfile.TarError,
+        KeyError,
+        TypeError,
+        RuntimeError,
+    ) as exc:
+        result = {"status": "blocked", "reason": wc.reason_for(exc)}
     with db.scoped(engine, tenant) as conn:
         conn.execute(
-            text("""UPDATE sw.runs SET writeback=(writeback-'conflicts') || CAST(:value AS jsonb)
+            text("""UPDATE sw.runs SET writeback=(writeback-'conflicts'-'detail'-'reason') || CAST(:value AS jsonb)
                         WHERE id=:id AND writeback->>'status'='applying'"""),
             dict(id=rid, value=json.dumps(result)),
         )
@@ -371,13 +629,17 @@ def main() -> None:
                     WHERE member_id=:member AND writeback->>'status'='applying'"""),
             dict(member=member),
         )
-    from stellarweaver.web import administration, direct
-    tick = 0.0
+        from stellarweaver.web import administration, direct
+
+        direct.recover_writer(conn, member, Path("/recovery"))
+    administration.start_writer_health(
+        engine, tenant, member, dep.direct_enabled, Path("/recovery")
+    )
     while True:
-        if time.monotonic() >= tick:
-            administration.heartbeat(engine,tenant,member,"writer",{"direct":dep.direct_enabled})
-            tick=time.monotonic()+10
-        if dep.direct_enabled and direct.process_one(engine,tenant,member,Path("/projects"),Path("/recovery")):
+        administration.progress("idle")
+        if dep.direct_enabled and direct.process_one(
+            engine, tenant, member, Path("/projects"), Path("/recovery")
+        ):
             continue
         if not process_one(
             engine, tenant, member, Path("/projects"), Path("/state"), Path("/recovery")

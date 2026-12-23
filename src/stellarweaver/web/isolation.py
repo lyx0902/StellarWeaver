@@ -63,6 +63,10 @@ os.execvpe(sys.argv[3], sys.argv[3:], {
 """
 
 
+def command_id(argv: list[str] | tuple[str, ...]) -> str:
+    return hashlib.sha256(json.dumps(list(argv), separators=(",", ":")).encode()).hexdigest()
+
+
 def git(root: Path, *args: str, patch: bytes | None = None) -> bytes:
     env = {
         **{k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "WINDIR"}},
@@ -74,6 +78,10 @@ def git(root: Path, *args: str, patch: bytes | None = None) -> bytes:
         "GIT_LFS_SKIP_SMUDGE": "1",
         "LC_ALL": "C.UTF-8",
     }
+    checking_ignore = args[:1] == ("check-ignore",)
+    if checking_ignore:
+        # check-ignore rejects literal pathspecs. Feed exact NUL-separated paths via stdin.
+        env.pop("GIT_LITERAL_PATHSPECS")
     try:
         proc = subprocess.run(
             [
@@ -100,7 +108,7 @@ def git(root: Path, *args: str, patch: bytes | None = None) -> bytes:
         raise ToolError(
             "ISOLATION_GIT_FAILED", "Cannot execute the required Git operation."
         ) from exc
-    if proc.returncode:
+    if proc.returncode and not (checking_ignore and proc.returncode == 1):
         raise ToolError("ISOLATION_GIT_FAILED", "Git rejected the required worktree operation.")
     return proc.stdout
 

@@ -30,7 +30,7 @@ type TokenAmount = {
 
 type Receipt = {
   budget?: Progress
-  details?: {plans: number; tools: number; denied: number; cancelled: number; approvals: number; explorations: number
+  details?: {direct_lsp?:Record<string,number>; plans: number; tools: number; denied: number; cancelled: number; approvals: number; explorations: number
     last_edit_at?: string; response_model?: string; system_fingerprint?: string}
   settings: Settings
   events_truncated: boolean
@@ -90,6 +90,7 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
   if (!settings) return null
   const enabled = Object.entries(features).filter(([key]) => settings.harness?.[key] === true)
   const budget = settings.budget
+  const lsp=receipt?.details?.direct_lsp
   const result = receipt?.result
   const checks = settings.verification
   const model = settings.model
@@ -98,6 +99,9 @@ export function RunReceipt({ events }: { events: RunEvent[] }) {
       <h2>运行收据</h2>
       <span>{purposes[settings.purpose]} · {modes[settings.policy] ?? settings.policy}</span>
     </div>
+    {lsp && <details><summary>直接编辑 · Worker 诊断完成 {lsp.completed} 个文件 · {lsp.elapsed_ms} ms</summary>
+      <p>新增错误 {lsp.new_errors} · 新增警告 {lsp.new_warnings} · 无基线问题 {lsp.unclassified}</p>
+      <p>未开启 {lsp.disabled} · 不支持 {lsp.unsupported} · 服务不可用 {lsp.unavailable} · 超时 {lsp.timeout} · 版本变化 {lsp.stale} · 超出预算 {lsp.skipped_budget}</p></details>}
     {model && <p className="receipt-model"><strong>{model.model}</strong>
       <span>{number(model.context_window_tokens)} Token 窗口</span>
     </p>}

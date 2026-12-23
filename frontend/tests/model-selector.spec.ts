@@ -80,7 +80,9 @@ test('composer model selector and thinking-level selector adapt per model, submi
           repair_enabled: true,
           isolated: true,
           context_window_tokens: 200000,
-          workspaces: [{ id: 'project', kind: 'project', label: '项目', path: 'D:/Projects/Demo' }],
+          project_preferences: {other:{model:'gemini-helium',efforts:{'gemini-helium':'minimal'},mode:'read-only'}},
+          workspaces: [{ id: 'project', kind: 'project', label: '项目', path: 'D:/Projects/Demo' },
+            {id:'other',kind:'project',label:'其他项目'}],
         },
       })
     }
@@ -112,6 +114,19 @@ test('composer model selector and thinking-level selector adapt per model, submi
   await expect(thinkingSelect).toHaveValue('high')
   await expect(thinkingSelect.locator('option')).toHaveText(['null', 'low', 'high', 'max'])
 
+  const workspace=page.locator('.composer-workspace select')
+  const mode=page.locator('.composer-mode select')
+  await page.locator('#prompt').fill('保留我的文本')
+  await modelSelect.selectOption('gemini-4-neon')
+  await mode.selectOption('repair')
+  await workspace.selectOption('other')
+  await expect(modelSelect).toHaveValue('gemini-helium')
+  await expect(thinkingSelect).toHaveValue('minimal')
+  await expect(mode).toHaveValue('read-only')
+  await workspace.selectOption('project')
+  await expect(modelSelect).toHaveValue('deepseek-flash')
+  await expect(mode).toHaveValue('auto')
+  await expect(page.locator('#prompt')).toHaveValue('保留我的文本')
   // Choose DeepSeek Flash 'max', then switch to Gemini 4 Neon -> resets to Neon's default 'high'
   await thinkingSelect.selectOption('max')
   await expect(thinkingSelect).toHaveValue('max')

@@ -14,7 +14,7 @@ import httpx
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, model_validator
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -71,8 +71,8 @@ class Preferences(Form):
     history: Literal["history", "fresh"] = "history"
     auto_title: bool = True
     auto_scroll: bool = True
-    theme: Literal["light","dark","system"] = "light"
-    density: Literal["compact","standard","relaxed"] = "standard"
+    theme: Literal["light", "dark", "system"] = "light"
+    density: Literal["compact", "standard", "relaxed"] = "standard"
     notify: bool = False
     focus: bool = True
     collapse: bool = True
@@ -90,15 +90,17 @@ class Preferences(Form):
     tavily: bool = True
 
     @model_validator(mode="after")
-    def check_settings(self) -> Preferences:
+    def check_settings(self, info: ValidationInfo) -> Preferences:
         if self.profile != "custom" and self.overrides:
             raise ValueError("Overrides require custom mode")
         if self.model is not None:
             if not self.model.strip():
                 raise ValueError("Missing model")
-            resolve_selection("deepseek", model=self.model)
-        for model, effort in self.efforts.items():
-            resolve_selection("deepseek", model=model, reasoning_effort=effort)
+        if not (info.context or {}).get("stored"):
+            if self.model is not None:
+                resolve_selection("deepseek", model=self.model)
+            for model, effort in self.efforts.items():
+                resolve_selection("deepseek", model=model, reasoning_effort=effort)
         for k, v in self.overrides.items():
             if k in LOCKED or k not in WebHarnessSettings.model_fields:
                 raise ValueError("Unknown or locked setting")
@@ -114,9 +116,69 @@ class Preferences(Form):
         return self
 
 
+def stored(raw: JSONDict) -> Preferences:
+    """Historical catalog IDs remain readable. New settings and model choices stay strict."""
+    return Preferences.model_validate(raw, context={"stored": True})
+
+
+def invalid_models(prefs: Preferences) -> list[str]:
+    retired = set()
+    for model in set(prefs.efforts) | ({prefs.model} if prefs.model else set()):
+        try:
+            resolve_selection("deepseek", model=model, reasoning_effort=prefs.efforts.get(model))
+        except ValueError:
+            retired.add(model)
+    return sorted(retired)
+
+
+PERSONAL_ONLY = {"auto_scroll", "focus", "collapse", "chat_skills", "theme", "density", "notify"}
+
+
+def project_fields(raw: JSONDict) -> JSONDict:
+    return {
+        k: v for k, v in raw.items() if k in Preferences.model_fields and k not in PERSONAL_ONLY
+    }
+
+
+def restore_options(entry: JSONDict, defaults: Preferences, workspace: str | None) -> JSONDict:
+    """Legacy entries have values only. Preview never grants direct editing."""
+    if not entry.get("before"):
+        return entry
+    previews = {}
+    for mode in ("values", "inherit"):
+        if mode == "inherit" and (
+            not workspace or entry.get("schema_version") != 2 or "before_overrides" not in entry
+        ):
+            continue
+        raw = entry["before_overrides"] if mode == "inherit" else entry["before"]
+        fields = project_fields(raw) if workspace else raw
+        candidate = {**defaults.model_dump(), **fields}
+        warnings = []
+        if candidate.get("delivery") == "direct":
+            candidate["delivery"] = "isolated"
+            warnings.append("直接编辑须单独重新授权，本次恢复为隔离。")
+        try:
+            prefs = stored(candidate)
+        except ValueError:
+            continue
+        invalid = invalid_models(prefs)
+        if invalid:
+            warnings.append("已移除失效的模型或档位，请重新选择。")
+            candidate["efforts"] = {k: v for k, v in prefs.efforts.items() if k not in invalid}
+            if prefs.model in invalid:
+                candidate["model"] = None
+        previews[mode] = dict(
+            preferences=stored(candidate).model_dump(),
+            pins=sorted(fields) if workspace else [],
+            warnings=warnings,
+        )
+    return {**entry, "previews": previews}
+
+
 class Update(Form):
     revision: int = Field(ge=0)
     confirm_direct: bool = False
+    pins: list[str] | None = Field(None, max_length=64)
     reset: bool = False
     preferences: Preferences
 
@@ -172,21 +234,21 @@ def read(engine: Engine, tenant: str, member: str) -> JSONDict:
 
 def scoped_row(row: JSONDict, workspace: str | None) -> JSONDict:
     overrides = dict(row.get("web_projects", {}).get(workspace, {}))
-    grant = overrides.pop("_direct_revision",None)
+    grant = overrides.pop("_direct_revision", None)
     return {
         **row,
         "web_preferences": {**row.get("web_preferences", {}), **overrides},
         "workspace": workspace if overrides else None,
-        "direct_grant":grant,
+        "direct_grant": grant,
     }
 
 
 def snapshot(row: JSONDict) -> JSONDict:
-    prefs = Preferences.model_validate(row["web_preferences"])
+    prefs = stored(row["web_preferences"])
     return {
         "revision": row["web_revision"],
         "profile": prefs.profile,
-        **({"direct_grant":row["direct_grant"]} if prefs.delivery=="direct" else {}),
+        **({"direct_grant": row["direct_grant"]} if prefs.delivery == "direct" else {}),
         "workspace": row.get("workspace"),
         **prefs.model_dump(
             include={
@@ -212,7 +274,7 @@ def snapshot(row: JSONDict) -> JSONDict:
 
 
 def catalog(row: JSONDict, provider: str, enabled: frozenset[str]) -> tuple[list[JSONDict], str]:
-    prefs = Preferences.model_validate(row.get("web_preferences", {}))
+    prefs = stored(row.get("web_preferences", {}))
     models, default = catalog_payload(
         provider, available_providers=enabled | set(row.get("web_secrets", {}))
     )
@@ -239,10 +301,10 @@ def write(
     prefs = change.preferences
     row = read(engine, tenant, member)
     projects = dict(row["web_projects"])
-    previous = Preferences.model_validate(scoped_row(row,workspace)["web_preferences"]).model_dump()
+    previous = stored(scoped_row(row, workspace)["web_preferences"]).model_dump()
     if change.revision != row["web_revision"]:
         raise HTTPException(409, "设置已在其他窗口更改，请刷新后再试。")
-    defaults = Preferences.model_validate(row["web_preferences"])
+    defaults = stored(row["web_preferences"])
     if workspace:
         if change.reset:
             projects.pop(workspace, None)
@@ -250,10 +312,13 @@ def write(
         else:
             values = prefs.model_dump()
             original = defaults.model_dump()
+            pins = set(
+                change.pins
+                if change.pins is not None
+                else project_fields(projects.get(workspace, {}))
+            )
             diff = {
-                k: v
-                for k, v in values.items()
-                if original[k] != v and k not in {"auto_scroll", "focus", "collapse", "chat_skills","theme","density","notify"}
+                k: v for k, v in project_fields(values).items() if original[k] != v or k in pins
             }
             if "profile" in diff or "overrides" in diff:
                 diff.update(profile=prefs.profile, overrides=prefs.overrides)
@@ -263,13 +328,32 @@ def write(
                 projects.pop(workspace, None)
     if prefs.delivery == "direct" and not (workspace and can_direct and change.confirm_direct):
         raise HTTPException(403, "直接编辑仅限本机所有者在指定项目明确确认后启用。")
-    current = Preferences.model_validate({**defaults.model_dump(), **projects.get(workspace, {})} if workspace else prefs.model_dump()).model_dump()
-    if workspace and prefs.delivery=="direct":
+    current = stored(
+        {**defaults.model_dump(), **projects.get(workspace, {})}
+        if workspace
+        else prefs.model_dump()
+    ).model_dump()
+    if workspace and prefs.delivery == "direct":
         # A disable/enable cycle cannot revive a stale request or queued successor.
-        projects[workspace]["_direct_revision"]=row["web_projects"].get(workspace,{}).get("_direct_revision",change.revision+1)
-    history = [{"revision":change.revision+1, "time":int(time.time()), "workspace":workspace,
-                "before":previous, "changes":{k:v for k,v in current.items() if previous[k]!=v},
-                "reset":change.reset}, *row["web_history"][:29]]
+        projects[workspace]["_direct_revision"] = (
+            row["web_projects"].get(workspace, {}).get("_direct_revision", change.revision + 1)
+        )
+    history = [
+        {
+            "revision": change.revision + 1,
+            "time": int(time.time()),
+            "workspace": workspace,
+            "schema_version": 2,
+            "before_overrides": project_fields(row["web_projects"].get(workspace, {}))
+            if workspace
+            else {},
+            "after_overrides": project_fields(projects.get(workspace, {})) if workspace else {},
+            "before": previous,
+            "changes": {k: v for k, v in current.items() if previous[k] != v},
+            "reset": change.reset,
+        },
+        *row["web_history"][:29],
+    ]
     if prefs.source == "local" and not can_sync:
         raise HTTPException(403, "当前部署不允许同步未提交修改。")
     if prefs.delivery != "isolated" and not can_writeback:
@@ -314,6 +398,51 @@ def write(
         ).scalar()
         if updated is None:
             raise HTTPException(409, "设置已在其他窗口更改，请刷新后再试。")
+
+
+def revoke_direct(engine: Engine, tenant: str, member: str, workspace: str) -> None:
+    """Monotone permission reduction, independent of model, vault, checkout or tool validity."""
+    with db.scoped(engine, tenant) as conn:
+        params = dict(tenant=tenant, member=member, workspace=workspace)
+        row = (
+            conn.execute(
+                text("""
+            SELECT web_projects,web_revision,web_history FROM sw.memberships m
+            WHERE tenant_id=:tenant AND id=:member AND role='admin' AND EXISTS(
+                SELECT 1 FROM sw.workspace_grants g WHERE g.tenant_id=m.tenant_id AND g.member_id=m.id
+                AND g.workspace_id=:workspace) FOR UPDATE
+        """),
+                params,
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise HTTPException(403, "无权管理此项目。")
+        projects = dict(row["web_projects"])
+        settings = dict(projects.get(workspace, {}))
+        if settings.get("delivery") != "direct":
+            return
+        settings.pop("_direct_revision", None)
+        settings["delivery"] = "isolated"
+        projects[workspace] = settings
+        history = [
+            {
+                "revision": row["web_revision"] + 1,
+                "time": int(time.time()),
+                "workspace": workspace,
+                "revoked": True,
+                "changes": {"delivery": "isolated"},
+            },
+            *row["web_history"][:29],
+        ]
+        conn.execute(
+            text("""
+            UPDATE sw.memberships SET web_projects=CAST(:projects AS jsonb),web_history=CAST(:history AS jsonb),
+            web_revision=web_revision+1 WHERE tenant_id=:tenant AND id=:member
+        """),
+            {**params, "projects": json.dumps(projects), "history": json.dumps(history)},
+        )
 
 
 def key_action(
@@ -378,8 +507,19 @@ def key_action(
         """),
             {
                 **who,
-                "history": json.dumps(row["web_history"] if change.action=="test" else [
-                    {"revision":change.revision+1,"time":int(time.time()),"service":service,"action":change.action}, *row["web_history"][:29]]),
+                "history": json.dumps(
+                    row["web_history"]
+                    if change.action == "test"
+                    else [
+                        {
+                            "revision": change.revision + 1,
+                            "time": int(time.time()),
+                            "service": service,
+                            "action": change.action,
+                        },
+                        *row["web_history"][:29],
+                    ]
+                ),
                 "keys": json.dumps(keys),
                 "probe": json.dumps(probe),
                 "increment": int(change.action != "test"),
@@ -420,9 +560,11 @@ def describe(
     workspace: str | None = None,
 ) -> JSONDict:
     row = read(engine, tenant, member)
+    defaults = stored(row["web_preferences"])
+    overrides = project_fields(row["web_projects"].get(workspace, {})) if workspace else {}
     row = scoped_row(row, workspace)
     personal = row["web_secrets"]
-    prefs = Preferences.model_validate(row["web_preferences"])
+    prefs = stored(row["web_preferences"])
     models, default = catalog_payload(provider, available_providers=enabled | set(personal))
     shared = set(enabled)
     if WebDeploymentSettings.from_env().tavily_enabled:
@@ -431,7 +573,9 @@ def describe(
         latest = (
             conn.execute(
                 text("""
-            SELECT r.mode,e.event->'payload' AS actual
+            SELECT r.mode,e.event->'payload' AS actual,
+              (SELECT event->'payload'->'details'->'direct_lsp' FROM sw.events
+               WHERE run_id=r.id AND event->>'type'='run.receipt' ORDER BY seq DESC LIMIT 1) AS direct_lsp
             FROM sw.runs r JOIN LATERAL (
               SELECT event FROM sw.events WHERE tenant_id=r.tenant_id AND run_id=r.id
                 AND event->>'type'='run.settings' AND event->'payload'->>'purpose'='agent'
@@ -459,13 +603,21 @@ def describe(
             "executor": boundary.get("backend"),
             "network": boundary.get("network"),
             "mode": latest["mode"],
+            "direct_lsp": latest["direct_lsp"],
             "revision": actual.get("preferences", {}).get("revision"),
             "harness": {k: fields[k] for k in WebHarnessSettings.model_fields if k in fields},
         }
     return {
         "revision": row["web_revision"],
         "preferences": prefs.model_dump(),
-        "history":[entry for entry in row.get("web_history", []) if entry.get("workspace")==workspace],
+        "invalid_models": invalid_models(prefs),
+        "personal_defaults": defaults.model_dump(),
+        "project_fields": sorted(overrides),
+        "history": [
+            restore_options(entry, defaults, workspace)
+            for entry in row.get("web_history", [])
+            if entry.get("workspace") == workspace
+        ],
         "overridden": bool(row.get("workspace")),
         "deployment": WebHarnessSettings.from_env().model_dump(),
         "builtin": WebHarnessSettings().model_dump(),
