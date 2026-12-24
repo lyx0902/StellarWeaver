@@ -24,6 +24,33 @@ Invoke-RestMethod 'http://127.0.0.1:8787/readyz'
 - **排查日志与停机**：`docker compose @dc logs --tail 80 api worker executor writer migrate`；`docker compose @dc stop` 停服并保留数据卷。
 - **记录镜像版本**：构建前设置 `SW_WEB_BUILD_REVISION` 可将修订号写入运行收据。
 
+### Docker Compose 四层配置与构建构件
+
+工作台部署文件统一放在 `deploy/` 下，由 **4 份按层叠加的 Compose 文件**、**1 份多阶段 `Dockerfile`** 与 **1 份首启角色初始化脚本**组成。各层遵循“底座 → 应用 → 团队隔离 → 本机覆盖”依次覆写，避免把本机调试端口或宿主机写权限带入团队部署。
+
+#### 1. 四层 Compose 文件叠加关系
+
+| 叠加顺序 | 文件 | 职责与核心覆写 |
+| --- | --- | --- |
+| **1（底座）** | [compose.yaml](../deploy/compose.yaml) | 仅定义 `db`（`postgres:17`）与 `postgres_data` 卷，挂载 [init-role.sh](../deploy/init-role.sh) 首次初始化应用角色；默认仅绑定回环 `127.0.0.1:${SW_PG_PORT:-55432}:5432`。 |
+| **2（应用）** | [compose.workbench.yaml](../deploy/compose.workbench.yaml) | 引入 `migrate`、`api`、`worker` 与 `workbench_state` 卷（支持 `SW_WORKBENCH_EXTERNAL_VOLUMES=true` 复用旧卷），集中透传 `x-runtime` 内置开关；**密钥分离**：模型与搜索 API Key 仅入 `worker`，`api` 只接收 `*_ENABLED` 布尔标记；发布 `127.0.0.1:${SW_WORKBENCH_PORT:-8787}:8765`。 |
+| **3（隔离）** | [compose.g5.yaml](../deploy/compose.g5.yaml) | ① 以 `db.ports: !reset []` 取消数据库宿主机端口暴露；② 只读挂载成员清单 `/config/members.json` 并配置 OIDC；③ 新增独立 `executor` 服务（持 `/var/run/docker.sock`、入口 `stellarweaver.web.broker`）；④ 创建 **`execution` 内部断网网络**（`internal: true`），`executor` 仅入 `execution`，由 `worker` 桥接 `[default, execution]`（默认并发槽 `SW_G5_EXECUTOR_SLOTS=2`）并强制只读挂载 `/workspaces/project`。 |
+| **4（本机）** | [compose.g5-local.yaml](../deploy/compose.g5-local.yaml) | ① 以 `db.ports: !override` 在 `127.0.0.1:${SW_PG_PORT:-55434}:5432` 重新开放本机调试端口；② 只读挂载多项目根 `/projects`、共享 Skills（`/installed-skills/*`）与实验报告目录 `/local-experiment`；③ 在 **`profiles: ["writeback"]`** 下定义可选 `writer` 服务与 `writeback_recovery` 卷，仅显式启用该 profile 时才挂载可写 `/projects`。 |
+
+> **常见启动组合**：仅启 PostgreSQL 开发测试用 **①**；团队 OIDC 正式部署用 **①+②+③**；本机常规只读/隔离开发用 **①+②+③+④**（默认 5 服务）；本机启用隔离写回或直接编辑在四文件基础上加 `COMPOSE_PROFILES=writeback`（启用全部 6 服务）。所有宿主机 bind 挂载均声明 `create_host_path: false`，防止路径误填时 Docker 静默创建空目录。各容器的网络、凭据与内核加固矩阵见 [ARCHITECTURE.md](ARCHITECTURE.md#本机-compose-进程拓扑6-服务)。
+
+#### 2. `deploy/Dockerfile` 多阶段目标与 `init-role.sh`
+
+[deploy/Dockerfile](../deploy/Dockerfile) 先构建 4 个共享基础阶段——`frontend`（Node 22 编译 React 静态产物）、`lsp-node`（锁定 `typescript@5.8.3` 与 `typescript-language-server@4.3.3`）、`docker-cli`（仅提取 `docker:28-cli` 客户端二进制）与 `python-runtime`（`python:3.12-slim-bookworm` + `git` + `ripgrep` + `uv==0.9.7` 锁定依赖）——再派生出 **3 个按职责隔离的最终构建目标**：
+
+| 构建目标 | 对应服务 / 用途 | 预装内容与最小权限剪裁 |
+| --- | --- | --- |
+| `workbench` | `api`、`worker`、`migrate`、`writer` | 合并 `frontend` 静态资源（`/app/static`）、Node + TS LSP、`basedpyright==1.29.1` 与后端源码，入口 `python -m stellarweaver.web`；**不含 `docker` CLI**。 |
+| `isolated-worker` | `executor` | 仅在 `workbench` 基础上拷入 `/usr/local/bin/docker`，配合 `/var/run/docker.sock` 与内部令牌拉起并清理一次性断网验证容器。 |
+| `verification` | 隔离验证沙箱镜像（`SW_RUNNER_IMAGE`） | 基于 `python-runtime` 额外安装 `verification` 依赖组（`pytest`、`pytest-asyncio`、`ruff`），不带前端与 `docker` CLI；容器内 `/app/.venv/bin` 已在 `PATH` 中。 |
+
+- **[deploy/init-role.sh](../deploy/init-role.sh)**：仅在全新空 `postgres_data` 卷首次启动时由官方 Postgres 入口脚本执行一次，使用 `SW_PG_APP_PASSWORD` 创建最小权限应用角色 `stellarweaver_app`（`NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`），与仅用于迁移的管理员角色 `stellarweaver_admin` 严格分离。
+
 ### 新机器首次配置
 
 先准备 Docker Desktop（Linux 容器）、`docker pull python:3.12-slim-bookworm` 与至少一个有已提交 `HEAD` 的 Git 项目，然后在仓库根创建 `.env`、`.stellarweaver/workbench.compose.env` 与 `.stellarweaver/workbench.members.json`：

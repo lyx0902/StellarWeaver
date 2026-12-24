@@ -12,7 +12,7 @@
 | --- | --- |
 | **工作区与受保护路径** | 内置工具将相对路径解析至规范化工作区根，校验符号链接/越界目标，并过滤运行状态目录与受保护配置（如 `.env`、`stellarweaver.toml` 及实际加载的凭据/策略/扩展文件）。写入前复检目标身份与 `expected_sha256`。 |
 | **CLI 工作区配置隔离** | `exec`、`chat`、`resume` 默认忽略目标工作区内的 `stellarweaver.toml` 并提示被忽略项；仅在用户显式传 `--config` 或 `--trust-workspace` 时采纳该工作区配置及对应扩展信任范围。 |
-| **Web 进程与目录隔离** | 本机 Compose 中，`api` 与 `worker` 仅**只读挂载**宿主项目目录；隔离任务修改落在状态卷的私有 Git worktree；`executor` 持有 Docker Socket，拉起**断网、只读根文件系统、非 root、资源受限**的一次性验证容器；可选 `writer` 服务独立挂载可写项目根与 `writeback_recovery` 恢复卷，但**不持有 Docker Socket、模型 API 密钥或个人凭据加密主密钥**。 |
+| **Web 进程与目录隔离** | 本机 Compose 中，`api` 与 `worker` 仅**只读挂载**宿主项目目录；隔离任务修改落在状态卷的私有 Git worktree；`executor` 仅位于内部断网网络 `execution` 并持有 Docker Socket，拉起**断网、只读根文件系统、非 root、资源受限**的一次性验证容器；可选 `writer` 服务独立挂载可写项目根与 `writeback_recovery` 恢复卷（以 `read_only`、`cap_drop: ALL` 与 `noexec` `/tmp` 运行），**不持有 Docker Socket、模型 API 密钥或个人凭据加密主密钥**。完整容器网络、挂载与加固矩阵见 [ARCHITECTURE.md](ARCHITECTURE.md#本机-compose-进程拓扑6-服务)。 |
 | **外发搜索与扩展交接** | `ds_search`、`google_search`、`tav_search` 走统一外发防护：公开查询按 L0 放行，疑似项目相对路径按 L2 逐次审批，命中凭据或本机绝对路径规则按 L3 硬拒绝。CLI 本地 stdio MCP 需可信配置与独立授权，禁止传入匹配凭据规则的环境变量。 |
 | **技能目录与信任** | Web 共享技能目录由服务端只读挂载；项目内 `.stellarweaver/skills` 默认关闭，须由成员按工作区显式授权。用户手动选定的技能版本在执行前按 SHA-256 复核；技能正文仍属不可信输入，不提升任何工具权限。 |
 | **Web 多租户与审批** | PostgreSQL 17 张业务表强制 RLS + 应用层 `workspace_grants` 与线程归属校验。审批记录绑定租户、运行、操作规范化 SHA-256 指纹与有效期，由 Worker 原子消费一次。 |

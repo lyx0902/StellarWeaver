@@ -68,13 +68,31 @@ flowchart TB
 
 ### 本机 Compose 进程拓扑（6 服务）
 
-| 服务 | 职责与核心隔离边界 |
-| --- | --- |
-| `db` / `migrate` | `postgres:17` 持久化数据；`migrate` 以管理员角色执行 Alembic 迁移（当前最新 `g19_direct`）后退出。 |
-| `api` | 托管 React 静态资源，提供 `/api/v1/*` REST、SSE 与 `/healthz`、`/readyz`、`/metrics`；只读挂载项目目录、状态卷与技能/实验目录；持有个人凭据加密主密钥但不持有部署级模型 API Key。 |
-| `worker` | 轮转领取队列任务，维护 `/state` 下的隔离 worktree 与归档，调用在线模型与 LSP，提交结果与运行收据；只读挂载宿主项目目录，无 Docker Socket。 |
-| `executor` | 接收带内部凭据和内容摘要缓存（`SnapshotCache`）的工作区快照及登记命令摘要，持有 Docker Socket 拉起断网一次性验证容器并回收残留容器。 |
-| `writer`（可选 profile） | 仅用于可信本机开发环境，挂载可写项目根、只读状态卷与独立 `writeback_recovery` 卷，按数据库批准意图执行普通写回、历史交付与直接编辑落盘；无 Docker Socket、模型密钥或个人凭据主密钥。 |
+整个 Web 工作台按「**最小权限、职责拆开**」的原则分成 6 个容器协作运行：一条常规任务的大致流转是 **浏览器 → `api` 入队 → `db` 存状态 → `worker` 跑模型与编辑隔离 worktree → `executor` 起断网容器跑测试 →（可选）`writer` 落盘回原项目**（`migrate` 仅在启动时升级一次表结构后退出）。
+
+| 服务 | 角色定位 | 具体做什么 | 为什么拆成独立容器 |
+| --- | --- | --- | --- |
+| `db` | **状态与队列中枢** | 运行 `postgres:17`，集中保存账号、项目授权、个人/项目偏好与加密密钥、线程消息、任务队列（`run_jobs`）、审批记录、事件流与 Token 用量，并依靠 17 张表强制 RLS 做租户隔离。 | 作为统一事实来源，让 `api`、`worker`、`writer` 通过数据库事务异步协作；页面刷新或应用容器重启都不会丢状态。 |
+| `migrate` | **一次性库表升级器** | 每次启动等待 `db` 就绪后，以高权限管理员角色自动执行 Alembic 迁移（当前最新 `g19_direct`），将数据库结构升到最新版本后立即退出。 | 把改表所需的管理员权限与日常运行彻底剥离；其他常驻服务只拿受 RLS 约束的普通应用账号。 |
+| `api` | **前台网关与界面服务** | 托管打包好的 React 前端页面，处理登录认证、设置保存、提交/取消任务、审批确认与报告下载，并通过 SSE 把运行进度实时推回浏览器；同时提供 `/healthz`、`/readyz`、`/metrics`。 | 只做轻量的接口校验与流式推送，不跑长耗时模型推理、不改代码、不接触部署级模型 API Key，避免前端访问与后台执行互相拖慢。 |
+| `worker` | **后台大脑与 Agent 执行者** | 轮询领取排队任务，在 `/state` 卷为每个线程维护独立 Git worktree 与输出归档，驱动共享 `Agent` 主循环调用在线模型、检索代码、执行写后语法/LSP 诊断、等待审批并写入运行收据。 | 承接长耗时推理与隔离编辑；只读挂载宿主机源码且没有 Docker Socket，即使出现异常操作也无法直接改坏原项目或逃逸容器。 |
+| `executor` | **断网测试沙箱调度器** | 接收 `worker` 经内容缓存（`SnapshotCache`）传来的工作区增量快照和允许运行的验证命令，利用 Docker Socket 拉起**无网络、非 root**的一次性验证容器跑测试，回传日志与退出码后立刻销毁容器。 | 整个栈中**唯一**接触 Docker Socket 的服务，被关在无外网的 `execution` 内部网络里，拿不到数据库密码、模型密钥和宿主机项目目录，把“运行不可信代码”的风险锁死在最内层。 |
+| `writer`（可选） | **本机原项目安全写盘器** | 默认不启动；仅本机显式开启 `writeback` profile 后运行，严格按数据库已批准意图把隔离结果写回原项目、执行历史文件交付或受控直接编辑，并在写盘前自动把原文件备份到 `/recovery` 卷。 | 把“写入宿主机真实项目目录”这项高危权限从 `api` 和 `worker` 中单独抽离：容器自身以只读根文件系统 + 零 Linux 能力运行，且完全隔离模型密钥、凭据主密钥与 Docker Socket。 |
+
+#### 容器网络、挂载、凭据与加固隔离矩阵
+
+四层 Compose 文件叠加顺序与 `Dockerfile` 多阶段构建目标详见 [USAGE.md](USAGE.md#docker-compose-四层配置与构建构件)；6 个服务在运行期的网络、目录挂载、敏感凭据与内核加固边界如下：
+
+| 服务 | 镜像 Target | 网络归属 | 宿主机 / 卷挂载 | 持有的敏感凭据与能力 | 容器加固与生命周期 |
+| --- | --- | --- | --- | --- | --- |
+| `db` | `postgres:17` | `default` | `postgres_data`（读写）、`init-role.sh`（只读） | DB 管理员与应用密码 | `pg_isready` 探活；`g5` 关闭宿主机端口，`g5-local` 仅回环开放 `55434` |
+| `migrate` | `workbench` | `default` | 无宿主机挂载 | 仅 `SW_PG_ADMIN_PASSWORD` | 一次性任务，`depends_on: db (healthy)`，迁移完退出 |
+| `api` | `workbench` | `default` | `/workspaces/project`、`/projects`、`/state`、Skills、实验目录（**全部只读**） | `SW_PG_APP_PASSWORD`、`SW_WORKBENCH_SETTINGS_KEY`、OIDC 密钥（**无模型 Key、无 Docker Socket**） | `no-new-privileges:true`；仅回环 `127.0.0.1:8787`；`/healthz` 探针 |
+| `worker` | `workbench` | `default` + **`execution`** | `/workspaces/project`、`/projects`、Skills（只读）、`/state`（**读写**） | `SW_PG_APP_PASSWORD`、模型与搜索 API Key、`SW_G5_EXECUTOR_TOKEN`（**无 Docker Socket**） | `no-new-privileges:true`、`init: true`、`stop_grace_period: 45s`、进程探活 |
+| `executor` | `isolated-worker` | **仅 `execution`（`internal: true`，无外网）** | `/var/run/docker.sock`（**无项目目录、无 `/state` 卷**） | `SW_G5_EXECUTOR_TOKEN`、Docker Socket（**无 DB 密码、无模型 Key**） | `no-new-privileges:true`、`init: true`、`stop_grace_period: 45s`、`:8766/healthz` |
+| `writer`（可选） | `workbench`（`writeback` profile） | `default` | `/projects`（**读写**）、`/state`（只读）、`writeback_recovery:/recovery`（读写） | 仅 `SW_PG_APP_PASSWORD`、`SW_G5_LOCAL_OWNER_ID`（**无模型 Key、无凭据主密钥、无 Docker Socket**） | **`read_only: true`、`cap_drop: ["ALL"]`、`no-new-privileges:true`、`tmpfs /tmp (128m, noexec, nosuid, nodev)`** |
+
+> 所有宿主机 bind 挂载均声明 `create_host_path: false`，避免配置路径错误时静默生成空目录。
 
 ---
 
