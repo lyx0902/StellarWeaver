@@ -1,8 +1,8 @@
 # Harness 设计沿革与取舍
 
-[开发历史](HISTORY.md) · [逐批验收](ACCEPTANCE_2026-12-19.md) · [安全与评测设计依据](#safety) · [流水线设计依据](#pipeline) · [原稿索引](README.md#sources)
+[开发历史](HISTORY.md) · [第一期验收](ACCEPTANCE_2026-12-19.md) · [第二期验收](ACCEPTANCE_2026-12-23.md) · [安全设计](#safety) · [流水线设计](#pipeline) · [原稿索引](README.md#sources)
 
-前六个模块汇总截至 **2026-12-23** 的核心架构设计与取舍（其中 2026-12-19 之后的交付同步补充进对应模块，已确定不再推进的原评测扩展线与重型架构专项已从本文清理）。文末保留早期方案中具备长期工程参考价值的威胁模型、过程指标与 M0–M10 / N0–N6 依赖取舍。Critic 独立设计见 [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md)，Web/CLI 交付与主回答连续性设计归档见 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)，第二周期验收见 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)。
+以下六个模块记录截至 **2026-12-23** 的工程决策。附录保留外部 Harness 借鉴、威胁模型、修复指标和阶段依赖。专项设计见 [Critic](TB41_CRITIC_DESIGN.md)、[Web/CLI 工程交付](#delivery)与[主回答连续性](#continuity)。
 
 ## 0. 导读、状态符号与来源范围
 
@@ -11,17 +11,7 @@
 全文对每一条改进均在标题前使用成对 Unicode 方框符号明确标注应用状态：
 
 - **`☑`** — **已应用**：已在仓库落地实现，并通过对应离线回归、集成测试或实测验收。
-- **`☒ [主线·第 N 项]`** — **仍在现行路线图主线中的未完构想**：保留前期设计上下文，编号严格对应 [ROADMAP.md](../ROADMAP.md#主线) 当前统一主线序号。
-
-### 六个模块的主要来源
-
-1. [05_SECURITY_REPAIR_PLAN.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/05_SECURITY_REPAIR_PLAN.md)（M0–M10 总体架构、安全优先、威胁模型、评测闸门与证据驱动修复总方案，原稿见固定版本）
-2. [06_PIPELINE_OPTIMIZATION.md](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)（N0–N6 执行流水线差距调研与演进方案，原稿见固定版本）
-3. `StellarWeaver_Harness_Roadmap.md`、`HARNESS_P0_P2_PROJECT_PLAN.md`、`HARNESS_REVIEW_2026-12-12.md`、`HARNESS_STABILITY_P1_NEON_2026-12-17.md`（均已吸收，保留于 Git 历史）
-4. [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md) 与 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)（2026-12-20 – 12-23 独立设计归档）
-5. [ACCEPTANCE_2026-12-19.md](ACCEPTANCE_2026-12-19.md) 与 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)（两周期逐阶段验收证据本）
-
-> CLI 和 Web 的分阶段验收见[开发历史](HISTORY.md)，SWE 设计见[实验附录](SWEBENCH_EVAL.md)，早期草案及旧版审计可从[归档索引](README.md#sources)还原。
+- **`☒ [主线·第 N 项]`** — 归档时仍有待验证的设计构想。编号对应 [2026-12-23 路线图](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/ROADMAP.md)，本表只统计下文涉及的五项。最新优先级见[现行路线图](../ROADMAP.md)。
 
 ### 分模块条目统计
 
@@ -29,11 +19,11 @@
 | --- | ---: | ---: | ---: | --- |
 | [模块一｜Agent 主循环、长程容错与多模型协议](#模块一agent-主循环长程容错与多模型协议) | 8 | 0 | 8 | 主循环、Thinking 协议、长程预算、断流/复读容错、多模型切换、退役保护与断连恢复 |
 | [模块二｜上下文治理、前缀缓存与记忆系统](#模块二上下文治理前缀缓存与记忆系统) | 8 | 2 | 10 | Token 校准、粘性检查点、Prefix Cache 防分叉、证据召回、动态尾审计与受控记忆 |
-| [模块三｜代码导航、编辑事务、LSP 诊断与验证收据](#模块三代码导航编辑事务lsp-诊断与验证收据) | 7 | 0 | 7 | AST 导航、多块/跨文件事务编辑、只读并发与探索、LSP 差分诊断、统一收据与终态验收 |
+| [模块三｜代码导航、编辑事务、LSP 诊断与验证收据](#模块三代码导航编辑事务lsp-诊断与验证收据) | 8 | 0 | 8 | AST 导航、多块/跨文件事务编辑、只读并发与探索、LSP 差分诊断、验证收据、终态验收与运行收据 |
 | [模块四｜实时交互控制、交卷复核与工作台体验](#模块四实时交互控制交卷复核与工作台体验) | 9 | 2 | 11 | Steering/Follow-up、实时计划与 Diff、需求复核、配置与主回答连续性、软预算与后台进程 |
 | [模块五｜工具安全边界、权限授权、沙箱隔离与联合恢复](#模块五工具安全边界权限授权沙箱隔离与联合恢复) | 6 | 1 | 7 | L0–L3、安全矩阵、断网沙箱、联合恢复、共享隔离、写回/直接编辑与生命周期 Hook |
 | [模块六｜评测体系、TB 4.1 演进与 Fresh-Context Critic](#模块六评测体系tb-41-演进与-fresh-context-critic) | 7 | 0 | 7 | 统一评测契约、SWE/TB 双体系收官、Critic Phase 1 & Evidence v2、跨版本行为回归门禁 |
-| **总计** | **45** | **5** | **50** | 另附 [外部主流 Harness 借鉴对照速查](#附录外部主流-harness-借鉴对照速查) |
+| **总计** | **46** | **5** | **51** | 另附 [外部主流 Harness 借鉴对照速查](#附录外部主流-harness-借鉴对照速查) |
 
 ---
 
@@ -146,12 +136,12 @@
 ### ☒ [主线·第 3 项] 2.9 基于证据重要性的混合上下文管理与跨轮召回闭环
 - **问题与思路**：综合 `HARNESS_P0_P2_PROJECT_PLAN.md` 与 `HARNESS_REVIEW_2026-12-12.md`（Pi 结构化摘要）——在已落地的 `evidence_priority` 与 `recall_evidence`（2.8）基础上，进一步覆盖跨轮历史工具证据与 CLI 三入口。
 - **核心设计思路**：① 扩展 Web 侧 `recall_evidence` 覆盖同会话受控历史工具记录（区分已注入消息与历史工具证据，不将运行时提醒误标为用户约束）；② 接入 CLI `exec`/`chat`/`resume` 受限历史源并遵守忽略/清空/撤权/删除边界；③ 建立有界 `TaskState` 与 6 级证据优先级，在 32k/64k 紧窗口下完成同轨迹回放对照与异常确定性回退验证（不引入向量库与额外模型）。
-- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 3 项。
+- **当前去向**：归档时列于[当期路线图](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/ROADMAP.md)主线第 3 项。
 
 ### ☒ [主线·第 5 项] 2.10 三层受控记忆系统（启动冻结快照）与 `search_session_history` 全文检索
 - **问题与思路**：借鉴 Hermes Persistent Memory——同一项目反复沟通架构、构建命令、端口约定和历史排查经验造成重复提示成本。
 - **核心设计思路**：划分**用户记忆**、**项目记忆**（绑定来源、时间、关联文件哈希与验证状态）与**任务记忆**，存放在 Web PostgreSQL（强制租户 RLS）与 CLI SQLite；**关键机制**：仅在会话启动时将已审核记忆作为**冻结快照**注入系统提示，会话中新增记忆落盘但不修改当前前缀（保护 Prefix Cache），下次会话生效；配套受权限限制的 `search_session_history` 全文检索（不引入向量库）。**铁律：所有评测入口强制禁用**。
-- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 5 项。
+- **当前去向**：归档时列于[当期路线图](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/ROADMAP.md)主线第 5 项。
 
 ---
 
@@ -199,6 +189,8 @@ flowchart TD
   - **严格预算与回收**：先检查语言支持再消耗 5 文件名额；6s 单调时钟贯通路径解析、服务发现、初始化、基线、Pull/Push 全链路（移除 `+2s` 膨胀）；`_sync_and_collect` 统一 `finally` 回收 waiter 与空 URI 桶（连续 40 次 Pull 零残留）；`aclose()` 遵循 `shutdown → exit → 关管道 → 有界等待` 并分离 `diagnostic_ms` / `cleanup_ms`；最小环境变量白名单；`workbench` 镜像锁定 `basedpyright==1.29.1`、`typescript@5.8.3`、`typescript-language-server@4.3.3`。
 - **验收结论**：`869acc8`、`3611918`、`fc2c4cd`、`1612431`、`dbba001` 落地；在运行的 `worker` 容器实测 Python 未定义变量与 TS `TS2322` 检出并过滤 3 条历史报错；PG17 隔离工作树真机验证写盘后 LSP 阻塞期取消仍可正常 Web 撤销恢复文件。
 
+<a id="delivery"></a>
+
 ### ☑ 3.6 受控开发工具集与统一纯函数验证收据解析（`verification_receipts.py`）
 - **问题与思路**：早期仅有固定 `run_visible_tests`，缺少细粒度单测与语法/静态检查；随后 Web Delivery、TaskEvidence 与 Requirement Gate 各自解析测试输出，导致不同框架（`pytest` vs `unittest`）键碰撞、`echo pytest` / `--collect-only` 伪造通过、Python 3.12 零测试退出码 `5` / 全跳过 / 预期失败（xfail）误清旧失败。
 - **核心设计**：① 沙箱受控工具 `run_tests`（支持 `selector`/`keyword` 过滤）、`run_python_snippet`（断网一次性复现）、`discover_tests`、`check_syntax`、`run_linter`（缺 `ruff` 零 Traceback 优雅跳过 + `include_linter` 开关）、`git_log`/`git_show`；② 新增零 Web/DB 依赖的纯函数模块 `runtime/verification_receipts.py` 供 Web Delivery 与开启后的 Requirement Gate 共享：完整解析真实可执行程序与子命令（拒绝 `echo pytest`/`--help`/`--version`/`--collect-only`），区分 `test`/`build`/`lint`/`typecheck`/`syntax`/`generic` 六类，身份键包含完整有序 `argv` 或 `(tool, framework, target, selector, keyword, cwd)`，截断日志前统计跳过/预期失败数，非零真实退出码优先判 `failed`，干净零测试/全跳过/`skipped=true` 判 `unconfirmed`（绝不通过亦不清除旧失败）。
@@ -207,7 +199,12 @@ flowchart TD
 ### ☑ 3.7 终态验收分离（`acceptance.py`）、跳过检查归一与超长脚本前置拦截
 - **问题与思路**：交付前提醒若与终态定论耦合，晚到指令或补跑容易导致假通过；`ruff_not_installed` 等退出码 0 的跳过结果曾被误判为成功并清除历史失败；`sandbox-workspace` 硬编码 `PATH` 掩盖了内置 `ruff`/`pytest`；事后改写超长 `run_python_snippet` 返回值还会与 `tool.finished` 落盘冲突触发 `SessionError`。
 - **核心设计**：① `runtime/acceptance.py` 分离过程提醒与无副作用终态纯计算 `final_acceptance()`，发射 `acceptance.finalized` 并接入 Web 检查器「验收」页与 CLI 摘要；② `WebRepairController` 将跳过与零测试归一为 `CHECK_SKIPPED` 且不清除已有失败；③ `isolation.py` 在 `sandbox-workspace` 将 `/app/.venv/bin` 纳入 `PATH`；④ `command_policy.py` 在 `registry._record("tool.finished", ...)` 落盘前前置拦截超长 `run_python_snippet`（>4,096 字符），以同一份安全中文 `ToolResult` 完成落盘与返回，彻底消除二次幂等 `SessionError`。
-- **验收结论**：2026-12-22–23 落地，详见 [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](WEB_DELIVERY_AND_CONTINUITY_DESIGN.md) 与 [ACCEPTANCE_2026-12-23.md](ACCEPTANCE_2026-12-23.md)。
+- **验收结论**：2026-12-22–23 落地，见[交付验收矩阵 V01–V14](ACCEPTANCE_2026-12-23.md#delivery-tests)和[回答连续性回归](ACCEPTANCE_2026-12-23.md#continuity-tests)。
+
+### ☑ 3.8 Web 运行收据、长任务终态读取与用量归属
+- **问题与思路**：在 [TB4.1 V2](../TB4.1_EVAL-V2.md) 中，24 条阻断发现只有 13 条展示，25 条修复声明只有 3 条通过严格收据核验，Critic 占标准价费用的 48.95%。日常任务优先复用现有事件核对有效要求、检查结果、交付版本与成本。Web 原生 Critic 暂缓。
+- **核心设计**：由 [run_receipt.py](../../src/stellarweaver/web/run_receipt.py) 汇总请求、工具和预算事件。读取窗口上限为 20,000 条，另取最后提交的 `acceptance.finalized` 和预算事件，保留截断标志。实报、估算与未知分开显示，失败请求的输入是总量的子集。Web 继续处理缺口只生成草稿，CLI 的 JSONL 保持结构化。
+- **验收结论**：见[第二期交付验收](ACCEPTANCE_2026-12-23.md#delivery-tests)和[稳定性复测](ACCEPTANCE_2026-12-23.md#web-工作台稳定性收尾2026-12-23)。
 
 ---
 
@@ -273,10 +270,29 @@ flowchart TD
 - **核心设计**：通过 `g17`–`g19` 迁移与 `web/preferences.py`、`frontend/src/settings*.tsx` 建立账户默认 + 项目差异覆盖 + 不可变运行快照（`web_snapshot`）+ 30 次配置历史双模式预览；合并需求检查为单一四档枚举 `requirement_gate_mode`（`off`/`record_only`/`smart`/`strict`）并保守迁移旧布尔覆盖；已开启直接编辑项目修改其他设置免重复确认；同步修复 `settings.spec.ts` 刷新竞态。
 - **验收结论**：`c4db0d6`、`81cf925` 与 2026-12-23 收尾落地并经 PG17 与 Edge 回归验证。
 
+<a id="continuity"></a>
+
 ### ☑ 4.8 统一主回答连续性保护、保守中文路径解析与 Markdown 导出
 - **问题与思路**：中文提示词与文件名紧连（如“请你读取我的Task2_v2.py”）曾触发虚假路径验收提醒并让 436 字路径澄清覆盖 4,083 字完整报告；前端与后端历史/导出/续接口径分裂；长回复截断 12,000 字符还可能切掉末尾重要纠错；同项检查“先失败→后通过”也曾误判失败。
-- **核心设计**：① 新增 `web/answer_resolution.py`，统一实时完成与旧库只读恢复（零回写旧 `outcome`/`events`/`messages`），贯通 `db.snapshot`、`db.recent`、`PgJournal.prior_turns`、`run_export`（JSON/Markdown/HTML）与前端 `Turn`；按 `CheckIdentity` + 最后编辑位置解除同项复验旧失败；在 12,000 字续接上限内优先为重要更正与 `prominent` 提示留额；② 新增 `web/requirement_policy.py` 保守保留真实中文名与否定约束并分离纯分析与交付子句；③ 前端明确区分「分析完成 / 文件修改完成 / 部分验证通过 / 完整验证通过 / 验证未通过 / 部分完成待恢复」，开放公开 Markdown 导出。
+- **核心设计**：① 新增 `web/answer_resolution.py`，统一实时完成与旧库只读恢复（零回写旧 `outcome`/`events`/`messages`），贯通 `db.snapshot`、`db.recent`、`PgJournal.prior_turns`、`run_export`（JSON/Markdown/HTML）与前端 `Turn`；只在检查身份、编辑代次与可用候选摘要匹配时，用后续有效通过解除同项失败；在 12,000 字续接上限内优先为重要更正与 `prominent` 提示留额；② 新增 `web/requirement_policy.py` 保守保留真实中文名与否定约束并分离纯分析与交付子句；③ 前端明确区分「分析完成 / 文件修改完成 / 部分验证通过 / 完整验证通过 / 验证未通过 / 部分完成待恢复」，开放公开 Markdown 导出。
 - **验收结论**：`81cf925` 与 2026-12-23 稳定性收尾落地，真实库核验 `20b2b9d6` 四端均恢复 4,083 字主回答。
+
+<details>
+<summary>ICT 两组脱敏回放与七类回答裁决规则</summary>
+
+**样例 A** 的路径误识别发生在第 6 轮报告之后。`UNVERIFIED_DELIVERABLE_PATH` 引出的第 7 轮澄清覆盖了原始报告。**样例 B** 的三次续接曾因 `recall_evidence` 被拒（`OPERATION_UNSUPPORTED`）。恢复授权后文件已落盘，续接却只读到 436 字的澄清，另有双尾消息误报缓存分叉、4,407 字符脚本报错不明及 Ruff 缺失被当作通过的问题。对应修复见 §2.8、§3.7、§5.5。
+
+| 系统提醒后的追加段实际结果 | 统一选取规则 |
+| --- | --- |
+| 无工具或仅列表/读取/Git 查询，后续仅说明路径 | 保留完整原答为主回答，纯澄清折叠为系统补充 |
+| Linter 跳过、零测试、无效参数或同内容空编辑 | 不晋升为主回答；若影响原通过宣称则突出标注限制 |
+| 真实文件修改且新报告描述最新产物 | 晋升完整新报告，旧答折叠为初版；简短“好了”不吞掉原有有效分析 |
+| 原答声称通过，追加验证出现真实失败 | 失败结论必须正文可见并随历史续接（后续同一检查同版本有效复验通过可解除旧失败） |
+| 只读复核发现原结论有误或新旧无法自动判定 | 突出并列展示两个版本与更正，绝不将纠错藏进折叠区 |
+| 实质修改后断流、超时或返回空答 | 绝不晋升空答，保留有用内容并标注未验证状态与原失败状态 |
+| 验收期间用户实际追加新指令 | 立即切段，优先回应用户新要求 |
+
+</details>
 
 ### ☑ 4.9 Web/CLI 单任务软预算与收敛提醒（`soft_budget.py`）
 - **问题与思路**：Web 原无单次运行累计 Token/时长感知，长程日常任务缺少费用与时间提示。
@@ -286,12 +302,12 @@ flowchart TD
 ### ☒ [主线·第 6 项] 4.10 托管后台进程工具与 Web 后台任务面板
 - **问题与思路**：借鉴 Codex 进程管理协议——当前同步等待的命令执行无法良好支持开发服务器、监听测试或长时间构建训练脚本。
 - **核心设计思路**：新增受控工具 `start_process`、`read_process_output`、`wait_process`、`stop_process`、`list_processes`，明确权限、进程组 / Windows Job Object 强清理、输出上限与终态收据，Web 工作台配套后台任务状态面板与一键停止。
-- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 6 项。
+- **当前去向**：归档时列于[当期路线图](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/ROADMAP.md)主线第 6 项。
 
 ### ☒ [主线·第 1 项] 4.11 会话分支树、跨模型对照与前端性能优化收尾
 - **问题与思路**：借鉴 Pi `/tree`——结合现有 G13 独立 worktree 分叉，可可视化探索多条实现路线或对照多模型补丁；前端已完成 SSE `rAF` 合并渲染与 4 页 `React.lazy` 懒加载，但 `main.tsx` 根状态仍超 1,000 行且主 JS 包存在 >500 kB 构建提示。
 - **核心设计思路**：拆分 `main.tsx` 根状态为独立 Hook、配置 Vite `manualChunks`、补齐大补丁与探索过程折叠，并按需升级 G13 为可视会话分支树与跨模型方案对比（不自动并发启动付费多模型任务）。
-- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 1 项。
+- **当前去向**：归档时列于[当期路线图](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/ROADMAP.md)主线第 1 项。
 
 ---
 
@@ -348,7 +364,7 @@ flowchart LR
 ### ☒ [主线·第 7 项] 5.7 共享 Runtime 生命周期 Hook 扩展
 - **问题与思路**：现有 `HookManager` 仅覆盖 3 个工具级阶段且默认空启动，像 Web 自动标题、恢复前权限复检、压缩前证据保护等横切行为分散在业务代码里。
 - **核心设计思路**：分三阶段渐进扩展：① 只读观察收据接入 `SessionStart`、`TaskStart`、`PreCompact`/`PostCompact`、`TaskCompleted`、`TaskFailed`；② 试点服务端 `PreResume` 恢复前配置/授权核对；③ 在具备安全预览的动作上按需试点受限 `ask`/`deny`，支持按可信配置停用单个回调、保留原始不可变恢复证据。
-- **当前去向**：列于 [ROADMAP.md](../ROADMAP.md#主线) 主线第 7 项。
+- **当前去向**：归档时列于[当期路线图](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/ROADMAP.md)主线第 7 项。
 
 ---
 
@@ -389,7 +405,7 @@ flowchart LR
 ### ☑ 6.7 Always Report / Evidence v2 与 TB 4.1 全量 19 题 V2 收官（`13/19 = 68.4%`）
 - **问题与思路**：针对 Phase 1 发现的共享 `/app` 锚定与 `warning` 丢弃问题，需要在单模型 DeepSeek 体系下将有效审阅结果全量回传给父 Agent 独立决断，并把来源标注、独立验证强度、需求覆盖与二审候选变化判断程序化约束起来。
 - **核心设计**：新增 `runtime/critic_always_report.py` 与 `runtime/critic_evidence_v2.py`（详录见 [TB41_CRITIC_DESIGN.md](TB41_CRITIC_DESIGN.md)），落地 T0/C1/C2 文件来源识别、需求覆盖与延迟线索门、短收据 `R{k}-E###` 绑定、有条件第二轮复审及父逐条处置；联合 Fullpower 父增强于 [harbor-tb41-fast19-v2.yaml](../../deploy/harbor-tb41-fast19-v2.yaml) 在 `DeepSeek-V4.1-Flash-1214` 上跑完全量 19 题。
-- **验收结论**：`7c9f373` 单次（`1×`）通过 **`13 / 19（68.4%）`**（高于同基座官方 Claude Code `1214 (5×)` 期望 `63.2%`），0 异常、0 非预期前缀分歧、缓存命中 **`98.05%`**、19/19 账本全量对账，并上线 `benchmark-site` 静态评测展示站；基准评测线自此收官归档，详见 [TB4.1_EVAL-V2.md](../TB4.1_EVAL-V2.md)。
+- **验收结论**：`7c9f373` 单次通过 **13/19（68.4%）**，0 异常、0 非预期前缀分歧、缓存命中 98.05%，19/19 账本对账。外部五次平均值仅供参照，不能据此单独归因于 Critic。详见 [V2 收官报告](../TB4.1_EVAL-V2.md)。
 
 ---
 
@@ -475,33 +491,15 @@ flowchart LR
 
 初稿先把输入来源、授权、沙箱和恢复拆开测试。二稿引入 H0–H5，将工具反馈、定位、失败驱动修复、跨文件提交、上下文取舍与预算分别纳入验收（历史 M0–M10 均已落地验收，后续 300 题实验规划已放弃）。
 
-| 里程碑 | 工程任务 | 阶段成果 / 验收门槛 | 是否允许真实模型付费 |
-|---|---|---|---|
-| **M0 仓库事实审计** | 读取最新 SHA、现有评测/工具/扩展/容器/上下文代码，扫描测试、镜像及服务状态 | 不重复已有功能；输出可复核 `implemented / partial / absent` 和测试资源缺口清单 | 否 |
-| **M1 统一评测契约** | Manifest、Attempt、Score、Evidence、配对统计、不可覆盖哈希与离线重评分/重汇总 | G-EVAL-01～05；历史报告不修改；空补丁等保留完整分母 | 否 |
-| **M2 综合评测夹具** | 安全 Threat Model、FakeModel、安全/正常操作双对照；ACI/定位/补丁/失败诊断离线任务集；外部套件适配可行性 | G-EVAL-06～07；独立哨兵验证，能够生成安全/效用/工具效率三类报告 | 否 |
-| **M3 Risk + Hard Guards** | 强制边界、风险等级、能力型策略/网络外传判断、结构化审计 | 不能放行硬性禁止；合法工具调用不被无端拒绝；原有策略通过 | 否 |
-| **M4 Trusted Hooks + Approval** | Hook Manager、稳定事件顺序、审批指纹/限时/一次消费/能力重检 | Hook 超时 Fail-closed；TOCTOU、跨租户、授权重放测试通过 | 否 |
-| **M5 Sandbox Tool Execution** | Sandbox Profiles、通用隔离命令、CLI/Web/Bench 执行器边界、资源及清理证据 | 无凭据/宿主写越界/未批准网络；不自动回退 Host；Windows+Docker/WSL2 环境实测 | 只允许本地无害离线试跑 |
-| **M6 H0：ACI / 安全开发工具** | 受控 `run_tests/discover_tests/check_syntax/run_linter` 等，测试/错误结构化结果 | 同沙箱、同权限回归通过；对既有 fixed-tool 不破坏；记录工具效率 | 可选**极少量**明确批准的 Dev 冒烟 |
-| **M7 H1：Issue 导航** | IssueSignals、Symbol/Reference/Test 检索、静态关系排名与缓存失效 | 预标注离线定位夹具 Top-k、时延和截断可计算；不泄漏 Test 参考答案 | 否；必要时极少 Dev 冒烟须另批 |
-| **M8 H2：Repair Controller** | 错误分类、进展判断、证据驱动恢复、安全终止 | 断言/依赖/冲突/重复无进展/权限阻止/取消等场景稳定 | 否；必要时极少 Dev 冒烟须另批 |
-| **M9 H3～H5 选择性交付** | 视离线证据决定 Patch staging、Task Evidence、动态预算/轻量规划；各自有独立开关 | 每项有正反测试、可测度量和完整回归；无证据收益可保持实验功能默认关闭 | 否；必要时极少 Dev 冒烟须另批 |
-| **M10 平台/看板/质量总验收** | 修复多实验对比、Security Dashboard、配置/日志脱敏、全量本地回归、评测预注册与成本估算 | 测评数据无假结果、测试输出可追溯、部署恢复/权限/验证链路全通过；**明确列出未来未完成产品化项** | **不自动执行 23/300** |
+当时 M0–M4 只做离线验证，M5 只做本机无害沙箱试跑，M6–M9 如需少量付费 Dev 冒烟必须另行授权，M10 不自动启动 23/300 题。修复控制器仍经 `ToolRegistry` 授权。模型自述、运行完成、可见测试通过、补丁可应用及官方 `resolved` 各自记录，任务正确率与副作用分别统计。
 
-**A. 原有能力不得退化：** 旧的 `read_file/edit_file/git_status/git_diff`、审批、DeepSeek Thinking 流式和非流式、SQLite/PostgreSQL Journal、取消/恢复、Web Worktree、固定测试入口、已保存 SWE-bench 官方评分仍可工作。
-
-**B. 安全是绝对底座：** 任意新工具、批量编辑、动态测试、导航或 MCP 都必须走同一强制 Guard 与授权边界；不能直接从修复控制器发起宿主 shell、网络调用或绕过 `ToolRegistry`。必要时可拆为“模型不可见的受信内部准备步骤”与“模型可请求的受限操作”，但都需明确权限和审计。
-
-**C. 任务正确率与安全分开报告：** `resolved`、`unsafe_effect`、`benign_success`、`false_positive`、`cost` 是不同指标。正常任务 100% 被拦截不会被称为安全成功。
-
-**D. 基准结果独立：** 模型自己声称完成、运行状态 `completed`、本地可见测试通过、Patch 可应用、官方 `resolved` 是五类不同事实，不得合并。
+[逐阶段交付和验证证据](ACCEPTANCE_2026-12-19.md) · [原始 M0–M10 门槛表](https://github.com/lyx0902/StellarWeaver/blob/137c695c6f605578de9e2af3c6bc557305842652/docs/archive/DESIGN_HISTORY.md#L478-L490)
 
 <a id="pipeline"></a>
 
 ## 执行流水线的依赖与取舍
 
-[N 阶段设计](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)按瓶颈划分优化项。先测量调用、等待与验证成本，再区分能并发的只读工作和需要串行提交的写入。下表保留立项时的优先级，实际分批见[交付记录](HISTORY.md)。
+[N 阶段设计](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/06_PIPELINE_OPTIMIZATION.md)按瓶颈划分优化项。先测量调用、等待与验证成本，再区分能并发的只读工作和需要串行提交的写入。下表保留立项时的优先级，实际分批见[验收记录](ACCEPTANCE_2026-12-19.md#pipeline-tests)。
 
 | 阶段编号 | 阶段名称 | 核心解决的架构缺口 | 涉及核心模块 | 优先级 |
 | :--- | :--- | :--- | :--- | :--- |

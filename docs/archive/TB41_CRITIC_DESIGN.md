@@ -1,6 +1,6 @@
 # Terminal-Bench 4.1 的独立审查与 Evidence v2
 
-2026-12-19 至 12-21 · [V1 方案与回归矩阵](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_ALWAYS_REPORT_PLAN.md) · [小试后设计及故障注入](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md) · [离线验收](ACCEPTANCE_2026-12-23.md) · [Fast19 V2 实测报告](../TB4.1_EVAL-V2.md)
+2026-12-19 至 12-21 · [V1 方案与回归矩阵](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_ALWAYS_REPORT_PLAN.md) · [小试后设计及故障注入](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/TB41_CRITIC_POST_PILOT_IMPLEMENTATION_PLAN.md) · [离线验收](ACCEPTANCE_2026-12-23.md#critic-v1) · [Fast19 V2 实测报告](../TB4.1_EVAL-V2.md)
 
 **审查结论、是否允许投递、主 Agent 是否采纳、最终是否通过是四个独立问题。** 先按来源和候选身份核实证据，再决定报告能否送达。主 Agent 保留修改决定权，官方 Verifier 独立判分。本档案以三题小试为分界，分别标注初版的约束、二版的设计和实际观察。本文所列检查项用于复核设计，实测范围以运行记录为准。
 
@@ -29,7 +29,7 @@ Critic 在独立上下文中从公开任务和实际交付物开始。主 Agent 
 
 ### 三题小试之后的边界修正
 
-以下五项记录了基线 `066ae5c` 暴露的缺口与当时制定的修正标准。实施后的复审补充了空清单、路径别名、父目录链接与异常计时的检查，详见[实际验收](ACCEPTANCE_2026-12-23.md#新周期实施与验收记录2026-12-20-起)。
+以下五项记录了基线 `066ae5c` 暴露的缺口与当时制定的修正标准。实施后的复审补充了空清单、路径别名、父目录链接与异常计时的检查，详见[实际验收](ACCEPTANCE_2026-12-23.md#critic-v2)。
 
 #### 路径角色与授权范围
 
@@ -137,7 +137,7 @@ Critic 在独立上下文中从公开任务和实际交付物开始。主 Agent 
 
 ## 4. 三题小试暴露的缺口
 
-[三题配置](../../deploy/archive/harbor-tb41-pilot3-always-report.yaml)沿用初版模型和预算，隔离输出目录。首次运行通过 2/3，运行提交为 `066ae5c`。下面保留当时的观察以及由此产生的设计要求。[原始复盘](TB4.1_EVAL.md#54-always-report全结果回传--条件二审3-题真实模型小试归档2026-12-20)
+[三题配置](../../deploy/archive/harbor-tb41-pilot3-always-report.yaml)沿用初版模型和预算，隔离输出目录。提交 `066ae5c` 的观察与设计要求如下。[原始复盘](TB4.1_EVAL.md#54-always-report全结果回传--条件二审3-题真实模型小试归档2026-12-20)
 
 | 已核实观察 | 可得结论与下一步 |
 |---|---|
@@ -312,10 +312,10 @@ Critic 在独立上下文中从公开任务和实际交付物开始。主 Agent 
 
 ## 8. 收官证据与解释边界
 
-Fast19 V2 获得 **13/19**，Harbor 异常为 0。19 次 R1、8 次 R2 共 27 轮。26 轮允许投递，全部注入并收到主 Agent 响应。另有一份报告因工作区审计无法确认而被拦截。26 轮正常提交和 26 轮允许投递的成员不同。
+[Fast19 V2 逐题报告](../TB4.1_EVAL-V2.md)记录了 13/19、零 Harbor 异常和 27 轮审查（19 次 R1、8 次 R2）。解读时要区分三件事。
 
-- **展示覆盖**。68 条发现中有 66 条进入处置账本，44 条实际展示。报告送达率不能代替发现展示率。
-- **正反案例**。HOF 有三条通过严格校验的修复收据。Cargo 在已审版本未改变的情况下仍有八项官方检查失败。独立上下文不能消除共同的需求误读。
-- **可比性**。批级 `critic_batch_comparison_valid=false`，保留官方得分和审计失败两项事实。相对首轮多通过 8 题，同时更换了模型版本和主链路配置，不能据此给 Critic 单独归因。
+- **提交与送达**。正常提交和获准投递各 26 轮，成员不同。工作区审计无法确认时会拦截。获准的 26 轮均有父响应，但 68 条发现中 66 条进入账本，实际展示 44 条。
+- **修复与通过**。HOF 有三条严格修复收据。Cargo 的已审版本未变，仍有八项官方检查失败。独立上下文无法排除共同误读。
+- **比较条件**。`critic_batch_comparison_valid=false`。保留官方得分与审计失败两项事实。模型和主链路同时变化，无法把净增 8 题归因于 Critic。
 
-[逐题证据与限制](../TB4.1_EVAL-V2.md) · [配置与复现说明](../EVALUATION.md) · [现行路线图](../ROADMAP.md)
+[离线验证和重放](ACCEPTANCE_2026-12-23.md#critic-v2) · [运行器与复现](../EVALUATION.md)

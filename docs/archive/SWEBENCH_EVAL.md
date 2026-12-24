@@ -2,7 +2,7 @@
 
 > **实验日期**：2026-11-24 ~ 2026-11-25  
 > **评测产物目录**：`SWEBenchLite_Eval/runs/dev-full-{marshmallow,pydicom,astroid,pvlib,sqlfluff,pyvista}/`  
-> **Web 工作台合同报告**：`.validation/workbench-experiment/reports/dev-full-{marshmallow,pydicom,astroid,pvlib,sqlfluff,pyvista}.json`  
+> **本机制品**　附录列出六份合同报告文件名，均位于 `.validation/workbench-experiment/reports/`，不随 Git 仓库分发。
 > **数据口径说明**：本文所有指标、实例 ID、报错堆栈与轨迹细节均严格提取自本次 6 批次实跑产物（`manifest.json`、`run-settings.json`、`agent-report.json`、`session.sqlite3`、`candidate.patch`、`scorer.json`、`test_output.txt`）及工作区源码。
 
 Web 工作台的实验记录将这 6 份报告合并为「SWE Bench Lite全量试验」，统一展示 `dev` 23 题的结果与官方原始通过率 **9/23（39.1%）**，并保留各批次冻结配置和逐题证据。下文的 **9/15（60.0%）** 使用额外的环境故障归因。
@@ -37,8 +37,8 @@ Web 工作台的实验记录将这 6 份报告合并为「SWE Bench Lite全量�
 | 总输入 Token（Input） | **19,913,835**（~19.91M） | 23 题合计（均摊 865,819 / 题） |
 | 总缓存命中 Token（Cache Hit） | **17,258,493**（~17.26M） | 精确值由 23 题 `session.sqlite3` 中所有 `model.completed` 事件汇总得出（注：合同报告中 3 题因含 1 次 `model.failed` 重试被记为 `incomplete`，详见第 6 节） |
 | 总输出 Token（Output） | **386,007**（~0.39M） | 23 题合计（均摊 16,783 / 题） |
-| 平均 Prefix Cache 命中率 | **86.67%** | 合同报告完整上报的 20/23 题均值为 **87.43%**；全量 23 题从 `session.sqlite3` 精确汇总为 **86.67%** |
-| 总费用与单题平均费用（闲时） | **¥4.54**（均摊 **¥0.20 / 题**） | 按 DeepSeek-Flash 闲时单价精确核算：Cache Hit `¥0.02/M`（¥0.345）+ Cache Miss `2,655,342` × `¥1.00/M`（¥2.655）+ Output `¥4.00/M`（¥1.544） |
+| 全量 Prefix Cache 命中率 | **86.67%** | 合同报告完整上报的 20/23 题均值为 **87.43%**；全量 23 题从 `session.sqlite3` 精确汇总为 **86.67%** |
+| 按闲时单价估算的总费用与单题均值 | **¥4.54**（均摊 **¥0.20 / 题**） | 按 DeepSeek-Flash 闲时单价精确核算：Cache Hit `¥0.02/M`（¥0.345）+ Cache Miss `2,655,342` × `¥1.00/M`（¥2.655）+ Output `¥4.00/M`（¥1.544） |
 | 单题耗时（平均 / 中位 / 最大） | **194.5s / 148.7s / 477.6s** | 总 Agent 求解耗时 **74.6 分钟**（最大耗时 `sqlfluff-1733`，占 600s 上限的 79.6%） |
 | 模型轮次（平均 / 中位 / 最大） | **18.8 / 18.0 / 29 轮** | 最大轮次 `astroid-1333`（29 轮） |
 | 工具调用次数（平均 / 中位 / 最大） | **25.6 / 25.0 / 40 次** | 最大调用 `astroid-1333`（40 次，占 80 次上限的 50%） |
@@ -236,8 +236,7 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
 
 1. **只读并发（`parallel_read_tools`）全面生效**：
    - 全量 23 题中 **23/23 题**均触发了同轮并行只读工具调用（单题并行轮次 3~13 轮，单轮最高并发 2~3 个只读调用），其中 9 道通过题的并行轮次占总轮次比例达 **30%~45%**（如 `astroid-1333` 12 轮、`sqlfluff-1733` 9 轮），显著压缩了定位阶段的串行延迟。
-2. **`sticky_context_checkpoint` 与 Prefix Cache 效率极高**：
-   - 全量 23 题实测 Prefix Cache 命中率高达 **86.67%**，使总输入高达 19.91M Token 的全量 `dev` 评测实际闲时花费仅 **¥4.54**（单题均摊 ¥0.20）。
+2. **长任务中的缓存与压缩**（全批用量与计价见第 1 节）
    - `astroid-1333` 在 29 轮 / 2.16M 输入 Token 下命中率达 **92.7%**，仅花费 ¥0.314。
    - 唯一触发上下文压缩后通过的 `sqlfluff-1733` 在 R26 将上下文从约 149.5k Token 压缩至 94.7k Token（保留 `context.checkpoint`），全程仍维持 **87.1%** 缓存命中率并顺利通过官方测试，验证了 `sticky_context_checkpoint` 在长轨迹下的稳定性。
 3. **只读探索子 Agent（`ExplorationAgent` / `delegate_exploration`）全程零调用**：
@@ -249,20 +248,18 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
 
 ---
 
-## 6. 下一步改进清单（Action Items）与基准迁移建议
+## 6. 实验后的工程决策（2026-11-26 核对）
 
-### 6.1 按优先级排序的工程改造清单（含落地核对）
+### 6.1 从失败归因到后续改动
 
-> **核对说明（2026-11-26）**：下表 6 项由本次 `dev` 23 题归因沉淀的改造项均已随 Phase 1–3 与 TB 4.1 演进完成验证或按场景落地；SWE-bench Lite 本身不再推进 `test` 300 题或复跑调参，已于 `dev` 23 题收官归档。
-
-| 优先级 | 改造项 | 对应代码文件 | 实测依据与预期收益 | 落地状态与提交 |
-|---|---|---|---|---|
-| **P0 必改** | **`edit_file` 行尾自动兼容（LF ↔ CRLF）+ 本地预取锁定 `core.autocrlf=false`** | `src/stellarweaver/tools/files.py`<br>`src/stellarweaver/tools/staging.py`<br>`scripts/swebench_eval_helper.py` | 消除 `astroid-1196`（8 次失败）和 `astroid-1978`（2 次失败）的 `EDIT_NOT_FOUND` 摩擦；写回时保留文件原始行尾不污染 diff | **已落地**（Phase 1，`82d2f5c` / `4172913`） |
-| **P0 必改** | **修复 `swebench.py` 缓存命中统计误判 `incomplete`** | `src/stellarweaver/evals/swebench.py` | 原 `requests` 混入 `model.failed` 导致重试题丢失 `cached_input_tokens`；改为仅对 `model.completed` 汇总缓存命中并单列失败重试计数 | **已落地**（Phase 1，`82d2f5c` / `4172913`；TB 4.1 进一步升级为逐字段 v2 溯源 `c1da3b4`） |
-| **P1 建议** | **探测容器工具可用性，动态隐藏或降级 `run_linter`** | `src/stellarweaver/tools/development.py`<br>`src/stellarweaver/evals/swebench.py`<br>`src/stellarweaver/config.py` | 官方容器均无 `ruff` 导致每次 `run_linter` 报 Traceback；新增 `include_linter` 开关（无 `ruff` 镜像直接隐藏）及容器内无 Traceback 结构化跳过降级 | **已落地**（Phase 1，`82d2f5c` / `4172913`） |
-| **P1 建议** | **增加软性收敛复核（未解决测试失败提醒）** | `src/stellarweaver/runtime/loop.py`<br>`src/stellarweaver/runtime/task_evidence.py` | 在无硬性 `completion_gate` 下于最终提交前最多注入 1 次轻提醒（列出当前编辑指纹下未通过测试），避免带未解释失败草率交卷 | **已落地**（Phase 1 `soft_test_failure_reminder` `82d2f5c`；并在 TB 4.1 延伸为通用 `completion_evidence_reminder` `d4d2795`） |
-| **P2 观察** | **评估 `reasoning_effort: max` 在复杂推理题上的收益** | `src/stellarweaver/config.py`<br>`src/stellarweaver/evals/swebench.py` | 6 道有效失败题全部源自推理/需求判断而非 Harness 阻断；`prepare` CLI 补齐 `--reasoning-effort max` 并冻结 `long_horizon_deepseek_flash()` | **已落地**（Phase 2 `8a73c5c` 并在 TB 4.1 全面启用 `max`；SWE-bench Lite 已归档不再复跑） |
-| **P2 观察** | **观察 `delegate_exploration` 在大型仓库中的触发率** | `src/stellarweaver/runtime/exploration.py`<br>`src/stellarweaver/config.py` | `dev` 23 题 `0/23` 触发，继续保留给 Web / `swe-python`；而在面向单容器终端的 `terminal-minimal` Profile 中显式禁用以精简 Preamble 并保住 97%+ Prefix Cache | **已验证并按场景取舍**（`195a0f8` `terminal-minimal` 禁用，Web/`swe-python` 保留） |
+| 当时优先级 | 实跑观察 | 处理与提交 |
+|---|---|---|
+| P0 | `astroid-1196`、`astroid-1978` 分别出现 8 次、2 次编辑失败 | `82d2f5c` / `4172913` 兼容 CRLF，预取时固定 `core.autocrlf=false`。 |
+| P0 | 重试会使三题的缓存统计被标为不完整 | 同批改为汇总 `model.completed`，失败重试单列。TB4.1 在 `c1da3b4` 增加逐字段溯源。 |
+| P1 | 官方镜像缺少 Ruff | 同批引入 `include_linter` 与结构化跳过。 |
+| P1 | 交付时仍有失败检查 | `82d2f5c` 只提醒一次未解决失败，`d4d2795` 扩展到交卷证据。 |
+| P2 | 六道有效失败题暴露推理或需求判断问题 | `8a73c5c` 支持 `--reasoning-effort max` 与长程预设。SWE 未复跑，不能从本批推断提分。 |
+| P2 | 只读探索触发 0/23 | `195a0f8` 在 `terminal-minimal` 禁用，Web 与 `swe-python` 保留。 |
 
 ### 6.2 基准迁移决定与历史收官归档
 
@@ -278,19 +275,17 @@ ImportError: libGL.so.1: cannot open shared object file: No such file or directo
 
 按 6 个仓库分批执行（预算冻结：`--context-window-tokens 200000 --max-tool-calls 80 --max-wall-seconds 600 --max-input-tokens-total 3000000 --max-output-tokens-total 64000`），全部 6 批合同报告已发布至工作台看板并自动聚合为「SWE Bench Lite全量试验」，对应完整过程产物保留于 `SWEBenchLite_Eval/runs/dev-full-*/`：
 
-| 批次 | 仓库 | 计划题数 | 官方原始成绩 | 上游镜像异常 | 有效镜像成绩 | 工作台报告 |
+| 批次 | 仓库 | 计划题数 | 官方原始成绩 | 上游镜像异常 | 有效镜像成绩 | 本机报告文件名 |
 | --- | --- | :---: | :---: | :---: | :---: | --- |
-| Batch 1 | `marshmallow-code/marshmallow` | 2 | **2 / 2 (100%)** | 0 | **2 / 2 (100%)** | [dev-full-marshmallow.json](../../.validation/workbench-experiment/reports/dev-full-marshmallow.json) |
-| Batch 2 | `pydicom/pydicom` | 5 | **2 / 5 (40.0%)** | 2（pytest 8.3.5 破坏 nose `setup`） | **2 / 3 (66.7%)** | [dev-full-pydicom.json](../../.validation/workbench-experiment/reports/dev-full-pydicom.json) |
-| Batch 3 | `pylint-dev/astroid` | 5 | **3 / 5 (60.0%)** | 0 | **3 / 5 (60.0%)** | [dev-full-astroid.json](../../.validation/workbench-experiment/reports/dev-full-astroid.json) |
-| Batch 4 | `pvlib/pvlib-python` | 5 | **0 / 5 (0%)** | 5（NumPy 2.0 移除 `np.Inf` + 离线失败） | —（0 有效） | [dev-full-pvlib.json](../../.validation/workbench-experiment/reports/dev-full-pvlib.json) |
-| Batch 5 | `sqlfluff/sqlfluff` | 5 | **2 / 5 (40.0%)** | 0 | **2 / 5 (40.0%)** | [dev-full-sqlfluff.json](../../.validation/workbench-experiment/reports/dev-full-sqlfluff.json) |
-| Batch 6 | `pyvista/pyvista` | 1 | **0 / 1 (0%)** | 1（缺 `libGL.so.1` + 离线失败） | —（0 有效） | [dev-full-pyvista.json](../../.validation/workbench-experiment/reports/dev-full-pyvista.json) |
+| Batch 1 | `marshmallow-code/marshmallow` | 2 | **2 / 2 (100%)** | 0 | **2 / 2 (100%)** | `dev-full-marshmallow.json` |
+| Batch 2 | `pydicom/pydicom` | 5 | **2 / 5 (40.0%)** | 2（pytest 8.3.5 破坏 nose `setup`） | **2 / 3 (66.7%)** | `dev-full-pydicom.json` |
+| Batch 3 | `pylint-dev/astroid` | 5 | **3 / 5 (60.0%)** | 0 | **3 / 5 (60.0%)** | `dev-full-astroid.json` |
+| Batch 4 | `pvlib/pvlib-python` | 5 | **0 / 5 (0%)** | 5（NumPy 2.0 移除 `np.Inf` + 离线失败） | —（0 有效） | `dev-full-pvlib.json` |
+| Batch 5 | `sqlfluff/sqlfluff` | 5 | **2 / 5 (40.0%)** | 0 | **2 / 5 (40.0%)** | `dev-full-sqlfluff.json` |
+| Batch 6 | `pyvista/pyvista` | 1 | **0 / 1 (0%)** | 1（缺 `libGL.so.1` + 离线失败） | —（0 有效） | `dev-full-pyvista.json` |
 | **合计** | **全量 `dev`** | **23** | **9 / 23 (39.1%)** | **8（34.8%）** | **9 / 15 (60.0%)** | 有效口径 Wilson 95% CI `[35.7%, 80.2%]` |
 
 - **端到端稳定性**：**23/23 题全部 `model finished` 并产出合法 `valid_patch`**（0 空补丁、0 非法补丁、0 超时、0 Harness 误杀硬中断）；`pydicom-1413` 核心 `FAIL_TO_PASS` 实际已 **3/3 全过**，仅挂在官方镜像 `pytest 8.3.5` 的 2 个 nose `setup` 回归测试。
-- **精确用量与成本**（由 23 份 `session.sqlite3` 精确汇总，DeepSeek-Flash 闲时定价：命中 ¥0.02/1M、未命中 ¥1.00/1M、输出 ¥4.00/1M）：
-  - 总输入 `19,913,835`（~19.91M）、缓存命中 `17,258,493`（**86.67%** 命中率）、总输出 `386,007`（~0.39M）；
-  - 闲时实测总费用 **¥4.54**（均摊 **¥0.20 / 题**）；单题中位耗时 `148.7s`（均值 `194.5s`，总计 `74.6` 分钟）、中位轮次 `18` 轮。
+总输入、输出、缓存、耗时与费用统一见第 1 节。用量汇总自 23 份 `session.sqlite3`。
 
 > 历史参考：早期 3 题冒烟、Phase 2 试跑及原始 SWE-bench Lite 实验设计（含未执行的 `A0–B4` 消融与 `test` 300 题规划）均已退役清理；如需溯源，可通过 `git show 96a6725:docs/archive/03_SWEBENCH_PLAN.md` 或 [GitHub 固定版本](https://github.com/lyx0902/StellarWeaver/blob/96a67259bdb3eee12997b617196178dfec622318/docs/archive/03_SWEBENCH_PLAN.md) 查阅，批量评测器复现入口见 [EVALUATION.md](../EVALUATION.md#swe-bench-lite-批量评测体系已归档参考)。

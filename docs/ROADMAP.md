@@ -2,7 +2,7 @@
 
 > **当前基线（截至 2026-12-23）**：
 > - **日常产品与工程基座**：CLI M0–M5、Web 工作台 G0–G16（多模型切换 DeepSeek Flash / Gemini 4 Neon / Gemini Helium、退役模型保护、双引擎网页搜索、运行中补充与排队追问、LSP 写后诊断、实时计划与 1.5s 有界实时 Diff、个人与项目级设置、直接编辑与写回保护）、安全与联合恢复 P0.1–P0.2、全仓四域工程加固（`Retry-After` 防卡死、审批后写锁、SQLite 并发与中断恢复、SSRF/HTTPS 校验、SSE 自适应退避与 `rAF` 节流、路由懒加载、`/readyz`/`/metrics`、GitHub Actions CI）均已落地。
-> - **近期新增已销项交付（2026-12-22 – 2026-12-23）**：[Web/CLI 交付与连续性设计](archive/WEB_DELIVERY_AND_CONTINUITY_DESIGN.md) 中的交付 P0.1–P0.5（统一有效验证、终态验收面板与 CLI 摘要、运行收据增强、**单任务软预算与收敛提醒**）、主回答连续性 P0.1–P0.4 & P1.1–P1.5（共享隔离、统一主回答解析与历史只读恢复、保守中文路径与意图解析、单一四档需求完成检查、连续动态尾部缓存审计、跳过验证不清除失败、隔离容器 `PATH` 与 `run_python_snippet` 前置超长提示、真实能力交付引导）以及 12-23 稳定性收尾（模型等待计时、累计重试保护、失败本地执行摘要、Markdown 导出）均已完成验收并冻结本地稳定基线 `stable-e1fcc11be4fe`。
+> - **近期新增已销项交付（2026-12-22 – 2026-12-23）**：[Web/CLI 交付 P0.1–P0.5](archive/DESIGN_HISTORY.md#delivery)（统一有效验证、终态验收面板与 CLI 摘要、运行收据增强、**单任务软预算与收敛提醒**）、[主回答连续性 P0.1–P0.4 与 P1.1–P1.5](archive/DESIGN_HISTORY.md#continuity)（共享隔离、统一主回答解析与历史只读恢复、保守中文路径与意图解析、单一四档需求完成检查、连续动态尾部缓存审计、跳过验证不清除失败、隔离容器 `PATH` 与 `run_python_snippet` 前置超长提示、真实能力交付引导）以及 12-23 稳定性收尾（模型等待计时、累计重试保护、失败本地执行摘要、Markdown 导出）均已完成验收并冻结本地稳定基线 `stable-e1fcc11be4fe`。
 > - **评测体系收官归档**：SWE-bench Lite `dev` 23 题与 Terminal-Bench 4.1（`DeepSeek-V4.1-Flash-1214` Fullpower + `evidence_v2` 全量 19 题 `13 / 19 = 68.4%`，详见 [TB4.1_EVAL-V2.md](TB4.1_EVAL-V2.md)）已收官归档；跨版本离线回归门禁（`@pytest.mark.eval_regression`）作为静态防退化底线长期保留。全周期开发历史见 [HISTORY.md](archive/HISTORY.md)，第二周期验收记录见 [ACCEPTANCE_2026-12-23.md](archive/ACCEPTANCE_2026-12-23.md)。
 
 本文只维护**当前仍在推进序列中的主线事项**。原评测基准扩展与重型独立架构专项已收官或暂缓，统一收录于文末。
@@ -23,7 +23,7 @@
 | **6** | **P2** | **托管后台进程工具与 Web 后台面板** | 新增 `start_process`、`read_process_output`、`wait_process`、`stop_process`、`list_processes`，面向长耗时构建、测试监视器与本地服务；先行设计权限边界、进程组 / Windows Job Object 强清理、输出字节上限、中断恢复与终态收据，Web 侧配套后台任务状态面板与停止控制。 |
 | **7** | **P2** | **共享 Runtime 生命周期 Hook 扩展** | 在现有 `PreToolUse` / `PermissionRequest` / `PostToolUse` 之上分阶段扩展：① 先以只读观察收据接入 `SessionStart`、`TaskStart`、`PreCompact`/`PostCompact`、`TaskCompleted`、`TaskFailed`；② 试点服务端 `PreResume` 恢复前授权与配置核对；③ 最后在具备安全预览的动作上按需试点受限 `ask`/`deny`，保障异常前置回调零副作用且可按配置独立停用。 |
 
-相关产品与历史参考：[USAGE.md](USAGE.md) · [HISTORY.md](archive/HISTORY.md) · [ACCEPTANCE_2026-12-23.md](archive/ACCEPTANCE_2026-12-23.md) · [WEB_DELIVERY_AND_CONTINUITY_DESIGN.md](archive/WEB_DELIVERY_AND_CONTINUITY_DESIGN.md)。
+相关产品与历史参考：[USAGE.md](USAGE.md) · [HISTORY.md](archive/HISTORY.md) · [ACCEPTANCE_2026-12-23.md](archive/ACCEPTANCE_2026-12-23.md) · [设计沿革](archive/DESIGN_HISTORY.md)。
 
 ---
 

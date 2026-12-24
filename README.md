@@ -312,4 +312,4 @@ StellarWeaver/
 | [项目文档导航](docs/README.md) | 按使用、评测和开发任务选择阅读入口。 |
 | [使用与部署](docs/USAGE.md) · [架构](docs/ARCHITECTURE.md) · [数据库](docs/DATABASE.md) · [安全](docs/SECURITY.md) | 操作手册、运行时、持久化与权限边界。 |
 | [评测指南](docs/EVALUATION.md) · [TB 4.1 V2](docs/TB4.1_EVAL-V2.md) · [23 题档案](docs/TB4.1_SUBSET.md) | 离线回归门禁、复现协议与代表性评测成果。 |
-| [路线图](docs/ROADMAP.md) · [历史归档索引](docs/archive/README.md) | 统一主线方向、开发历史、两周期验收、Web/CLI 设计归档与已收官实验报告。 |
+| [路线图](docs/ROADMAP.md) · [历史归档索引](docs/archive/README.md) | 统一主线方向、开发历史、两周期验收、[设计沿革](docs/archive/DESIGN_HISTORY.md)与已收官实验报告。 |
