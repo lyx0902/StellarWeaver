@@ -6,19 +6,61 @@
 
 ## 一、快速开始与部署
 
-### v1.0.0 发行包
+### Windows 首次启动向导
 
-从 [GitHub Release](https://github.com/lyx0902/StellarWeaver/releases/tag/v1.0.0) 下载所需文件和 `SHA256SUMS`，对照 `Get-FileHash -Algorithm SHA256 <文件路径>` 的输出。建议在干净的 Python 3.12 环境安装。仓库开发继续使用 `uv sync --locked`，Web 工作台使用下方源码部署流程。
+v1.0.1 源码提供本机安装脚本。准备 Git for Windows 和已启动的 Docker Desktop（Linux 容器，Compose 2.24.4+），在全新源码根目录打开 Windows PowerShell 5.1 或 PowerShell 7。无需另装 Python、Node.js 和 PostgreSQL。首次构建需联网下载镜像与依赖。
+
+```powershell
+.\scripts\setup.ps1
+```
+
+执行策略阻止脚本时，先核实来源，可对本次运行使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1`。向导检查 Docker、端口、项目归属和路径，生成数据库密码、管理员 UUID、执行器令牌及凭据主密钥。浏览器打开后注册首个账号，选择已关联的项目并提交任务。
+
+| 模式 | 需要提供 | 默认行为 |
+| --- | --- | --- |
+| 1 离线体验 | 无 | 在 `.stellarweaver/examples/hello` 创建示例 Git 项目。模拟模型只用于验证流程，不调用外部模型。 |
+| 2 日常开发 | DeepSeek 或 Gemini、对应密钥和项目路径 | 在隔离工作树中修改，默认不开启宿主写入。 |
+| 3 增强开发 | 同上 | 另外构建并固定 verification 镜像 ID，开启开发工具、修复反馈与任务证据。项目额外依赖和验证命令按需配置。 |
+| 4 自定义 | 在线模型、密钥和项目，可选只读或增强工具 | 按需启用修改、写回、直接编辑。脚本参数支持用模拟模型测试自定义配置。 |
+
+**信任范围**　选择有初始提交的独立 Git 项目。其上级目录作为项目根挂载，建议使用专门存放可信项目的目录。开启写回后，Writer 对该根目录有写权限。直接编辑需同时启用写回，再在设置中按项目选择。向导只在新建的示例仓库创建首次提交。
+
+**凭据**　隐藏输入的模型密钥保存在本机 `.env`，部署配置和成员清单位于 `.stellarweaver/`。两个 env 文件含敏感明文，请限制访问，切勿提交或分享。另存 `SW_WORKBENCH_SETTINGS_KEY`，解密个人密钥依赖它。在线 Worker 首次启动需要部署级密钥。
+
+#### 快捷命令和多实例
+
+```powershell
+# 全新目录，无需填写模型或项目
+.\scripts\setup.ps1 -Mode Offline
+
+# 或在另一个独立源码目录配置在线模型，交互输入 API Key
+.\scripts\setup.ps1 -Mode Standard -Provider deepseek -ProjectPath 'D:\Projects\MyApp' -ProjectName swdev -WebPort 8788 -DbPort 55435
+
+# 日常使用，在对应目录执行
+.\scripts\status.ps1
+.\scripts\stop.ps1
+.\scripts\start.ps1 -OpenBrowser
+```
+
+- 模式参数为 `Offline`、`Standard`、`Enhanced`、`Custom`。可选 `-NoBrowser`、`-ReadOnly`、`-DevelopmentTools`、`-Writeback`。直接编辑须传 `-Writeback -DirectEdit`。不要把密钥明文写进命令行，自动化可用 `-ApiKey` 传 SecureString 变量。
+- 默认项目名 `stellarweaver`，Web 和数据库端口为 `8787`、`55434`。多实例要使用不同目录、项目名及端口。向导以 `SW_SETUP_PROJECT` 记录项目名，手动 Compose 命令的 `-p` 也需匹配。下方联合备份脚本仍限定默认项目及其既有前提。
+- 同名项目、端口占用或仅有部分配置时不会覆盖。遇到环境变量冲突，请在没有同名变量的会话中执行。手动部署沿用原配置。向导重跑复用原配置，忽略新模式与密钥。首次构建失败可修复网络后重试。
+- 启停脚本保留容器和卷，不热更新 env。更换供应商需同时修改 `.env` 和 `SW_WORKBENCH_PROVIDER`，核对项目和卷并排空任务后使用下面的 Compose 命令应用配置。`fake` 不会因填写密钥自动切换。
+- `status.ps1` 检查服务、健康与就绪端点，未就绪时返回非零。若有任务、待审批、待处理输入、写入或无法确认空闲，`stop.ps1` 拒绝停机。
+
+### v1.0.1 发行包
+
+从 [GitHub Release](https://github.com/lyx0902/StellarWeaver/releases/tag/v1.0.1) 下载所需文件和 `SHA256SUMS`，对照 `Get-FileHash -Algorithm SHA256 <文件路径>` 的输出。建议在干净的 Python 3.12 环境安装。仓库开发继续使用 `uv sync --locked`，Web 工作台使用下方源码部署流程。
 
 ```powershell
 uv venv --python 3.12
-uv pip install .\stellarweaver-1.0.0-py3-none-any.whl
+uv pip install .\stellarweaver-1.0.1-py3-none-any.whl
 .\.venv\Scripts\stellarweaver.exe --version
 .\.venv\Scripts\stellarweaver.exe doctor --offline
 .\.venv\Scripts\python.exe -m stellarweaver.demo
 ```
 
-离线演示使用临时 Git 仓库和模拟模型。完整仓库、Wheel 与源码包的用途及升级注意事项见 [发行说明](RELEASE_v1.0.0.md)。
+离线演示使用临时 Git 仓库和模拟模型。完整仓库、Wheel 与源码包的用途及升级注意事项见 [发行说明](RELEASE_v1.0.1.md)。
 
 ### 本机 Docker Compose 部署
 
@@ -80,14 +122,23 @@ Invoke-RestMethod 'http://127.0.0.1:8787/readyz'
 
 ### 新机器首次配置
 
-先准备 Docker Desktop（Linux 容器）、`docker pull python:3.12-slim-bookworm` 与至少一个有已提交 `HEAD` 的 Git 项目，然后在仓库根创建 `.env`、`.stellarweaver/workbench.compose.env` 与 `.stellarweaver/workbench.members.json`：
+手动部署请准备 Docker Desktop（Linux 容器）、`docker pull python:3.12-slim-bookworm` 与至少一个有已提交 HEAD 的 Git 项目。以下命令仅用于新装，不覆盖已有文件。
+
+```powershell
+[IO.Directory]::CreateDirectory("$PWD\.stellarweaver") | Out-Null
+[IO.File]::Copy("$PWD\.env.example", "$PWD\.env")
+[IO.File]::Copy("$PWD\deploy\workbench.compose.env.example", "$PWD\.stellarweaver\workbench.compose.env")
+[IO.File]::Copy("$PWD\deploy\workbench.members.json.example", "$PWD\.stellarweaver\workbench.members.json")
+```
+
+填写[部署模板](../deploy/workbench.compose.env.example)的密码、令牌及绝对路径，核对[成员模板](../deploy/workbench.members.json.example)的 UUID。内部令牌须为 32–128 个字母、数字、下划线或短横线。在线模式需同时指定供应商和对应密钥。最后使用上方[四层启动命令](#本机-docker-compose-部署)，首次构建加 `--build`。
 
 | 配置项 | 填写说明 |
 | --- | --- |
 | `SW_PG_ADMIN_PASSWORD` / `SW_PG_APP_PASSWORD` | 数据库管理员密码（供迁移）与应用角色密码（供日常运行）。 |
 | `SW_WORKBENCH_WORKSPACE` / `SW_WORKBENCH_PROJECTS_ROOT` | 初始 Git 项目绝对路径与允许浏览的上级目录（Windows 使用正斜杠，如 `D:/Projects`）。 |
 | `SW_WORKBENCH_PROVIDER` / `SW_WORKBENCH_REPAIR` | `fake` 仅离线；`deepseek` 或 `gemini` 决定默认在线模型。修复开关设为 `1` 时，可写项目开放 `auto` 和「修改」。 |
-| `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` / `TAVILY_API_KEY` | 在 `.env` 中配置；仅传入 `worker` 容器（`api` 只见可用性标记）。填入 `GEMINI_API_KEY` 即可启用 **Gemini 4 Neon** 与 **Gemini Helium**（默认走 Google AI Studio OpenAI 兼容端点，可用 `SW_WEB_GEMINI_BASE_URL` 覆写）。 |
+| `STELLARWEAVER_API_KEY` / `GEMINI_API_KEY` / `TAVILY_API_KEY` | 在 `.env` 中配置；仅传入 `worker` 容器（`api` 只见可用性标记）。填入 `GEMINI_API_KEY` 即可启用 **Gemini 4 Neon** 与 **Gemini Helium**（默认走 Google AI Studio OpenAI 兼容端点，可用 `SW_WEB_GEMINI_BASE_URL` 覆写）。 |
 | `SW_WEB_DEEPSEEK_THINKING` / `SW_WEB_DEEPSEEK_REASONING_EFFORT` / `SW_WEB_GEMINI_REASONING_EFFORT` | 默认思考档位：DeepSeek 默认 `enabled`/`high`（可选 `low`/`high`/`max`）；Gemini 默认 `high`（Neon 可选 `low`/`medium`/`high`/`xhigh`，Helium 另支持 `minimal`，选 `minimal` 时 Neon 自动回退 `low`）。 |
 | `SW_WORKBENCH_HTTPS_PROXY` | Worker 通过宿主机代理访问模型 API 时设置（如 `http://host.docker.internal:7890`）。 |
 | `SW_WEB_CONTEXT_WINDOW_TOKENS` | 新运行默认上下文窗口（默认 `200000`），提交时冻结。 |

@@ -8,6 +8,14 @@
 
 [核心能力](#核心能力) · [项目状态与代表性成果](#项目状态与代表性成果) · [工作原理](#工作原理) · [快速开始](#快速开始) · [数据库与部署](#数据库与部署) · [核心配置速查](#核心配置速查) · [任务管理与开发门禁](#任务管理与开发门禁) · [模块文档](#模块文档)
 
+## 三步体验 Web 工作台（Windows，v1.0.1 源码）
+
+1. 安装 Git，启动 Docker Desktop（Linux 容器，Compose 2.24.4+），下载本仓库并在根目录打开 PowerShell。
+2. 运行 `.\scripts\setup.ps1`，选「离线体验」自动创建示例项目，或选「日常开发」配置在线模型。首次构建需要联网，离线体验不调用模型服务。
+3. 浏览器打开后注册本机账号，选择项目，提交第一条任务。默认不写回原项目。
+
+日常使用可运行 `.\scripts\start.ps1`、`.\scripts\status.ps1` 和 `.\scripts\stop.ps1`。已有安装无需重新初始化。[向导与常见问题](docs/USAGE.md#windows-首次启动向导) · [手动配置](docs/USAGE.md#新机器首次配置) · [CLI 快速开始](#快速开始)
+
 ## 核心能力
 
 | 能力 | 实现方式 |
@@ -32,7 +40,7 @@ v1.0.0 的发布验收见[演进路线图](docs/ROADMAP.md#v100-发布前核对)
 | **Terminal-Bench 4.1 V1 与 Batch 1（归档）** | `DeepSeek-V4.1-Flash-1017` 首轮 19 题单次基线 `5/19（26.3%）`；经旁路前缀审计定位冗余与分叉后，Batch 1 在 7 近失 + 1 哨兵定点回归中将前缀分叉压至 **`397 → 0`**、缓存升至 **`98.90%`**、未缓存输入降 **`64.9%`**、总费降 **`11.7%`**。 | [TB 4.1 V1 报告](docs/archive/TB4.1_EVAL.md) · [23 题档案](docs/TB4.1_SUBSET.md) |
 | **SWE-bench Lite `dev`（归档）** | 全量 23 题产出合法补丁，官方原始通过 **`9 / 23（39.1%）`**，剔除 8 题上游镜像损坏后有效通过 **`9 / 15（60.0%）`**，缓存 `86.67%`、闲时均摊 ¥0.20/题；不再推进 `test` 300 题。 | [SWE-bench 报告](docs/archive/SWEBENCH_EVAL.md) |
 
-**v1.0.0** 面向个人本机部署。使用 CLI 可下载 [Wheel 与 SHA-256 清单](https://github.com/lyx0902/StellarWeaver/releases/tag/v1.0.0)，使用 Web 工作台请按标签源码部署。已有部署升级前建议完成[联合备份与隔离验证](docs/USAGE.md#本机备份与隔离验证)。详见[发行说明](docs/RELEASE_v1.0.0.md)和[演进路线图](docs/ROADMAP.md)。
+**v1.0.1** 面向个人本机部署。使用 CLI 可下载 [Wheel 与 SHA-256 清单](https://github.com/lyx0902/StellarWeaver/releases/tag/v1.0.1)，使用 Web 工作台请按标签源码部署。已有部署升级前建议完成[联合备份与隔离验证](docs/USAGE.md#本机备份与隔离验证)。详见[发行说明](docs/RELEASE_v1.0.1.md)和[演进路线图](docs/ROADMAP.md)。
 
 ## 工作原理
 
@@ -178,7 +186,7 @@ uv sync --locked
 
 ### 2. 配置服务
 
-使用在线模型时，将 [`.env.example`](.env.example) 复制为根目录 `.env`，填写 `STELLARWEAVER_API_KEY`（CLI）或 `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` / `TAVILY_API_KEY`（Web）。Web 初次部署还需准备 `.stellarweaver/workbench.compose.env` 与本机成员清单 `.stellarweaver/workbench.members.json`（用 `SW_WORKBENCH_PROVIDER=fake` 可完全离线启动）。 [首次部署配置与样例](docs/USAGE.md#新机器首次配置)
+在线使用 DeepSeek 时，CLI 与 Web 都读取 `.env` 的 `STELLARWEAVER_API_KEY`。Gemini 使用 `GEMINI_API_KEY`，搜索可选 `TAVILY_API_KEY`。Web 手动部署还需指定 `SW_WORKBENCH_PROVIDER=deepseek` 或 `gemini`，默认 `fake` 只使用模拟模型。[新机器首次配置](docs/USAGE.md#新机器首次配置)
 
 ### 3. 启动离线演示、工作台或 CLI
 
@@ -228,8 +236,8 @@ CLI 通过 `--config` 或 `--trust-workspace` 加载项目配置（模板见 [st
 
 | 配置项 | 默认或示例 | 作用 |
 | --- | --- | --- |
-| `[model].provider` / `SW_WORKBENCH_PROVIDER` | CLI `fake` / Web `deepseek` 或 `gemini` | 选择离线模型、DeepSeek、Gemini 或 Chat Completions 兼容端点。 |
-| `DEEPSEEK_API_KEY` / `GEMINI_API_KEY` / `TAVILY_API_KEY` | 存于 `.env`（仅入 `worker`） | 按密钥启用 DeepSeek Flash、Gemini 4 Neon / Helium 及三引擎网页搜索。 |
+| `[model].provider` / `SW_WORKBENCH_PROVIDER` | CLI `fake` / Web `fake` | 选择离线模型、DeepSeek、Gemini 或 Chat Completions 兼容端点。 |
+| `STELLARWEAVER_API_KEY` / `GEMINI_API_KEY` / `TAVILY_API_KEY` | 存于 `.env`（仅入 `worker`） | 按密钥启用 DeepSeek Flash、Gemini 4 Neon / Helium 及三引擎网页搜索。 |
 | `[model].thinking`、`reasoning_effort` | DeepSeek `enabled`/`high`；Gemini `high` | 控制原生思考强度（Web 对应 `SW_WEB_DEEPSEEK_*` / `SW_WEB_GEMINI_*`）。 |
 | `[model].context_window_tokens` / `SW_WEB_CONTEXT_WINDOW_TOKENS` | `200000` | 设置新运行上下文窗口，提交时冻结；长程评测预设支持 `512000`。 |
 | `[policy].preset` / `SW_WORKBENCH_REPAIR` | CLI `ask` / Web `0` 或 `1` | 控制 CLI 策略与 Web 是否开放项目修改（`auto` / 「修改」）。 |
