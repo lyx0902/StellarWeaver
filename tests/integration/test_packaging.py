@@ -16,6 +16,7 @@ def test_source_and_wheel_exclude_local_material_and_keep_runtime_resources(tmp_
     # VCS-independent selection is important: the developer checkout has no .git.
     files = {
         "README.md": "# Synthetic package\n",
+        "LICENSE": "Synthetic test fixture license\n",
         "src/stellarweaver/__init__.py": '__version__ = "0.1.0"\n',
         "src/stellarweaver/cli.py": "def app(): pass\n",
         "src/stellarweaver/evals/catalog.json": json.dumps([{"task_id": "B01"}]),
@@ -23,6 +24,12 @@ def test_source_and_wheel_exclude_local_material_and_keep_runtime_resources(tmp_
         "src/stellarweaver/evals/swebench_official.py": "# separate official grader\n",
         "tests/fixtures/mcp/server.py": "# MCP test server\n",
         "docs/ARCHITECTURE.md": "# Architecture\n",
+        "scripts/backup_workbench.ps1": "# backup\n",
+        "scripts/verify_workbench_backup.ps1": "# verify\n",
+        "scripts/workbench_backup.py": "# ops\n",
+        "scripts/verify_workbench_files.py": "# files\n",
+        "scripts/unrelated.key": "LOCAL_ONLY_KEY",
+        ".stellarweaver/workbench-backups/batch/database.dump.enc": "LOCAL_ONLY_BACKUP",
         ".env.example": "STELLARWEAVER_API_KEY=\n",
         ".env": "LOCAL_ONLY_TEST_CREDENTIAL=not-a-real-key\n",
         ".idea/workspace.xml": "LOCAL_ONLY_IDE_STATE",
@@ -64,6 +71,10 @@ def test_source_and_wheel_exclude_local_material_and_keep_runtime_resources(tmp_
         assert "src/stellarweaver/evals/swebench_official.py" in names
         assert "tests/fixtures/mcp/server.py" in names
         assert "docs/ARCHITECTURE.md" in names
+        assert "scripts/backup_workbench.ps1" in names
+        assert "scripts/verify_workbench_backup.ps1" in names
+        assert "scripts/workbench_backup.py" in names
+        assert "scripts/verify_workbench_files.py" in names
         for member in archive.getmembers():
             if member.isfile():
                 stream = archive.extractfile(member)
