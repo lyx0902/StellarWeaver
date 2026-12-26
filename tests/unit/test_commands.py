@@ -203,7 +203,13 @@ async def test_timeout_cleans_attached_child_process(tmp_path: Path) -> None:
 
 
 async def test_cancellation_cleans_attached_child_process(tmp_path: Path) -> None:
-    script = "import subprocess,sys,time; from pathlib import Path; p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); Path('child.pid').write_text(str(p.pid)); time.sleep(60)"
+    # The polling parent must only see the PID once the child has closed the file.
+    script = (
+        "import subprocess,sys,time; from pathlib import Path; "
+        "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+        "temp=Path('child.tmp'); temp.write_text(str(p.pid)); temp.rename('child.pid'); "
+        "time.sleep(60)"
+    )
     task = asyncio.create_task(execute_command([sys.executable, "-c", script], tmp_path))
     for _ in range(100):
         if (tmp_path / "child.pid").exists():
