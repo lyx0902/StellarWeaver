@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from rich.text import Text
 from typer.testing import CliRunner
 
+from stellarweaver import __version__
 from stellarweaver.cli import app
 from stellarweaver.config import ModelConfig
 from stellarweaver.domain import (
@@ -42,7 +44,9 @@ def test_json_events_round_trip_unicode_on_real_gbk_stdout(monkeypatch: pytest.M
 
 def test_help_and_version() -> None:
     assert runner.invoke(app, ["--help"]).exit_code == 0
-    assert "stellarweaver 0.1.0" in runner.invoke(app, ["--version"]).output
+    metadata = Path(__file__).parents[2] / "pyproject.toml"
+    assert tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]["version"] == __version__
+    assert runner.invoke(app, ["--version"]).output.strip() == f"stellarweaver {__version__}"
     assert runner.invoke(app, ["version"]).exit_code == 0
     assert "schema" in runner.invoke(app, ["version"]).output
     result = runner.invoke(app, ["exec", "--help"])

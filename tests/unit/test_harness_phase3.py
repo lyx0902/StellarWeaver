@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import inspect
 import json
 import sys
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from stellarweaver import __version__
 from stellarweaver.config import (
     AppConfig,
     ContextConfig,
@@ -59,6 +61,16 @@ from stellarweaver.tools.commands import (
 )
 from stellarweaver.tools.registry import ToolRegistry
 from stellarweaver.tools.terminal import TerminalExecResult, register_terminal_tools
+
+
+def test_source_tree_version_without_installed_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", missing)
+    assert terminal_bench._package_version() == __version__
+    assert terminal_bench._package_version("harbor") is None
+
 
 # ---------------------------------------------------------------------------
 # Task 3.1: Host non-interactive env injection, timeout bound, cleanup intact

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stellarweaver"
-version = "0.1.0"
+version = "1.0.0"
 description = "An explicit, verifiable command-line coding agent"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -71,7 +71,7 @@ include = [
 ]
 exclude = [
   "/.idea", "/.vscode", "/.vs", "/.agents", "/.codex", "/.aws",
-  "/.validation", "/.stellarweaver", "/docs/validation",
+  "/.validation", "/.stellarweaver", "/docs/validation", "/docs/interview-prep",
   "/frontend/node_modules", "/frontend/dist", "/frontend/test-results", "/frontend/playwright-report",
   "**/__pycache__", "**/*.pyc", "**/.pytest_cache", "**/.mypy_cache",
   "**/.ruff_cache", "**/.env", "**/.env.*", "!/.env.example",

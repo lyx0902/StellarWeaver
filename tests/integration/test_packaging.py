@@ -17,13 +17,16 @@ def test_source_and_wheel_exclude_local_material_and_keep_runtime_resources(tmp_
     files = {
         "README.md": "# Synthetic package\n",
         "LICENSE": "Synthetic test fixture license\n",
-        "src/stellarweaver/__init__.py": '__version__ = "0.1.0"\n',
+        "src/stellarweaver/__init__.py": (source_root / "src/stellarweaver/__init__.py").read_text(
+            encoding="utf-8"
+        ),
         "src/stellarweaver/cli.py": "def app(): pass\n",
         "src/stellarweaver/evals/catalog.json": json.dumps([{"task_id": "B01"}]),
         "src/stellarweaver/evals/swebench.py": "# SWE-bench worker\n",
         "src/stellarweaver/evals/swebench_official.py": "# separate official grader\n",
         "tests/fixtures/mcp/server.py": "# MCP test server\n",
         "docs/ARCHITECTURE.md": "# Architecture\n",
+        "docs/interview-prep/private.md": "LOCAL_ONLY_NOTES",
         "scripts/backup_workbench.ps1": "# backup\n",
         "scripts/verify_workbench_backup.ps1": "# verify\n",
         "scripts/workbench_backup.py": "# ops\n",

@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from stellarweaver import __version__
 from stellarweaver.cli import build_provider
 from stellarweaver.config import (
     AppConfig,
@@ -177,7 +178,7 @@ def _package_version(name: str = "stellarweaver") -> str | None:
     try:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
-        return "0.1.0" if name == "stellarweaver" else None
+        return __version__ if name == "stellarweaver" else None
 
 
 def _strip_provider_prefix(model_name: str) -> str:
