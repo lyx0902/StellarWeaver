@@ -2,8 +2,9 @@
 
 import asyncio
 import json
+import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
@@ -32,7 +33,7 @@ from stellarweaver.web.delivery import (
     attach_candidate_proof,
     reconcile_final_verification,
 )
-from stellarweaver.web.history import capture_workspace
+from stellarweaver.web.history import capture_workspace, publish_staged_workspace
 from stellarweaver.web.isolation import saved_worktree
 from stellarweaver.web.model_recovery import RetryGuard, local_report
 from stellarweaver.web.review import candidate
@@ -104,7 +105,7 @@ class PgJournal:
         self._keys = {"tenant": tenant, "session": session_id, "run": run_id}
 
     @contextmanager
-    def execution_scope(self) -> Iterator[Connection]:
+    def execution_scope(self, *, lock_job: bool = False) -> Iterator[Connection]:
         with scoped(self.engine, self.tenant) as conn:
             if self.claim is not None:
                 owner, attempt = self.claim
@@ -115,7 +116,7 @@ class PgJournal:
                     WHERE r.id=:run AND r.status='active' AND j.state='running'
                         AND j.owner=:owner AND j.attempt=:attempt
                     FOR UPDATE OF r
-                """),
+                """ + (", j" if lock_job else "")),
                     {**self._keys, "owner": owner, "attempt": attempt},
                 ).scalar_one_or_none()
                 if owned is None:
@@ -555,11 +556,40 @@ class PgJournal:
                     report["review_error"] = exc.code
             attach_candidate_proof(report, delivery)
             outcome = {**outcome, "verification_status": report["verification"]}
-        workspace_snapshot = None
-        if self.snapshot_enabled and outcome["run_status"] == "completed" and not outcome.get("unfinished_tools"):
-            workspace_snapshot = capture_workspace(
-                self.workspace, self.artifacts_dir, expected_sha256=(report or {}).get("final_sha256")
-            )
+        with ExitStack() as cleanup:
+            staging = None
+            workspace_snapshot = None
+            if (
+                self.snapshot_enabled
+                and outcome["run_status"] == "completed"
+                and not outcome.get("unfinished_tools")
+                and not self.cancellation_requested()
+            ):
+                # Keep slow Git and archive work outside the transaction. A stale
+                # attempt may finish staging but must never reserve history.tar.
+                parent = self.artifacts_dir.parent
+                if parent.resolve() == parent:
+                    try:
+                        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        staging = Path(cleanup.enter_context(
+                            tempfile.TemporaryDirectory(dir=parent, prefix=".snapshot-")
+                        ))
+                    except OSError:
+                        pass  # Snapshot unavailability must not discard the primary answer.
+                if staging is not None:
+                    workspace_snapshot = capture_workspace(
+                        self.workspace, staging, expected_sha256=(report or {}).get("final_sha256")
+                    )
+            request = self._writeback_request(outcome, report, workspace_snapshot)
+            with self.execution_scope(lock_job=workspace_snapshot is not None) as conn:
+                return self.finish_in_transaction(
+                    conn, outcome, event_type, report, workspace_snapshot, request, staging=staging
+                )
+
+    def _writeback_request(
+        self, outcome: JSONDict, report: JSONDict | None, workspace_snapshot: JSONDict | None
+    ) -> JSONDict | None:
+        delivery = self.delivery
         request = None
         if self.writeback_policy in {"manual", "auto"} and delivery and report:
             from stellarweaver.web import writeback
@@ -580,10 +610,7 @@ class PgJournal:
                 previous=previous,
                 checkout=self.project_checkout,
             )
-        with self.execution_scope() as conn:
-            return self.finish_in_transaction(
-                conn, outcome, event_type, report, workspace_snapshot, request
-            )
+        return request
 
     def _interrupted_operations(
         self, conn: Connection, unconfirmed: list[JSONDict]
@@ -722,6 +749,8 @@ class PgJournal:
         report: JSONDict | None = None,
         workspace_snapshot: JSONDict | None = None,
         request: JSONDict | None = None,
+        *,
+        staging: Path | None = None,
     ) -> AgentEvent:
         cancelled = conn.execute(
             text(
@@ -748,6 +777,11 @@ class PgJournal:
                     force_unsafe=True,
                 )
             request = None
+        if staging is not None and workspace_snapshot is not None:
+            if not publish_staged_workspace(staging, self.artifacts_dir):
+                workspace_snapshot = None
+                if request is not None:
+                    request = {"status": "blocked"}
         if event_type == "run.failed":
             summary_text = local_report(outcome, report, direct=self.direct, isolated=self.isolated)
             if summary_text:

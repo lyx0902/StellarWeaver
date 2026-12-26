@@ -75,6 +75,27 @@ def _archive_manifest(
     return manifest
 
 
+def _publish_file(source: Path, destination: Path) -> None:
+    # Neither operation replaces the archive of a previous successful capture.
+    if os.name == "nt":
+        source.rename(destination)
+    else:
+        os.link(source, destination)
+
+
+def publish_staged_workspace(staging: Path, artifacts_dir: Path) -> bool:
+    """Only publish a verified archive while the caller holds the final job fence."""
+    try:
+        if artifacts_dir.resolve() != artifacts_dir:
+            return False
+        artifacts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _publish_file(staging / _ARCHIVE, artifacts_dir / _ARCHIVE)
+        return True
+    except OSError:
+        _LOG.info("Workspace history publication unavailable")
+        return False
+
+
 def capture_workspace(
     workspace: Path, artifacts_dir: Path, *, expected_sha256: str | None = None
 ) -> JSONDict | None:
@@ -103,11 +124,7 @@ def capture_workspace(
             ):
                 return None
         # Never replace an existing artifact of the same run after a successful capture.
-        destination = artifacts_dir / _ARCHIVE
-        if os.name == "nt":
-            temporary.rename(destination)
-        else:
-            os.link(temporary, destination)
+        _publish_file(temporary, artifacts_dir / _ARCHIVE)
         return {
             "schema_version": 1,
             "base_commit": base,

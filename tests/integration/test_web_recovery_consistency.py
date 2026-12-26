@@ -157,3 +157,49 @@ def test_old_worker_cannot_write_result_or_snapshot(journal: PgJournal, monkeypa
             {"run": journal.run_id, "id": operation},
         ).scalar_one() is None
     assert not journal.artifacts_dir.exists()
+
+
+@pytest.mark.parametrize("race", ["transfer", "cancel", "existing", "none"])
+def test_snapshot_publication_rechecks_owner_after_staging(journal, monkeypatch, race):
+    archive = journal.artifacts_dir / "history.tar"
+    staged = []
+
+    def capture(workspace, directory, **kwargs):
+        assert directory != journal.artifacts_dir
+        staged.append(directory)
+        (directory / "history.tar").write_bytes(b"new")
+        if race == "existing":
+            archive.parent.mkdir()
+            archive.write_bytes(b"original")
+        with db.scoped(journal.engine, journal.tenant) as conn:
+            conn.execute(text("SET LOCAL lock_timeout = '1s'"))
+            if race == "transfer":
+                conn.execute(
+                    text("UPDATE sw.run_jobs SET attempt=attempt+1 WHERE run_id=:run"),
+                    {"run": journal.run_id},
+                )
+            if race == "cancel":
+                conn.execute(
+                    text("UPDATE sw.runs SET cancel_requested=true WHERE id=:run"),
+                    {"run": journal.run_id},
+                )
+        return {"schema_version": 1}
+
+    monkeypatch.setattr("stellarweaver.web.journal.capture_workspace", capture)
+    if race == "transfer":
+        with pytest.raises(JobOwnershipLost):
+            journal.finish_run({"run_status": "completed"}, "run.completed")
+    else:
+        journal.finish_run({"run_status": "completed"}, "run.completed")
+    assert len(staged) == 1 and not staged[0].exists()
+    with db.scoped(journal.engine, journal.tenant) as conn:
+        status, metadata = conn.execute(
+            text("SELECT status, workspace_snapshot FROM sw.runs WHERE id=:run"),
+            {"run": journal.run_id},
+        ).one()
+    assert status == {"transfer": "active", "cancel": "cancelled"}.get(race, "completed")
+    assert (metadata is not None) == (race == "none")
+    if race in {"cancel", "transfer"}:
+        assert not archive.exists()
+    else:
+        assert archive.read_bytes() == (b"original" if race == "existing" else b"new")
