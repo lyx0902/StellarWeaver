@@ -14,7 +14,13 @@ def test_source_and_wheel_exclude_local_material_and_keep_runtime_resources(tmp_
     source_root = Path(__file__).parents[2]
     (project / "pyproject.toml").write_bytes((source_root / "pyproject.toml").read_bytes())
     # VCS-independent selection is important: the developer checkout has no .git.
+    onboarding = [
+        "scripts/setup.ps1", "scripts/workbench.ps1", "scripts/start.ps1",
+        "scripts/stop.ps1", "scripts/status.ps1",
+        "deploy/workbench.compose.env.example", "deploy/workbench.members.json.example",
+    ]
     files = {
+        **{name: "# setup fixture" for name in onboarding},
         "README.md": "# Synthetic package\n",
         "LICENSE": "Synthetic test fixture license\n",
         "src/stellarweaver/__init__.py": (source_root / "src/stellarweaver/__init__.py").read_text(
@@ -69,6 +75,7 @@ def test_source_and_wheel_exclude_local_material_and_keep_runtime_resources(tmp_
     with tarfile.open(source) as archive:
         names = [member.name.split("/", 1)[1] for member in archive.getmembers() if member.isfile()]
         assert ".env.example" in names
+        assert set(onboarding) <= set(names)
         assert "src/stellarweaver/evals/catalog.json" in names
         assert "src/stellarweaver/evals/swebench.py" in names
         assert "src/stellarweaver/evals/swebench_official.py" in names
