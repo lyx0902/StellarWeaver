@@ -26,9 +26,9 @@ uv run --offline python -m stellarweaver.demo
 | --- | --- |
 | [使用与部署](USAGE.md) | Docker Compose 部署、Web 工作台完整操作指南、CLI 命令与 Harness 开关速查。 |
 | [架构与调用链](ARCHITECTURE.md) | 系统分层、共享 Runtime 与 Web 隔离扩展边界、主回答连续性与故障恢复链路、API/前端结构与 6 服务拓扑。 |
-| [数据库与持久化](DATABASE.md) | PostgreSQL 17（18 表 / `g19_direct`）与 SQLite `v3` 字段字典、只读投影契约、卷布局、迁移与联合恢复演练。 |
+| [数据库与持久化](DATABASE.md) | PostgreSQL 17（18 表 / `g19_direct`）与 SQLite `v3` 字段字典、卷布局、迁移、[真实备份与隔离验证](DATABASE.md#备份与恢复)及合成恢复演练。 |
 | [工具安全与信任边界](SECURITY.md) | 资产边界、L0–L3 风险分级、模式分流、写入/直接编辑与凭据加密安全边界、SSRF/外发防护与本地安全夹具。 |
 | [离线质量门禁与评测体系](EVALUATION.md) | 日常离线测试与 `eval_regression` 防漂移门禁，以及已收官归档的 Terminal-Bench 4.1（Harbor）与 SWE-bench Lite 运行器技术参考。 |
-| [演进路线图](ROADMAP.md) | 截至 2026-12-23 的当前基线、统一主线待办（日常 Web/CLI 体验与能力）及暂缓/收官归档清单。 |
+| [演进路线图](ROADMAP.md) | v1.0.0 发布准备、已验收基线、日常维护与后续可选方向。 |
 | [TB 4.1 V2 评测报告（1214）](TB4.1_EVAL-V2.md) · [23 题基准档案](TB4.1_SUBSET.md) | DeepSeek V4.1 Flash 1214 官方标杆对照、Fullpower + `evidence_v2` 全量 19 题实测报告（`13/19 = 68.4%`）与 23 题逐题档案。 |
 | [历史归档索引](archive/README.md) | 全局开发历史（[HISTORY.md](archive/HISTORY.md)）、两周期逐阶段验收（[2026-12-19](archive/ACCEPTANCE_2026-12-19.md) / [2026-12-23](archive/ACCEPTANCE_2026-12-23.md)）、[Web/CLI 交付](archive/DESIGN_HISTORY.md#delivery)与[主回答裁决](archive/DESIGN_HISTORY.md#continuity)、TB4.1 V1（[TB4.1_EVAL.md](archive/TB4.1_EVAL.md)）与 SWE-bench 报告（[SWEBENCH_EVAL.md](archive/SWEBENCH_EVAL.md)）。 |

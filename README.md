@@ -32,7 +32,7 @@
 | **Terminal-Bench 4.1 V1 与 Batch 1（归档）** | `DeepSeek-V4.1-Flash-1017` 首轮 19 题单次基线 `5/19（26.3%）`；经旁路前缀审计定位冗余与分叉后，Batch 1 在 7 近失 + 1 哨兵定点回归中将前缀分叉压至 **`397 → 0`**、缓存升至 **`98.90%`**、未缓存输入降 **`64.9%`**、总费降 **`11.7%`**。 | [TB 4.1 V1 报告](docs/archive/TB4.1_EVAL.md) · [23 题档案](docs/TB4.1_SUBSET.md) |
 | **SWE-bench Lite `dev`（归档）** | 全量 23 题产出合法补丁，官方原始通过 **`9 / 23（39.1%）`**，剔除 8 题上游镜像损坏后有效通过 **`9 / 15（60.0%）`**，缓存 `86.67%`、闲时均摊 ¥0.20/题；不再推进 `test` 300 题。 | [SWE-bench 报告](docs/archive/SWEBENCH_EVAL.md) |
 
-后续规划已收敛为统一主线（聚焦日常 Web/CLI 体验、混合上下文跨轮召回、分阶段耗时费用账本、受控记忆与后台进程管理），详见 [演进路线图](docs/ROADMAP.md)。
+当前准备发布 v1.0.0，已完成本机工作台的[联合备份与隔离验证](docs/USAGE.md#本机备份与隔离验证)。发布清单、日常维护和后续可选方向见[演进路线图](docs/ROADMAP.md)。
 
 ## 工作原理
 
@@ -300,6 +300,6 @@ StellarWeaver/
 | [项目文档导航](docs/README.md) | 按 CLI / Web 能力维度总览与全部文档职责索引。 |
 | [使用与部署](docs/USAGE.md) · [架构与调用链](docs/ARCHITECTURE.md) | Docker 部署、Web 工作台完整动线、CLI 用法、共享隔离边界与十一模块详解。 |
 | [数据库与持久化](docs/DATABASE.md) · [工具安全与信任边界](docs/SECURITY.md) | PostgreSQL 17（`g19_direct` / 18 表）与 SQLite `v3` 字段字典、联合恢复演练及 L0–L3 / 写回安全边界。 |
-| [离线质量门禁与评测体系](docs/EVALUATION.md) · [演进路线图](docs/ROADMAP.md) | 离线回归与冻结基线门禁、归档评测运行器参考及当前统一主线待办。 |
+| [离线质量门禁与评测体系](docs/EVALUATION.md) · [演进路线图](docs/ROADMAP.md) | 离线回归与冻结基线门禁、归档评测运行器参考及发布前核对清单。 |
 | [TB 4.1 V2 报告（1214）](docs/TB4.1_EVAL-V2.md) · [23 题基准档案](docs/TB4.1_SUBSET.md) | Fullpower + `evidence_v2` 全量 19 题 `13/19（68.4%）` 实测报告与逐题档案。 |
 | [工程归档索引](docs/archive/README.md) | [开发历史](docs/archive/HISTORY.md)、[两期验收](docs/archive/ACCEPTANCE_2026-12-23.md)、[设计沿革（含交付与连续性）](docs/archive/DESIGN_HISTORY.md)、[Critic 设计](docs/archive/TB41_CRITIC_DESIGN.md)与历史实验报告。 |

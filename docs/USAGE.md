@@ -24,6 +24,19 @@ Invoke-RestMethod 'http://127.0.0.1:8787/readyz'
 - **排查日志与停机**：`docker compose @dc logs --tail 80 api worker executor writer migrate`；`docker compose @dc stop` 停服并保留数据卷。
 - **记录镜像版本**：构建前设置 `SW_WEB_BUILD_REVISION` 可将修订号写入运行收据。
 
+### 本机备份与隔离验证
+
+在 Windows 本机四层部署、已启用 Writer 和个人凭据主密钥的环境中，从仓库根目录执行下列命令。先确认工作台空闲并暂停外部数据库写入。联合备份会短暂停止 API、Worker 和 Writer，期间请勿重建容器或启动任务。
+
+```powershell
+.\scripts\backup_workbench.ps1 -CheckOnly
+.\scripts\backup_workbench.ps1
+# 将下方路径换成上一步 Backup complete 输出的完整批次目录
+.\scripts\verify_workbench_backup.ps1 -Backup '.stellarweaver\workbench-backups\<批次目录>'
+```
+
+可用 `-Destination 'E:\StellarWeaver-Backups'` 指定备份根目录。验证使用断网临时容器，成功后批次目录中会多出一份 `verified-*.json`。请将原始 `SW_WORKBENCH_SETTINGS_KEY` 另存至安全位置。Windows 当前账户保护的本机副本不能保证换机可用。不要用 `down -v` 清理工作台，写回恢复卷可能一并删除。适用条件、密钥迁移与故障处理见 [联合备份规程](DATABASE.md#备份与恢复)。
+
 ### Docker Compose 四层配置与构建构件
 
 工作台部署文件统一放在 `deploy/` 下，由 **4 份按层叠加的 Compose 文件**、**1 份多阶段 `Dockerfile`** 与 **1 份首启角色初始化脚本**组成。各层遵循“底座 → 应用 → 团队隔离 → 本机覆盖”依次覆写，避免把本机调试端口或宿主机写权限带入团队部署。

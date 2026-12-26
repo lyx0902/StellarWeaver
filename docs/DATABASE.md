@@ -216,7 +216,27 @@ erDiagram
 
 ### 备份与恢复
 
-备份前先排空写入任务并停止 `api`、`worker`、`writer`（保留 `db`），同批次备份 PostgreSQL 转储、状态卷、恢复卷与部署配置（`$dc` 定义见 [USAGE.md](USAGE.md#本机-docker-compose-部署)）：
+#### Windows 本机联合备份
+
+操作入口见 [使用指南](USAGE.md#本机备份与隔离验证)。[备份脚本](../scripts/backup_workbench.ps1) 与 [验证脚本](../scripts/verify_workbench_backup.ps1) 共用 [运维实现](../scripts/workbench_backup.py)，独立于 Web 请求、CLI 和评测 Agent。
+
+**适用范围**　Windows 当前用户、Docker Desktop Linux 容器、本地 Git 仓库、已安装 Web 依赖的 `.venv`、项目名 `stellarweaver` 的四层 Compose 部署。支持 PostgreSQL 17、`g19_direct`、单个 API / Worker / Writer / Executor 和已配置的主密钥。数据库必须运行，应用容器允许已停止。密钥应在 `.stellarweaver/workbench.compose.env` 中以单行无引号标准 Base64 保存，解码后为 32 字节。变更数据库结构或部署拓扑时先复核脚本。
+
+1. **预检与暂停**　`-CheckOnly` 只读核对挂载、主密钥一致性、迁移和表清单、活动运行、队列、待处理输入、有效审批、直接编辑及写回。正式备份取得本机进程锁，先停止 API，再依次停止 Worker 和 Writer，每步重新检查空闲状态。请提前停止 IDE 等外部写入，不要同时改配置。脚本不锁定外部 PostgreSQL 客户端。
+2. **同批采集**　从数据库容器流出 `pg_dump -Fc`，用本地 Worker 镜像以只读方式分别挂载两个卷生成 tar.gz。核对采集前后表行数和配置。每份压缩制品在内存处理，单份上限 512 MiB，每个卷解包总量上限 4 GiB、条目上限 20 万，拒绝符号链接和特殊文件。大规模部署需另行规划。
+3. **恢复服务**　无论采集成功或抛出异常，都尝试按相反顺序启动本轮停止的服务，保留原先已停的容器。数据库、Executor 不停机。每个容器停止等待上限 60 秒，Writer 可能用满，首次本机备份约 90 秒。异常断电、强制结束进程或 Docker 故障后，先用 `docker compose @dc ps -a` 核对，再按备份前状态启动相应服务并检查 `/healthz` 和 `/readyz`。勿删除数据卷。
+4. **密文与清单**　默认路径为 `.stellarweaver/workbench-backups/<UTC时间>-<批次ID>/`。四份 `.enc` 分别存放数据库、状态卷、写回恢复卷和部署配置。配置含 `.env`、工作台环境文件及成员清单，剔除主密钥赋值。用原主密钥和随机批次 ID 通过 HKDF-SHA256 派生独立的 AES-GCM 与 HMAC 密钥，认证数据绑定批次及组件名。`manifest.json` 记录迁移、表行数、卷名、镜像 ID、仓库 HEAD 与密文摘要，`manifest.hmac` 认证清单，`SHA256SUMS` 便于传输核对。清单和报告含运维元数据，应限制访问。失败目录可能仅有部分文件，不可据此认定备份完成。
+5. **保管**　原主密钥的 Windows DPAPI 当前用户保护副本位于 `%LOCALAPPDATA%\StellarWeaver\backup-keys\<批次ID>.dpapi`。换机或重装系统前，另行安全保管原始主密钥并保留清单中的 PostgreSQL、Worker 镜像和对应源码。可用 `-KeyFile` 指向同账户可解密的 `.dpapi` 文件或受控的单行原始 Base64 密钥文件。不要把密钥文件放进批次目录、仓库或报告。密钥轮换前保留旧密钥。工作台卷不包含宿主项目全量文件、外部 Skills、评测目录或本机 CLI 会话，分别备份。
+
+#### 真实批次隔离验证
+
+验证先检查清单认证、四份文件摘要、解密和部署文件可读性。只使用清单所列本机镜像，不拉取镜像。独立临时 PostgreSQL 以事务还原数据库，核对迁移、18 张表的行数、17 张表的强制 RLS 与空租户可见性、队列和凭据解密。第二个临时容器将状态及恢复卷还原至匿名卷内的 `/state` 与 `/recovery`，逐文件比对内容与权限位，再用 [文件校验器](../scripts/verify_workbench_files.py) 核对 Git 双向指针和对象连通性、未清理的历史快照、输出收据和写前副本。两容器均断网，不挂载原项目，不启动工作台、任务队列或模型。结束时删除临时容器及匿名卷。
+
+核验成功写入独立的 `verified-*.json`。以本次退出状态和报告批次为准，旧报告不代表新一次校验通过。计数为零表示本批没有对应样本。若失败，保留原卷和上一份已验证备份，核对密钥、清单和镜像，再重试。脚本不提供覆盖在用库或原项目的操作，也不自动轮换、删除旧备份。真实灾备切换前还需重新配置原主密钥、项目挂载和必要的外部依赖。
+
+#### 仅手工导出数据库
+
+以下命令仅用于单独导出 PostgreSQL，生成的明文转储需受控保存，不能单独恢复工作台。先排空任务并停止写入服务，保留 `db`（`$dc` 定义见 [USAGE.md](USAGE.md#本机-docker-compose-部署)）。
 
 ```powershell
 $dump = 'stellarweaver-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.dump'
