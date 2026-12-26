@@ -6,6 +6,20 @@
 
 ## 一、快速开始与部署
 
+### v1.0.0 发行包
+
+从 [GitHub Release](https://github.com/lyx0902/StellarWeaver/releases/tag/v1.0.0) 下载所需文件和 `SHA256SUMS`，对照 `Get-FileHash -Algorithm SHA256 <文件路径>` 的输出。建议在干净的 Python 3.12 环境安装。仓库开发继续使用 `uv sync --locked`，Web 工作台使用下方源码部署流程。
+
+```powershell
+uv venv --python 3.12
+uv pip install .\stellarweaver-1.0.0-py3-none-any.whl
+.\.venv\Scripts\stellarweaver.exe --version
+.\.venv\Scripts\stellarweaver.exe doctor --offline
+.\.venv\Scripts\python.exe -m stellarweaver.demo
+```
+
+离线演示使用临时 Git 仓库和模拟模型。完整仓库、Wheel 与源码包的用途及升级注意事项见 [发行说明](RELEASE_v1.0.0.md)。
+
 ### 本机 Docker Compose 部署
 
 在仓库根目录配合 `.env`、`.stellarweaver/workbench.compose.env` 与成员清单启动（`migrate` 会先自动应用数据库迁移）：

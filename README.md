@@ -23,7 +23,7 @@
 
 ## 项目状态与代表性成果
 
-截至 **2026-12-23**，项目日常开发工作台与离线质量门禁已进入稳定维护阶段，历史基准评测线已完成收官归档（完整里程碑见 [开发历史](docs/archive/HISTORY.md)，两期验证证据见 [第一期验收](docs/archive/ACCEPTANCE_2026-12-19.md) 与 [第二期验收](docs/archive/ACCEPTANCE_2026-12-23.md)）：
+v1.0.0 的发布验收见[演进路线图](docs/ROADMAP.md#v100-发布前核对)。下表保留 **2026-12-23** 的历史验收数据，完整里程碑见[开发历史](docs/archive/HISTORY.md)、[第一期验收](docs/archive/ACCEPTANCE_2026-12-19.md)与[第二期验收](docs/archive/ACCEPTANCE_2026-12-23.md)。
 
 | 维度 | 关键结果与基线口径 | 详细记录 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@
 | **Terminal-Bench 4.1 V1 与 Batch 1（归档）** | `DeepSeek-V4.1-Flash-1017` 首轮 19 题单次基线 `5/19（26.3%）`；经旁路前缀审计定位冗余与分叉后，Batch 1 在 7 近失 + 1 哨兵定点回归中将前缀分叉压至 **`397 → 0`**、缓存升至 **`98.90%`**、未缓存输入降 **`64.9%`**、总费降 **`11.7%`**。 | [TB 4.1 V1 报告](docs/archive/TB4.1_EVAL.md) · [23 题档案](docs/TB4.1_SUBSET.md) |
 | **SWE-bench Lite `dev`（归档）** | 全量 23 题产出合法补丁，官方原始通过 **`9 / 23（39.1%）`**，剔除 8 题上游镜像损坏后有效通过 **`9 / 15（60.0%）`**，缓存 `86.67%`、闲时均摊 ¥0.20/题；不再推进 `test` 300 题。 | [SWE-bench 报告](docs/archive/SWEBENCH_EVAL.md) |
 
-当前准备发布 v1.0.0，已完成本机工作台的[联合备份与隔离验证](docs/USAGE.md#本机备份与隔离验证)。发布清单、日常维护和后续可选方向见[演进路线图](docs/ROADMAP.md)。
+**v1.0.0** 面向个人本机部署。使用 CLI 可下载 [Wheel 与 SHA-256 清单](https://github.com/lyx0902/StellarWeaver/releases/tag/v1.0.0)，使用 Web 工作台请按标签源码部署。已有部署升级前建议完成[联合备份与隔离验证](docs/USAGE.md#本机备份与隔离验证)。详见[发行说明](docs/RELEASE_v1.0.0.md)和[演进路线图](docs/ROADMAP.md)。
 
 ## 工作原理
 

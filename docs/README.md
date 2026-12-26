@@ -2,6 +2,8 @@
 
 StellarWeaver 是一个本地 Coding Agent Harness，通过共享 Python Agent 运行时同时驱动终端 CLI 与 Docker 化 Web 工作台，完成代码阅读、受控修改、隔离验证与可审计交付。
 
+首次使用请先阅读 [v1.0.0 发行说明](RELEASE_v1.0.0.md) 与 [安装部署指南](USAGE.md)。已有工作台升级前请核对 [数据备份和恢复](DATABASE.md#备份与恢复)。
+
 ## 当前能力总览
 
 | 能力维度 | CLI | Web 工作台 |
